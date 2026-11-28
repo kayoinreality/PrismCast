@@ -1,4 +1,4 @@
-//! Interface desktop 100% nativa em Rust (`eframe` + `egui` + `wgpu 24`).
+//! Interface desktop 100% nativa em Rust (`eframe` + `egui` + `wgpu 30`).
 //!
 //! Substitui integralmente Tauri v2, WebView2 e React/Node.js:
 //! - Palco GPU nativo alimentado por `NativeStudioPump` (DXGI / PrintWindow / wgpu).
@@ -187,6 +187,10 @@ impl PrismCastNativeApp {
             .store
             .apply_patch(json!({ "scenes": settings.scenes }));
 
+        // Desfoque real na GPU para as superfícies de vidro (mesmo wgpu 30 do eframe).
+        if let Some(render_state) = cc.wgpu_render_state.as_ref() {
+            egui_prismglass::blur_wgpu::install(&cc.egui_ctx, render_state);
+        }
         let prism_theme = theme::apply_prismcast_theme(&cc.egui_ctx, &settings.ui_appearance);
         let applied_appearance = Some(settings.ui_appearance.clone());
 
@@ -1449,7 +1453,7 @@ impl eframe::App for PrismCastNativeApp {
         let screen_rect = ctx.content_rect();
         let time_sec = self.start_instant.elapsed().as_secs_f64();
         theme::paint_studio_backdrop(
-            &ctx.layer_painter(egui::LayerId::background()),
+            ui,
             screen_rect,
             &self.prism_theme,
             &self.settings.ui_appearance,
@@ -1657,7 +1661,7 @@ fn load_app_icon() -> Option<egui::IconData> {
     })
 }
 
-/// Inicia a janela desktop 100% nativa em Rust (`eframe` + `wgpu 24`).
+/// Inicia a janela desktop 100% nativa em Rust (`eframe` + `wgpu 30`).
 pub fn run_native_app(engine: Arc<AppEngine>, rt: tokio::runtime::Handle) -> Result<(), String> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(format!(

@@ -4,7 +4,7 @@
 
 # PrismCast Studio (`v3.2.0`)
 
-Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 24`)** para **Windows e Linux** — **sem Tauri, sem WebView2, sem Electron e sem popups de navegador**. Monta cenas com captura nativa direta de telas, janelas e imagens em saída dupla (**16:9 + 9:16**), transmite simultaneamente para **Twitch, YouTube, Kick, TikTok e RTMP/RTMPS próprio** com controle dinâmico de bitrate (ABR), compartilha a tela em **LAN P2P de baixíssima latência** e entrega recursos de produção profissional — GPU zero-copy, isolamento de áudio por aplicativo, plugins VST3/CLAP, câmera virtual nativa, transições personalizadas e servidor `obs-websocket` v5 para Stream Deck.
+Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 30`)** para **Windows e Linux** — **sem Tauri, sem WebView2, sem Electron e sem popups de navegador**. Monta cenas com captura nativa direta de telas, janelas e imagens em saída dupla (**16:9 + 9:16**), transmite simultaneamente para **Twitch, YouTube, Kick, TikTok e RTMP/RTMPS próprio** com controle dinâmico de bitrate (ABR), compartilha a tela em **LAN P2P de baixíssima latência** e entrega recursos de produção profissional — GPU zero-copy, isolamento de áudio por aplicativo, plugins VST3/CLAP, câmera virtual nativa, transições personalizadas e servidor `obs-websocket` v5 para Stream Deck.
 
 ---
 
@@ -32,7 +32,7 @@ Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 24`)** para **Win
 
 ## O que mudou na `v3.0.0` (100% Rust Nativo)
 
-- **Adeus Tauri / WebView2 / `getDisplayMedia()`**: toda a interface desktop agora é renderizada diretamente na GPU via `eframe` + `egui` + `wgpu 24`, num binário 100% Rust.
+- **Adeus Tauri / WebView2 / `getDisplayMedia()`**: toda a interface desktop agora é renderizada diretamente na GPU via `eframe` + `egui` + `wgpu 30`, num binário 100% Rust.
 - **Captura 100% nativa sem popup, sem barra de compartilhamento e sem roubo de foco**:
   - **Windows**: monitores via **DXGI Desktop Duplication** (com fallback GDI automático) e janelas individuais diretamente por `HWND` via `PrintWindow(PW_RENDERFULLCONTENT)` — captura janelas aceleradas por hardware mesmo atrás do estúdio, sem jamais abrir popup de navegador, sem a barra `"http://tauri.localhost está compartilhando..."` e sem tirar o foco da edição.
   - **Miniaturas reais ao vivo**: o seletor de telas e janelas exibe prévias reais em alta nitidez de cada monitor e janela (filtrando janelas invisíveis e UWP *cloaked* via `DWMWA_CLOAKED`).
@@ -53,7 +53,7 @@ Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 24`)** para **Win
 
 ### Composição, Palco GPU & Captura Nativa
 - **Captura Nativa Direta (Zero WebView)**: captura GPU → GPU via **DXGI Desktop Duplication** (`D3D11_RESOURCE_MISC_SHARED`) e `PrintWindow(PW_RENDERFULLCONTENT)` no Windows, e **PipeWire / X11** no Linux, com auto-recuperação automática se um jogo/janela for reaberto.
-- **Compositor `wgpu 24`**: composição acelerada por shaders WGSL com telemetria em tempo real de FPS, render time p95 e backend ativo.
+- **Compositor `wgpu 30`**: composição acelerada por shaders WGSL com telemetria em tempo real de FPS, render time p95 e backend ativo.
 - **Palco editável nativo**: clique para selecionar, arraste para mover com snap magnético turquesa nas bordas/centro, redimensione pelos 4 cantos (`Shift` solta proporção, `Alt` recorta), ajuste fino nas setas, `Delete` remove, botão direito abre menu de contexto e **Desfazer** (`Ctrl+Z`).
 - **Fontes**: captura de tela, captura de janela (independente por fonte), imagem (PNG/JPG/WebP/GIF/BMP), cor sólida, texto, câmera e widget HTML.
 - **Saída dupla 16:9 + 9:16**: segundo canvas vertical para TikTok/Shorts com posicionamento e ordem Z independentes por cena.
@@ -113,7 +113,7 @@ src-rust/
 ├── native_capture.rs    # Pump nativo de captura (DXGI / PrintWindow / Imagens) + compositor
 ├── capture.rs           # Enumeração Win32/Linux, filtro DWMWA_CLOAKED e thumbnails reais
 ├── gpu_capture.rs       # Captura GPU zero-copy (DXGI Desktop Duplication / PipeWire DMA-BUF)
-├── gpu_compositor.rs    # Backend wgpu 24 + shaders WGSL + validação estática de shaders
+├── gpu_compositor.rs    # Backend wgpu 30 + shaders WGSL + validação estática de shaders
 ├── compositor.rs        # Compositor Dual Output + Stinger, Luma Wipe, Custom Shader e easing
 ├── rpc/                 # AppEngine autoritativo (mod.rs), servidor WebSocket (server.rs) e obs-websocket (obs_control.rs)
 ├── protocol.rs          # Contratos de rede, cenas, áudio, multichat e Schema v3

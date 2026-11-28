@@ -1,7 +1,7 @@
 //! PrismCast Studio — Core engine & 100% Native Rust Desktop Library (`prismcast_core`).
 //!
 //! Arquitetura 100% nativa em Rust (zero Tauri, zero WebView2, zero Electron):
-//! - `native_ui`: interface desktop nativa em `eframe` + `egui` + `wgpu 24` com visual
+//! - `native_ui`: interface desktop nativa em `eframe` + `egui` + `wgpu 30` com visual
 //!   Broadcast Carbon & Glassmorphism espectral.
 //! - `native_capture`: captura nativa direta de telas e janelas (DXGI / PrintWindow / PipeWire)
 //!   sem popups de navegador, sem barra de compartilhamento e sem roubar foco.

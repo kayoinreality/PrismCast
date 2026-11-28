@@ -1799,6 +1799,8 @@ pub struct UiAppearanceSettings {
     pub sidebar_collapsed: bool,
     /// Barra de status inferior com telemetria (FPS, render p95, bitrate, áudio).
     pub show_status_bar: bool,
+    /// Desfoque real na GPU (Dual-Kawase do `egui-prismglass`) nas superfícies de vidro.
+    pub real_blur: bool,
 }
 
 impl Default for UiAppearanceSettings {
@@ -1814,6 +1816,7 @@ impl Default for UiAppearanceSettings {
             animate_backdrop: true,
             sidebar_collapsed: false,
             show_status_bar: true,
+            real_blur: true,
         }
     }
 }

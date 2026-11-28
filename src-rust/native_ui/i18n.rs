@@ -322,6 +322,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Animar a luz do fundo", "Animate backdrop light"),
     ("Barra de status com telemetria", "Status bar with telemetry"),
     ("Barra lateral compacta", "Compact sidebar"),
+    ("Desfoque real na GPU", "Real GPU blur"),
 ];
 
 #[cfg(test)]

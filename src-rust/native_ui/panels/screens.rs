@@ -861,6 +861,16 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             {
                                 app_dirty = true;
                             }
+                            if is_glass
+                                && ui
+                                    .add(
+                                        GlassToggle::new(&mut app.settings.ui_appearance.real_blur)
+                                            .label(tr("Desfoque real na GPU")),
+                                    )
+                                    .changed()
+                            {
+                                app_dirty = true;
+                            }
                             let mut collapsed = app.settings.ui_appearance.sidebar_collapsed;
                             if ui.add(GlassToggle::new(&mut collapsed).label("Barra lateral compacta")).changed() {
                                 app.settings.ui_appearance.sidebar_collapsed = collapsed;

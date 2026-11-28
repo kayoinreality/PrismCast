@@ -212,6 +212,7 @@ pub fn build_prism_theme(appearance: &UiAppearanceSettings) -> PrismTheme {
     theme.glass_opacity_scale = appearance.glass_opacity.clamp(0.45, 1.55);
     theme.specular_scale = appearance.specular_intensity.clamp(0.0, 1.8);
     theme.radius_scale = appearance.radius_scale.clamp(0.5, 1.4);
+    theme.real_blur_enabled = appearance.real_blur;
     theme
 }
 
@@ -255,7 +256,7 @@ pub fn apply_prismcast_theme(ctx: &Context, appearance: &UiAppearanceSettings) -
 
 /// Pinta o backdrop do tema (Aurora nos presets Prism) e a assinatura espectral de 2 px no topo.
 pub fn paint_studio_backdrop(
-    painter: &Painter,
+    ui: &Ui,
     rect: Rect,
     theme: &PrismTheme,
     appearance: &UiAppearanceSettings,
@@ -271,7 +272,10 @@ pub fn paint_studio_backdrop(
     if theme.surface_style == SurfaceStyle::Layered {
         intensity *= 0.62;
     }
-    paint_prism_backdrop(painter, rect, theme, anim_t, intensity);
+    // Com o provedor `blur-wgpu` instalado, o backdrop é renderizado na GPU e serve de fonte
+    // para o desfoque real das superfícies de vidro; sem ele, cai no caminho puro-egui.
+    egui_prismglass::paint_prism_backdrop_ui(ui, rect, theme, anim_t, intensity);
+    let painter = ui.painter();
 
     let bar_alpha = match theme.surface_style {
         SurfaceStyle::Minimal => 110,
