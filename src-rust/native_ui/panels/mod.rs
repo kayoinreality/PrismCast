@@ -37,6 +37,8 @@ use crate::capture::CaptureStatus;
 #[allow(unused_imports)]
 use crate::compositor::capture_key_for_item;
 #[allow(unused_imports)]
+use crate::native_ui::i18n::tr;
+#[allow(unused_imports)]
 use crate::native_ui::icons::Icon;
 #[allow(unused_imports)]
 use crate::native_ui::picker::PickerPurpose;
@@ -54,7 +56,7 @@ use crate::protocol::{
     AudioChannel, AudioChannelKind, AudioFilters, AudioMonitorMode, CanvasOrientation,
     ChatFragment, ChatPlatform, Destination, DiscoveredHost, PlatformId, Scene, SceneItem,
     SourceKind, SourceType, TransitionType, TwitchLoginState, UiAccent, UiAppearanceSettings,
-    UiThemePreset, UpdateState, PROGRAM_BUS_LEVEL_ID,
+    UiLanguage, UiThemePreset, UpdateState, PROGRAM_BUS_LEVEL_ID,
 };
 #[allow(unused_imports)]
 use egui::{
@@ -78,11 +80,11 @@ pub(crate) const GUTTER: i8 = 8;
 
 pub(crate) fn tab_title(tab: NavTab) -> &'static str {
     match tab {
-        NavTab::Studio => "Estúdio",
-        NavTab::Widgets => "Widgets",
-        NavTab::Destinations => "Destinos",
-        NavTab::Lan => "Rede local",
-        NavTab::Settings => "Ajustes",
+        NavTab::Studio => tr("Estúdio"),
+        NavTab::Widgets => tr("Widgets"),
+        NavTab::Destinations => tr("Destinos"),
+        NavTab::Lan => tr("Rede local"),
+        NavTab::Settings => tr("Ajustes"),
     }
 }
 

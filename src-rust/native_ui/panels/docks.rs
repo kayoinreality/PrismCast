@@ -37,10 +37,13 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
     let n = app.settings.scenes.scenes.len();
 
-    theme::dock_header(ui, "Cenas", Some(n), &prism, |ui| {
-        if theme::icon_button(ui, Icon::Plus, "Nova cena").clicked() {
+    theme::dock_header(ui, tr("Cenas"), Some(n), &prism, |ui| {
+        if theme::icon_button(ui, Icon::Plus, tr("Nova cena")).clicked() {
             app.adding_scene = true;
-            app.new_scene_name = format!("Cena {}", app.settings.scenes.scenes.len() + 1);
+            app.new_scene_name = crate::native_ui::i18n::pick(
+                format!("Cena {}", app.settings.scenes.scenes.len() + 1),
+                format!("Scene {}", app.settings.scenes.scenes.len() + 1),
+            );
         }
     });
 
@@ -117,12 +120,12 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if n > 1
-                                && theme::icon_button(ui, Icon::Trash, "Remover cena").clicked()
+                                && theme::icon_button(ui, Icon::Trash, tr("Remover cena")).clicked()
                             {
                                 delete_scene = Some(scene.id.clone());
                             }
                             if is_on_air && (studio_mode || app.multistream.active) {
-                                theme::chip(ui, "No ar", theme::SPEC_RED);
+                                theme::chip(ui, tr("No ar"), theme::SPEC_RED);
                             }
                         });
                     });
@@ -140,8 +143,8 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             idx + 1
                         )
                     } else {
-                        "Clique para selecionar · duplo clique para renomear".to_string()
-                    } + " · arraste para reordenar",
+                        tr("Clique para selecionar · duplo clique para renomear").to_string()
+                    } + tr(" · arraste para reordenar"),
                 );
             }
             scene_move = reorder.finish(ui, &mut app.reorder_drag, "scenes");
@@ -157,7 +160,7 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     r.request_focus();
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                    if (theme::icon_button_ex(ui, Icon::Check, "Criar", true, 26.0).clicked()
+                    if (theme::icon_button_ex(ui, Icon::Check, tr("Criar"), true, 26.0).clicked()
                         || enter)
                         && !app.new_scene_name.trim().is_empty()
                     {
@@ -180,7 +183,7 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         app.adding_scene = false;
                         app.persist_scenes();
                     }
-                    if theme::icon_button(ui, Icon::Close, "Cancelar").clicked() || esc {
+                    if theme::icon_button(ui, Icon::Close, tr("Cancelar")).clicked() || esc {
                         app.adding_scene = false;
                         app.new_scene_name.clear();
                     }
@@ -257,8 +260,8 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let count = app.editing_scene().map(|s| s.items.len()).unwrap_or(0);
 
     let mut open_add_menu = None;
-    theme::dock_header(ui, "Fontes", Some(count), &prism, |ui| {
-        let r = theme::icon_button(ui, Icon::Plus, "Adicionar fonte");
+    theme::dock_header(ui, tr("Fontes"), Some(count), &prism, |ui| {
+        let r = theme::icon_button(ui, Icon::Plus, tr("Adicionar fonte"));
         open_add_menu = Some(r);
     });
     if let Some(r) = open_add_menu {
@@ -294,8 +297,8 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 theme::empty_state(
                     ui,
                     Icon::Layers,
-                    "Nenhuma fonte nesta cena",
-                    "Adicione uma tela, janela, imagem ou texto.",
+                    tr("Nenhuma fonte nesta cena"),
+                    tr("Adicione uma tela, janela, imagem ou texto."),
                 );
             }
             let mut reorder = theme::ReorderList::default();
@@ -338,10 +341,14 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     ));
                     if is_capture {
                         let (col, tip) = match status {
-                            Some(CaptureStatus::Ok) => (theme::METER_OK, "Capturando"),
-                            Some(CaptureStatus::Missing) => (theme::SPEC_AMBER, "Janela fechada"),
-                            Some(CaptureStatus::Error) => (theme::METER_CLIP, "Erro de captura"),
-                            _ => (prism.palette.text_muted, "Conectando…"),
+                            Some(CaptureStatus::Ok) => (theme::METER_OK, tr("Capturando")),
+                            Some(CaptureStatus::Missing) => {
+                                (theme::SPEC_AMBER, tr("Janela fechada"))
+                            }
+                            Some(CaptureStatus::Error) => {
+                                (theme::METER_CLIP, tr("Erro de captura"))
+                            }
+                            _ => (prism.palette.text_muted, tr("Conectando…")),
                         };
                         let (r, resp) =
                             ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
@@ -350,7 +357,7 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        if theme::icon_button(ui, Icon::Trash, "Remover fonte").clicked() {
+                        if theme::icon_button(ui, Icon::Trash, tr("Remover fonte")).clicked() {
                             remove_id = Some(item.id.clone());
                         }
                         if theme::icon_button(
@@ -360,7 +367,7 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             } else {
                                 Icon::Unlock
                             },
-                            "Travar / destravar",
+                            tr("Travar / destravar"),
                         )
                         .clicked()
                         {
@@ -373,16 +380,17 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             } else {
                                 Icon::EyeOff
                             },
-                            "Mostrar / ocultar",
+                            tr("Mostrar / ocultar"),
                         )
                         .clicked()
                         {
                             toggle_vis = Some(item.id.clone());
                         }
-                        if theme::icon_button(ui, Icon::ChevronDown, "Descer camada").clicked() {
+                        if theme::icon_button(ui, Icon::ChevronDown, tr("Descer camada")).clicked()
+                        {
                             move_delta = Some((item.id.clone(), -1));
                         }
-                        if theme::icon_button(ui, Icon::ChevronUp, "Subir camada").clicked() {
+                        if theme::icon_button(ui, Icon::ChevronUp, tr("Subir camada")).clicked() {
                             move_delta = Some((item.id.clone(), 1));
                         }
                     });
@@ -451,7 +459,7 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             ui.spacing_mut().item_spacing.x = 6.0;
             if theme::button(
                 ui,
-                "Tela",
+                tr("Tela"),
                 BtnOpts::new(Btn::Accent).icon(Icon::Monitor).small(),
             )
             .clicked()
@@ -461,7 +469,7 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             }
             if theme::button(
                 ui,
-                "Janela",
+                tr("Janela"),
                 BtnOpts::new(Btn::Secondary).icon(Icon::Window).small(),
             )
             .clicked()
@@ -471,7 +479,7 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             }
             let more = theme::button(
                 ui,
-                "Mais",
+                tr("Mais"),
                 BtnOpts::new(Btn::Ghost).icon(Icon::Plus).small(),
             );
             egui::Popup::menu(&more).show(|ui| {
@@ -500,33 +508,33 @@ pub(crate) fn menu_entry(ui: &mut Ui, ic: Icon, label: &str) -> bool {
 
 pub(crate) fn add_source_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let mut close = false;
-    if menu_entry(ui, Icon::Monitor, "Captura de tela") {
+    if menu_entry(ui, Icon::Monitor, tr("Captura de tela")) {
         app.picker
             .open(PickerPurpose::AddNewSource, SourceKind::Screen, None);
         close = true;
     }
-    if menu_entry(ui, Icon::Window, "Captura de janela") {
+    if menu_entry(ui, Icon::Window, tr("Captura de janela")) {
         app.picker
             .open(PickerPurpose::AddNewSource, SourceKind::Window, None);
         close = true;
     }
-    if menu_entry(ui, Icon::Image, "Imagem (PNG / JPG / WebP)") {
+    if menu_entry(ui, Icon::Image, tr("Imagem (PNG / JPG / WebP)")) {
         app.add_simple_source(SourceType::ImageSource);
         close = true;
     }
-    if menu_entry(ui, Icon::Swatch, "Cor sólida") {
+    if menu_entry(ui, Icon::Swatch, tr("Cor sólida")) {
         app.add_simple_source(SourceType::ColorSource);
         close = true;
     }
-    if menu_entry(ui, Icon::Text, "Texto") {
+    if menu_entry(ui, Icon::Text, tr("Texto")) {
         app.add_simple_source(SourceType::TextSource);
         close = true;
     }
-    if menu_entry(ui, Icon::Globe, "Widget HTML / URL") {
+    if menu_entry(ui, Icon::Globe, tr("Widget HTML / URL")) {
         app.add_simple_source(SourceType::BrowserSource);
         close = true;
     }
-    if menu_entry(ui, Icon::Camera, "Câmera") {
+    if menu_entry(ui, Icon::Camera, tr("Câmera")) {
         app.add_simple_source(SourceType::CameraInput);
         close = true;
     }
@@ -542,10 +550,10 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let n = app.settings.audio_mixer.channels.len();
 
     let mut add_channel = false;
-    theme::dock_header(ui, "Mixer", Some(n), &prism, |ui| {
+    theme::dock_header(ui, tr("Mixer"), Some(n), &prism, |ui| {
         if theme::button(
             ui,
-            "Canal de app",
+            tr("Canal de app"),
             BtnOpts::new(Btn::Ghost).icon(Icon::Plus).small(),
         )
         .on_hover_text("Isola o áudio de um único programa (WASAPI / PipeWire)")
@@ -559,7 +567,7 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         app.settings.audio_mixer.channels.push(AudioChannel {
             id: format!("app-{}", Uuid::new_v4()),
             kind: AudioChannelKind::App,
-            name: "Aplicativo".to_string(),
+            name: tr("Aplicativo").to_string(),
             filters: AudioFilters::default_for(AudioChannelKind::App),
             ..Default::default()
         });
@@ -578,7 +586,7 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         theme::icon(ui, Icon::Broadcast, 14.0, prism.palette.accent);
-        ui.label(theme::text(ui, "Saída", 12.5, FontWeight::Semibold, prism.palette.text_primary));
+        ui.label(theme::text(ui, tr("Saída"), 12.5, FontWeight::Semibold, prism.palette.text_primary));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let short = program.as_ref().and_then(|l| l.lufs_short_term);
@@ -607,8 +615,8 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 theme::empty_state(
                     ui,
                     Icon::Volume,
-                    "Sem canais de áudio",
-                    "Adicione um canal de aplicativo.",
+                    tr("Sem canais de áudio"),
+                    tr("Adicione um canal de aplicativo."),
                 );
             }
             let count = app.settings.audio_mixer.channels.len();
@@ -659,14 +667,14 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         if ch.kind == AudioChannelKind::App
-                            && theme::icon_button(ui, Icon::Trash, "Remover canal").clicked()
+                            && theme::icon_button(ui, Icon::Trash, tr("Remover canal")).clicked()
                         {
                             remove_ch = Some(ch.id.clone());
                         }
                         if theme::icon_button(
                             ui,
                             Icon::Sliders,
-                            "Filtros DSP, EQ 3 bandas, compressor e VST3/CLAP",
+                            tr("Filtros DSP, EQ 3 bandas, compressor e VST3/CLAP"),
                         )
                         .clicked()
                         {
@@ -680,9 +688,9 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 Icon::Volume
                             },
                             if ch.muted {
-                                "Ativar canal"
+                                tr("Ativar canal")
                             } else {
-                                "Silenciar canal"
+                                tr("Silenciar canal")
                             },
                             ch.muted,
                             24.0,
@@ -797,9 +805,9 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                         ui.add(GlassBadge::new("48 kHz DSP").variant(BadgeVariant::Accent));
                     });
                     ui.label(
-                        RichText::new(
+                        RichText::new(tr(
                             "Filtros em tempo real · Passa-alta, Gate, Compressor e EQ 3 bandas",
-                        )
+                        ))
                         .size(11.0)
                         .color(prism.palette.text_muted),
                     );
@@ -808,7 +816,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                     if theme::icon_button_ex(
                         ui,
                         crate::native_ui::icons::Icon::Close,
-                        "Fechar (Esc)",
+                        tr("Fechar (Esc)"),
                         false,
                         30.0,
                     )
@@ -829,7 +837,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                         .padding(Margin::same(12))
                         .fill_width(true)
                         .show(ui, |ui| {
-                            theme::section_heading(ui, "ROTEAMENTO & GANHO", &prism);
+                            theme::section_heading(ui, tr("ROTEAMENTO & GANHO"), &prism);
                             ui.add_space(6.0);
 
                             if ch.kind == AudioChannelKind::App {
@@ -848,15 +856,15 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                                 ui.label("Monitoramento:");
                                 egui::ComboBox::from_id_salt("audio_monitor_cb")
                                     .selected_text(match ch.monitor {
-                                        AudioMonitorMode::Off => "Desligado",
-                                        AudioMonitorMode::Monitor => "Monitorar e enviar",
-                                        AudioMonitorMode::MonitorOnly => "Apenas monitorar",
+                                        AudioMonitorMode::Off => tr("Desligado"),
+                                        AudioMonitorMode::Monitor => tr("Monitorar e enviar"),
+                                        AudioMonitorMode::MonitorOnly => tr("Apenas monitorar"),
                                     })
                                     .show_ui(ui, |ui| {
                                         for (m, lbl) in [
-                                            (AudioMonitorMode::Off, "Desligado"),
-                                            (AudioMonitorMode::Monitor, "Monitorar e enviar"),
-                                            (AudioMonitorMode::MonitorOnly, "Apenas monitorar"),
+                                            (AudioMonitorMode::Off, tr("Desligado")),
+                                            (AudioMonitorMode::Monitor, tr("Monitorar e enviar")),
+                                            (AudioMonitorMode::MonitorOnly, tr("Apenas monitorar")),
                                         ] {
                                             if ui
                                                 .selectable_value(&mut ch.monitor, m, lbl)
@@ -914,7 +922,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                         .padding(Margin::same(12))
                         .fill_width(true)
                         .show(ui, |ui| {
-                            theme::section_heading(ui, "DINÂMICA", &prism);
+                            theme::section_heading(ui, tr("DINÂMICA"), &prism);
                             ui.add_space(6.0);
 
                             if ui
@@ -1003,7 +1011,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                         .padding(Margin::same(12))
                         .fill_width(true)
                         .show(ui, |ui| {
-                            theme::section_heading(ui, "EQUALIZADOR 3 BANDAS", &prism);
+                            theme::section_heading(ui, tr("EQUALIZADOR 3 BANDAS"), &prism);
                             ui.add_space(6.0);
                             if ui
                                 .add(

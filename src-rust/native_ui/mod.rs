@@ -6,6 +6,7 @@
 //! - Visual inspirado diretamente na landing page GitHub Pages (carbono fosco, vermilion tally,
 //!   feixes espectrais do prisma e painéis translúcidos glassmorphism).
 
+pub mod i18n;
 pub mod icons;
 pub mod palette;
 pub mod panels;
@@ -16,6 +17,7 @@ pub mod theme;
 use crate::capture::CaptureStatus;
 use crate::compositor::capture_key_for_item;
 use crate::native_capture::{NativeStudioPump, PreviewSnapshot};
+use crate::native_ui::i18n::tr;
 use crate::native_ui::picker::{PickerPurpose, PickerSelection, SourcePickerModal};
 use crate::native_ui::stage::{StageAction, StageInteraction};
 use crate::protocol::{
@@ -392,37 +394,37 @@ impl PrismCastNativeApp {
         let live = self.multistream.active;
         v.push(c(
             if live {
-                "Encerrar live".into()
+                tr("Encerrar live").into()
             } else {
-                "Entrar ao vivo".into()
+                tr("Entrar ao vivo").into()
             },
-            "Ao vivo",
+            tr("Ao vivo"),
             if live { Icon::Stop } else { Icon::Broadcast },
             None,
             A::ToggleLive,
         ));
         v.push(c(
             if self.recorder.recording {
-                "Parar gravação".into()
+                tr("Parar gravação").into()
             } else {
-                "Iniciar gravação".into()
+                tr("Iniciar gravação").into()
             },
-            "Ao vivo",
+            tr("Ao vivo"),
             Icon::Record,
             None,
             A::ToggleRecording,
         ));
         v.push(c(
-            "Salvar replay".into(),
-            "Ao vivo",
+            tr("Salvar replay").into(),
+            tr("Ao vivo"),
             Icon::Replay,
             None,
             A::SaveReplay,
         ));
         if self.settings.scenes.studio_mode {
             v.push(c(
-                "Transição: prévia → programa".into(),
-                "Ao vivo",
+                tr("Transição: prévia → programa").into(),
+                tr("Ao vivo"),
                 Icon::Swap,
                 None,
                 A::Transition,
@@ -431,107 +433,118 @@ impl PrismCastNativeApp {
         for (i, s) in self.settings.scenes.scenes.iter().enumerate() {
             let key = (i < 9).then(|| (i + 1).to_string());
             v.push(c(
-                format!("Cena: {}", s.name),
-                "Cenas",
+                format!("{}: {}", tr("Cena"), s.name),
+                tr("Cenas"),
                 Icon::Layers,
                 key.as_deref(),
                 A::SelectScene(s.id.clone()),
             ));
         }
         v.push(c(
-            "Adicionar captura de tela".into(),
-            "Fontes",
+            tr("Adicionar captura de tela").into(),
+            tr("Fontes"),
             Icon::Monitor,
             None,
             A::AddCapture(SourceKind::Screen),
         ));
         v.push(c(
-            "Adicionar captura de janela".into(),
-            "Fontes",
+            tr("Adicionar captura de janela").into(),
+            tr("Fontes"),
             Icon::Window,
             None,
             A::AddCapture(SourceKind::Window),
         ));
         v.push(c(
-            "Adicionar imagem".into(),
-            "Fontes",
+            tr("Adicionar imagem").into(),
+            tr("Fontes"),
             Icon::Image,
             None,
             A::AddSource(SourceType::ImageSource),
         ));
         v.push(c(
-            "Adicionar texto".into(),
-            "Fontes",
+            tr("Adicionar texto").into(),
+            tr("Fontes"),
             Icon::Text,
             None,
             A::AddSource(SourceType::TextSource),
         ));
         v.push(c(
-            "Adicionar cor sólida".into(),
-            "Fontes",
+            tr("Adicionar cor sólida").into(),
+            tr("Fontes"),
             Icon::Swatch,
             None,
             A::AddSource(SourceType::ColorSource),
         ));
         v.push(c(
-            "Adicionar widget HTML / URL".into(),
-            "Fontes",
+            tr("Adicionar widget HTML / URL").into(),
+            tr("Fontes"),
             Icon::Globe,
             None,
             A::AddSource(SourceType::BrowserSource),
         ));
         v.push(c(
-            "Adicionar câmera".into(),
-            "Fontes",
+            tr("Adicionar câmera").into(),
+            tr("Fontes"),
             Icon::Camera,
             None,
             A::AddSource(SourceType::CameraInput),
         ));
-        let toggle =
-            |on: bool, what: &str| format!("{} {what}", if on { "Desativar" } else { "Ativar" });
+        let toggle = |on: bool, what: &str| {
+            format!("{} {what}", if on { tr("Desativar") } else { tr("Ativar") })
+        };
         v.push(c(
-            toggle(self.settings.scenes.studio_mode, "Modo Estúdio"),
-            "Visualização",
+            toggle(self.settings.scenes.studio_mode, tr("Modo Estúdio")),
+            tr("Visualização"),
             Icon::Columns,
             None,
             A::ToggleStudioMode,
         ));
         v.push(c(
-            toggle(self.settings.studio.dual_output_enabled, "saída dupla 9:16"),
-            "Visualização",
+            toggle(
+                self.settings.studio.dual_output_enabled,
+                tr("saída dupla 9:16"),
+            ),
+            tr("Visualização"),
             Icon::Vertical,
             None,
             A::ToggleDualOutput,
         ));
         v.push(c(
-            toggle(self.settings.studio.privacy_shield_active, "tela de pausa"),
-            "Visualização",
+            toggle(
+                self.settings.studio.privacy_shield_active,
+                tr("tela de pausa"),
+            ),
+            tr("Visualização"),
             Icon::Pause,
             None,
             A::TogglePrivacy,
         ));
         v.push(c(
-            "Alternar tema claro / escuro".into(),
-            "Visualização",
+            tr("Alternar tema claro / escuro").into(),
+            tr("Visualização"),
             Icon::Sun,
             None,
             A::TogglePolarity,
         ));
         v.push(c(
-            "Desfazer".into(),
-            "Edição",
+            tr("Desfazer").into(),
+            tr("Edição"),
             Icon::Undo,
             Some("Ctrl Z"),
             A::Undo,
         ));
         for (tab, title, icon) in [
-            (NavTab::Studio, "Ir para Estúdio", Icon::Studio),
-            (NavTab::Widgets, "Ir para Widgets", Icon::Widgets),
-            (NavTab::Destinations, "Ir para Destinos", Icon::Broadcast),
-            (NavTab::Lan, "Ir para Rede local", Icon::Network),
-            (NavTab::Settings, "Ir para Ajustes", Icon::Settings),
+            (NavTab::Studio, tr("Ir para Estúdio"), Icon::Studio),
+            (NavTab::Widgets, tr("Ir para Widgets"), Icon::Widgets),
+            (
+                NavTab::Destinations,
+                tr("Ir para Destinos"),
+                Icon::Broadcast,
+            ),
+            (NavTab::Lan, tr("Ir para Rede local"), Icon::Network),
+            (NavTab::Settings, tr("Ir para Ajustes"), Icon::Settings),
         ] {
-            v.push(c(title.into(), "Navegação", icon, None, A::GoTab(tab)));
+            v.push(c(title.into(), tr("Navegação"), icon, None, A::GoTab(tab)));
         }
         v
     }
@@ -688,7 +701,7 @@ impl PrismCastNativeApp {
                     let _ = tx.send(BgUiMsg::MultistreamStatus(st));
                 }
                 let _ = tx.send(BgUiMsg::Toast {
-                    message: "Transmissão encerrada.".to_string(),
+                    message: tr("Transmissão encerrada.").to_string(),
                     is_error: false,
                 });
             } else {
@@ -709,7 +722,7 @@ impl PrismCastNativeApp {
                 }
                 if ok {
                     let _ = tx.send(BgUiMsg::Toast {
-                        message: "Você está AO VIVO!".to_string(),
+                        message: tr("Você está AO VIVO!").to_string(),
                         is_error: false,
                     });
                 } else {
@@ -744,9 +757,9 @@ impl PrismCastNativeApp {
                 }
             }
             let msg = if active {
-                "Gravação salva."
+                tr("Gravação salva.")
             } else {
-                "Gravação iniciada."
+                tr("Gravação iniciada.")
             };
             let _ = tx.send(BgUiMsg::Toast {
                 message: msg.to_string(),
@@ -766,7 +779,10 @@ impl PrismCastNativeApp {
             if ok {
                 let path = res.get("path").and_then(|v| v.as_str()).unwrap_or("");
                 let _ = tx.send(BgUiMsg::Toast {
-                    message: format!("Replay salvo: {path}"),
+                    message: crate::native_ui::i18n::pick(
+                        format!("Replay salvo: {path}"),
+                        format!("Replay saved: {path}"),
+                    ),
                     is_error: false,
                 });
             } else {
@@ -831,7 +847,10 @@ impl PrismCastNativeApp {
                 self.selected_item_id = Some(new_id);
                 self.persist_scenes();
                 self.notify(
-                    format!("Capturando nativamente: {}", sel.source_name),
+                    crate::native_ui::i18n::pick(
+                        format!("Capturando nativamente: {}", sel.source_name),
+                        format!("Capturing natively: {}", sel.source_name),
+                    ),
                     false,
                 );
             }
@@ -848,7 +867,13 @@ impl PrismCastNativeApp {
                     }
                 }
                 self.persist_scenes();
-                self.notify(format!("Fonte atualizada para: {}", sel.source_name), false);
+                self.notify(
+                    crate::native_ui::i18n::pick(
+                        format!("Fonte atualizada para: {}", sel.source_name),
+                        format!("Source updated to: {}", sel.source_name),
+                    ),
+                    false,
+                );
             }
         }
     }
@@ -870,7 +895,7 @@ impl PrismCastNativeApp {
 
         let (name, settings, tf) = match source_type {
             SourceType::ColorSource => (
-                "Cor sólida".to_string(),
+                tr("Cor sólida").to_string(),
                 SourceSettings {
                     color: Some("#1c1c19".to_string()),
                     ..Default::default()
@@ -885,7 +910,7 @@ impl PrismCastNativeApp {
                 },
             ),
             SourceType::TextSource => (
-                "Texto".to_string(),
+                tr("Texto").to_string(),
                 SourceSettings {
                     text: Some("PrismCast Studio".to_string()),
                     font_size: Some(48),
@@ -916,7 +941,7 @@ impl PrismCastNativeApp {
                 },
             ),
             SourceType::CameraInput => (
-                "Câmera".to_string(),
+                tr("Câmera").to_string(),
                 SourceSettings {
                     rounded: Some(true),
                     ..Default::default()
@@ -1525,7 +1550,7 @@ fn ensure_default_scene(settings: &mut AppSettings) {
         };
         settings.scenes.scenes.push(Scene {
             id: scene_id.clone(),
-            name: "Cena principal".to_string(),
+            name: tr("Cena principal").to_string(),
             items: vec![default_screen],
             created_at: now_ms(),
             transition_override: None,
@@ -1662,10 +1687,10 @@ pub fn run_native_app(engine: Arc<AppEngine>, rt: tokio::runtime::Handle) -> Res
 
 pub fn transition_label(t: TransitionType) -> &'static str {
     match t {
-        TransitionType::Cut => "Corte",
-        TransitionType::Fade => "Esmaecer",
+        TransitionType::Cut => tr("Corte"),
+        TransitionType::Fade => tr("Esmaecer"),
         TransitionType::FadeToBlack => "Fade to Black",
-        TransitionType::Slide => "Deslizar",
+        TransitionType::Slide => tr("Deslizar"),
         TransitionType::Stinger => "Stinger",
         TransitionType::LumaWipe => "Luma Wipe",
         TransitionType::CustomShader => "Shader WGSL",

@@ -3,8 +3,9 @@
 //! - Busca *fuzzy* insensível a maiúsculas e acentos ("transicao" encontra "Transição").
 //! - `↑`/`↓` navegam, `Enter` executa, `Esc` (ou clique fora) fecha.
 //! - Os comandos são reconstruídos a cada abertura a partir do estado vivo do estúdio, então
-//!   rótulos como "Entrar ao vivo" / "Encerrar live" sempre refletem a situação atual.
+//!   rótulos como tr("Entrar ao vivo") / tr("Encerrar live") sempre refletem a situação atual.
 
+use crate::native_ui::i18n::tr;
 use crate::native_ui::icons::{paint_icon, Icon};
 use crate::native_ui::theme;
 use crate::native_ui::NavTab;
@@ -221,8 +222,8 @@ impl CommandPalette {
                             theme::empty_state(
                                 ui,
                                 Icon::Search,
-                                "Nada encontrado",
-                                "Tente outro termo — ex.: \"cena\", \"gravar\", \"ajustes\".",
+                                tr("Nada encontrado"),
+                                tr("Tente outro termo — ex.: \"cena\", \"gravar\", \"ajustes\"."),
                             );
                             return;
                         }
@@ -318,15 +319,21 @@ impl CommandPalette {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             let m = prism.palette.text_muted;
                             theme::kbd(ui, "↑↓");
-                            ui.label(theme::text(ui, "navegar", 11.0, FontWeight::Regular, m));
+                            ui.label(theme::text(ui, tr("navegar"), 11.0, FontWeight::Regular, m));
                             theme::kbd(ui, "Enter");
-                            ui.label(theme::text(ui, "executar", 11.0, FontWeight::Regular, m));
+                            ui.label(theme::text(
+                                ui,
+                                tr("executar"),
+                                11.0,
+                                FontWeight::Regular,
+                                m,
+                            ));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     ui.label(theme::num_text(
                                         ui,
-                                        format!("{n} comandos"),
+                                        format!("{n} {}", tr("comandos")),
                                         11.0,
                                         FontWeight::Regular,
                                         m,

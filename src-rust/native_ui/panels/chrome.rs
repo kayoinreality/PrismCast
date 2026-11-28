@@ -41,7 +41,7 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             let scene = app
                                 .program_scene()
                                 .map(|s| s.name.clone())
-                                .unwrap_or_else(|| "Cena principal".into());
+                                .unwrap_or_else(|| tr("Cena principal").into());
                             ui.label(theme::text(
                                 ui,
                                 truncate(&scene, 26),
@@ -60,14 +60,14 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         ui.add_space(6.0);
                         let search = theme::button(
                             ui,
-                            "Buscar",
+                            tr("Buscar"),
                             BtnOpts::new(Btn::Ghost).icon(Icon::Search).small(),
                         );
                         theme::kbd(ui, "Ctrl K");
                         if search
-                            .on_hover_text(
+                            .on_hover_text(tr(
                                 "Paleta de comandos: cenas, fontes, abas e ações ao vivo",
-                            )
+                            ))
                             .clicked()
                         {
                             let cmds = app.palette_commands();
@@ -81,13 +81,13 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             let cta = if app.multistream.active {
                                 theme::button(
                                     ui,
-                                    "Encerrar live",
+                                    tr("Encerrar live"),
                                     BtnOpts::new(Btn::Danger).icon(Icon::Stop).height(32.0),
                                 )
                             } else {
                                 theme::button(
                                     ui,
-                                    "Entrar ao vivo",
+                                    tr("Entrar ao vivo"),
                                     BtnOpts::new(Btn::Tally).icon(Icon::Broadcast).height(32.0),
                                 )
                             };
@@ -98,7 +98,7 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             let rec_label = if app.recorder.recording {
                                 theme::format_hms(app.recorder.recordingDurationSec)
                             } else {
-                                "Gravar".to_string()
+                                tr("Gravar").to_string()
                             };
                             if theme::button(
                                 ui,
@@ -120,7 +120,7 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
                             if theme::button(
                                 ui,
-                                "Replay",
+                                tr("Replay"),
                                 BtnOpts::new(Btn::Ghost).icon(Icon::Replay).height(32.0),
                             )
                             .on_hover_text("Salvar os últimos segundos do Replay Buffer")
@@ -136,7 +136,7 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             if theme::icon_button_ex(
                                 ui,
                                 Icon::Pause,
-                                "Tela de pausa (Volto já)",
+                                tr("Tela de pausa (Volto já)"),
                                 shield,
                                 30.0,
                             )
@@ -149,7 +149,7 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             if theme::icon_button_ex(
                                 ui,
                                 Icon::Vertical,
-                                "Saída dupla vertical 9:16 (TikTok / Shorts)",
+                                tr("Saída dupla vertical 9:16 (TikTok / Shorts)"),
                                 dual,
                                 30.0,
                             )
@@ -165,7 +165,7 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             if theme::icon_button_ex(
                                 ui,
                                 Icon::Columns,
-                                "Modo estúdio: prévia editável + programa",
+                                tr("Modo estúdio: prévia editável + programa"),
                                 sm,
                                 30.0,
                             )
@@ -225,14 +225,14 @@ pub(crate) fn show_status_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 ui.add_space(8.0);
                 theme::stat(
                     ui,
-                    "Render",
+                    tr("Render"),
                     &format!("{:.1} ms", t.render_ms_p95),
                     prism.palette.text_secondary,
                 );
                 ui.add_space(8.0);
                 theme::stat(
                     ui,
-                    "Perdidos",
+                    tr("Perdidos"),
                     &t.dropped_frames.to_string(),
                     if t.dropped_frames > 0 {
                         theme::METER_WARN
@@ -253,7 +253,7 @@ pub(crate) fn show_status_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     };
                     theme::stat(
                         ui,
-                        "Bitrate",
+                        tr("Bitrate"),
                         &format!("{kbps} kbps"),
                         prism.palette.text_secondary,
                     );
@@ -270,7 +270,7 @@ pub(crate) fn show_status_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     ui.add_space(8.0);
                     theme::stat(
                         ui,
-                        "Encoder",
+                        tr("Encoder"),
                         &encoder.to_uppercase(),
                         prism.palette.text_secondary,
                     );
@@ -289,7 +289,7 @@ pub(crate) fn show_status_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     ui.add_space(8.0);
                     ui.label(theme::text(
                         ui,
-                        "Saída",
+                        tr("Saída"),
                         11.0,
                         FontWeight::Regular,
                         prism.palette.text_muted,
@@ -310,7 +310,7 @@ pub(crate) fn show_status_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     ));
                 } else if t.audio_runtime_active {
                     ui.add_space(8.0);
-                    theme::stat(ui, "Áudio", "48 kHz", prism.palette.text_secondary);
+                    theme::stat(ui, tr("Áudio"), "48 kHz", prism.palette.text_secondary);
                 }
                 if app.virtual_cam.active {
                     theme::chip(ui, "VCam", prism.palette.accent);
@@ -524,7 +524,7 @@ pub(crate) fn show_nav_rail(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 if theme::icon_button(
                                     ui,
                                     Icon::ChevronLeft,
-                                    "Recolher barra lateral",
+                                    tr("Recolher barra lateral"),
                                 )
                                 .clicked()
                                 {
@@ -551,7 +551,7 @@ pub(crate) fn show_nav_rail(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         }
                     };
 
-                    section(ui, "Produção");
+                    section(ui, tr("Produção"));
                     let items = [
                         (
                             NavTab::Studio,
@@ -575,7 +575,7 @@ pub(crate) fn show_nav_rail(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         }
                     }
                     ui.add_space(8.0);
-                    section(ui, "Sistema");
+                    section(ui, tr("Sistema"));
                     let items = [
                         (NavTab::Lan, lan_badge),
                         (NavTab::Settings, has_update.then(|| "1".to_string())),
@@ -607,7 +607,11 @@ pub(crate) fn show_nav_rail(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         let tip = format!(
                             "Mudar para {} ({})",
                             next.label(),
-                            if next.is_dark() { "escuro" } else { "claro" }
+                            if next.is_dark() {
+                                tr("escuro")
+                            } else {
+                                tr("claro")
+                            }
                         );
                         if compact {
                             ui.vertical_centered(|ui| {
@@ -626,7 +630,7 @@ pub(crate) fn show_nav_rail(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     ui.spacing_mut().item_spacing.y = 0.0;
                                     ui.label(theme::text(
                                         ui,
-                                        "Tema",
+                                        tr("Tema"),
                                         10.5,
                                         FontWeight::Regular,
                                         prism.palette.text_muted,
@@ -647,14 +651,14 @@ pub(crate) fn show_nav_rail(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 theme::icon_button_ex(
                                     ui,
                                     Icon::Download,
-                                    "Atualização disponível",
+                                    tr("Atualização disponível"),
                                     true,
                                     32.0,
                                 )
                             } else {
                                 theme::button(
                                     ui,
-                                    "Atualização disponível",
+                                    tr("Atualização disponível"),
                                     BtnOpts::new(Btn::Accent)
                                         .icon(Icon::Download)
                                         .small()
@@ -707,7 +711,7 @@ pub(crate) fn show_confirm_quit_modal(app: &mut PrismCastNativeApp, ctx: &Contex
                         .color(prism.palette.text_primary),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::icon_button_ex(ui, crate::native_ui::icons::Icon::Close, "Fechar (Esc)", false, 30.0).clicked()
+                    if theme::icon_button_ex(ui, crate::native_ui::icons::Icon::Close, tr("Fechar (Esc)"), false, 30.0).clicked()
                     {
                         app.confirm_quit_open = false;
                     }
@@ -722,7 +726,7 @@ pub(crate) fn show_confirm_quit_modal(app: &mut PrismCastNativeApp, ctx: &Contex
             ui.add_space(8.0);
             ui.label(
                 RichText::new(
-                    "Você está transmitindo ou gravando no momento. Deseja realmente encerrar o estúdio?",
+                    tr("Você está transmitindo ou gravando no momento. Deseja realmente encerrar o estúdio?"),
                 )
                 .color(prism.palette.text_secondary),
             );
@@ -739,7 +743,7 @@ pub(crate) fn show_confirm_quit_modal(app: &mut PrismCastNativeApp, ctx: &Contex
                     app.confirm_quit_open = false;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::tally_button(ui, "Encerrar agora").clicked() {
+                    if theme::tally_button(ui, tr("Encerrar agora")).clicked() {
                         app.force_close = true;
                         app.confirm_quit_open = false;
                         ctx.send_viewport_cmd(ViewportCommand::Close);

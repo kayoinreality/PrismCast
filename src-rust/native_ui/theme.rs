@@ -11,6 +11,7 @@
 //! - Expõe o kit de componentes broadcast usado pelos painéis: botões com ícone vetorial,
 //!   linhas de lista, Tally, medidores VU, cabeçalhos de seção/página e estados vazios.
 
+use crate::native_ui::i18n::tr;
 use crate::native_ui::icons::{paint_icon, Icon};
 use crate::protocol::{UiAccent, UiAppearanceSettings, UiThemePreset};
 use egui::text::LayoutJob;
@@ -218,6 +219,7 @@ pub fn build_prism_theme(appearance: &UiAppearanceSettings) -> PrismTheme {
 pub fn apply_prismcast_theme(ctx: &Context, appearance: &UiAppearanceSettings) -> PrismTheme {
     // Idempotente: registra Inter (3 pesos + algarismos tabulares) apenas na primeira chamada.
     egui_prismglass::install_fonts(ctx);
+    crate::native_ui::i18n::set_language(appearance.language);
 
     let theme = build_prism_theme(appearance);
     ctx.set_prism_theme(theme.clone());
@@ -1138,13 +1140,13 @@ pub fn dock_header(
 pub fn paint_tally_pill(ui: &mut Ui, live: bool, recording: bool, elapsed_sec: Option<u64>) {
     let theme = ui.ctx().prism_theme();
     let label = if live && recording {
-        "AO VIVO · REC"
+        tr("AO VIVO · REC")
     } else if live {
-        "AO VIVO"
+        tr("AO VIVO")
     } else if recording {
-        "GRAVANDO"
+        tr("GRAVANDO")
     } else {
-        "FORA DO AR"
+        tr("FORA DO AR")
     };
     let timer = elapsed_sec.filter(|_| live || recording).map(format_hms);
 

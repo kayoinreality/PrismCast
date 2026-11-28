@@ -1731,6 +1731,15 @@ impl UiThemePreset {
     }
 }
 
+/// Idioma da interface nativa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum UiLanguage {
+    #[default]
+    PtBr,
+    En,
+}
+
 /// Cor de destaque da interface (mapeada para `egui_prismglass::AccentPalette`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -1781,6 +1790,7 @@ impl UiAccent {
 pub struct UiAppearanceSettings {
     pub preset: UiThemePreset,
     pub accent: UiAccent,
+    pub language: UiLanguage,
     pub glass_opacity: f32,
     pub specular_intensity: f32,
     pub radius_scale: f32,
@@ -1796,6 +1806,7 @@ impl Default for UiAppearanceSettings {
         Self {
             preset: UiThemePreset::PrismCarbon,
             accent: UiAccent::Signal,
+            language: UiLanguage::PtBr,
             glass_opacity: 1.0,
             specular_intensity: 1.0,
             radius_scale: 1.0,

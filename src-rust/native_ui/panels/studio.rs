@@ -31,15 +31,18 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         RightTab::Chat => 1usize,
                     };
                     let chat_label = if app.chat_messages.is_empty() {
-                        "Chat".to_string()
+                        tr("Chat").to_string()
                     } else {
                         format!("Chat · {}", app.chat_messages.len().min(999))
                     };
                     if ui
                         .add(
-                            GlassSegmented::new(&mut idx, &["Propriedades", chat_label.as_str()])
-                                .fill_width(true)
-                                .height(30.0),
+                            GlassSegmented::new(
+                                &mut idx,
+                                &[tr("Propriedades"), chat_label.as_str()],
+                            )
+                            .fill_width(true)
+                            .height(30.0),
                         )
                         .changed()
                     {
@@ -108,11 +111,15 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 let scene_name = app
                     .editing_scene()
                     .map(|s| s.name.clone())
-                    .unwrap_or_else(|| "Cena principal".into());
+                    .unwrap_or_else(|| tr("Cena principal").into());
                 let studio_mode = app.settings.scenes.studio_mode;
                 theme::chip(
                     ui,
-                    if studio_mode { "Prévia" } else { "Cena" },
+                    if studio_mode {
+                        tr("Prévia")
+                    } else {
+                        tr("Cena")
+                    },
                     if studio_mode {
                         theme::SPEC_TEAL
                     } else {
@@ -129,7 +136,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 let n_items = app.editing_scene().map(|s| s.items.len()).unwrap_or(0);
                 ui.label(theme::num_text(
                     ui,
-                    format!("{n_items} fontes"),
+                    format!("{n_items} {}", tr("fontes")),
                     12.0,
                     FontWeight::Regular,
                     prism.palette.text_muted,
@@ -140,7 +147,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     let mut idx = usize::from(app.edit_vertical);
                     if ui
                         .add(
-                            GlassSegmented::new(&mut idx, &["Editar 16:9", "Editar 9:16"])
+                            GlassSegmented::new(&mut idx, &[tr("Editar 16:9"), tr("Editar 9:16")])
                                 .height(26.0),
                         )
                         .changed()
@@ -170,7 +177,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     let can_undo = !app.undo_stack.is_empty();
                     if theme::button(
                         ui,
-                        "Desfazer",
+                        tr("Desfazer"),
                         BtnOpts::new(Btn::Ghost)
                             .icon(Icon::Undo)
                             .small()
@@ -208,7 +215,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             show_stage_viewport(
                                 ui,
                                 "stage_preview",
-                                "PRÉVIA · EDITÁVEL",
+                                tr("PRÉVIA · EDITÁVEL"),
                                 theme::SPEC_TEAL,
                                 app.tex_studio_preview
                                     .as_ref()
@@ -230,9 +237,9 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 ui,
                                 "stage_program_ro",
                                 if live {
-                                    "PROGRAMA · NO AR"
+                                    tr("PROGRAMA · NO AR")
                                 } else {
-                                    "PROGRAMA"
+                                    tr("PROGRAMA")
                                 },
                                 theme::TALLY,
                                 app.tex_program_h.as_ref(),
@@ -253,9 +260,9 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 ui,
                                 "stage_h",
                                 if live {
-                                    "NO AR · 16:9"
+                                    tr("NO AR · 16:9")
                                 } else {
-                                    "16:9 · HORIZONTAL"
+                                    tr("16:9 · HORIZONTAL")
                                 },
                                 if live {
                                     theme::TALLY
@@ -279,7 +286,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             show_stage_viewport(
                                 ui,
                                 "stage_v",
-                                "9:16 · VERTICAL",
+                                tr("9:16 · VERTICAL"),
                                 if app.edit_vertical {
                                     prism.palette.accent
                                 } else {
@@ -300,9 +307,9 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             ui,
                             "stage_main",
                             if live {
-                                "NO AR · 16:9"
+                                tr("NO AR · 16:9")
                             } else {
-                                "PALCO · 16:9"
+                                tr("PALCO · 16:9")
                             },
                             if live {
                                 theme::TALLY
@@ -336,17 +343,17 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 let avail = ui.available_width();
                 let start = ((avail - 600.0) * 0.5).max(0.0);
                 ui.add_space(start);
-                hint(ui, "Arraste para mover ·");
+                hint(ui, tr("Arraste para mover ·"));
                 theme::kbd(ui, "Shift");
-                hint(ui, "solta proporção ·");
+                hint(ui, tr("solta proporção ·"));
                 theme::kbd(ui, "Alt");
-                hint(ui, "recorta ·");
+                hint(ui, tr("recorta ·"));
                 theme::kbd(ui, "←↑↓→");
-                hint(ui, "ajuste fino ·");
+                hint(ui, tr("ajuste fino ·"));
                 theme::kbd(ui, "Del");
-                hint(ui, "remove ·");
+                hint(ui, tr("remove ·"));
                 theme::kbd(ui, "Ctrl Z");
-                hint(ui, "desfaz");
+                hint(ui, tr("desfaz"));
             });
         });
 

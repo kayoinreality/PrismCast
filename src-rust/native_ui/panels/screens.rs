@@ -721,10 +721,10 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         let mut app_dirty = false;
                         ui.horizontal(|ui| {
                             theme::icon(ui, Icon::Swatch, 16.0, prism.palette.accent);
-                            ui.label(theme::text(ui, "Aparência", 15.5, FontWeight::Semibold, prism.palette.text_primary));
+                            ui.label(theme::text(ui, tr("Aparência"), 15.5, FontWeight::Semibold, prism.palette.text_primary));
                             theme::chip(ui, "EGUI-PRISMGLASS 0.3", prism.palette.text_muted);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if theme::button(ui, "Restaurar padrão", BtnOpts::new(Btn::Ghost).icon(Icon::Undo).small())
+                                if theme::button(ui, tr("Restaurar padrão"), BtnOpts::new(Btn::Ghost).icon(Icon::Undo).small())
                                     .clicked()
                                 {
                                     let keep_collapsed = app.settings.ui_appearance.sidebar_collapsed;
@@ -738,7 +738,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         });
                         ui.label(theme::text(
                             ui,
-                            "Linguagem Prism: tipografia Inter, neutros calibrados e vidro reservado ao que flutua.",
+                            tr("Linguagem Prism: tipografia Inter, neutros calibrados e vidro reservado ao que flutua."),
                             12.0,
                             FontWeight::Regular,
                             prism.palette.text_secondary,
@@ -760,10 +760,26 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             });
                             ui.add_space(12.0);
                         };
-                        theme_gallery(ui, "Temas Prism", &UiThemePreset::PRISM, &mut app_dirty);
-                        theme_gallery(ui, "Clássicos (v0.2)", &UiThemePreset::CLASSIC, &mut app_dirty);
+                        theme::section_heading(ui, tr("Idioma"), &prism);
+                        ui.add_space(6.0);
+                        let mut lang_idx =
+                            usize::from(app.settings.ui_appearance.language == UiLanguage::En);
+                        if ui
+                            .add(
+                                GlassSegmented::new(&mut lang_idx, &["Português (Brasil)", "English"])
+                                    .height(30.0),
+                            )
+                            .changed()
+                        {
+                            app.settings.ui_appearance.language =
+                                if lang_idx == 1 { UiLanguage::En } else { UiLanguage::PtBr };
+                            app_dirty = true;
+                        }
+                        ui.add_space(14.0);
+                        theme_gallery(ui, tr("Temas Prism"), &UiThemePreset::PRISM, &mut app_dirty);
+                        theme_gallery(ui, tr("Clássicos (v0.2)"), &UiThemePreset::CLASSIC, &mut app_dirty);
 
-                        theme::section_heading(ui, "Cor de destaque", &prism);
+                        theme::section_heading(ui, tr("Cor de destaque"), &prism);
                         ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
@@ -777,7 +793,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         });
                         ui.add_space(14.0);
 
-                        theme::section_heading(ui, "Material & fundo", &prism);
+                        theme::section_heading(ui, tr("Material & fundo"), &prism);
                         ui.add_space(6.0);
                         let is_glass = prism.surface_style != SurfaceStyle::Minimal;
                         ui.columns(2, |cols| {

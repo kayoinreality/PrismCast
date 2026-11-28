@@ -20,7 +20,7 @@ fn finish(app: &mut PrismCastNativeApp, skipped: bool) {
     app.persist_settings(json!({ "onboardingCompleted": true }));
     if !skipped {
         app.notify(
-            "Tudo pronto! Use Ctrl+K para achar qualquer comando.",
+            tr("Tudo pronto! Use Ctrl+K para achar qualquer comando."),
             false,
         );
     }
@@ -63,7 +63,7 @@ fn stepper(ui: &mut Ui, current: usize) {
             }
             ui.label(theme::text(
                 ui,
-                *label,
+                tr(label),
                 12.5,
                 if active {
                     FontWeight::Semibold
@@ -113,7 +113,7 @@ fn step_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         .unwrap_or(0);
     ui.label(theme::text(
         ui,
-        "Escolha uma tela inteira ou só a janela do jogo. A captura é nativa: sem popup de navegador e sem tirar o foco do que você está fazendo.",
+        tr("Escolha uma tela inteira ou só a janela do jogo. A captura é nativa: sem popup de navegador e sem tirar o foco do que você está fazendo."),
         13.0,
         FontWeight::Regular,
         prism.palette.text_secondary,
@@ -123,7 +123,7 @@ fn step_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.x = 10.0;
         if theme::button(
             ui,
-            "Capturar uma tela",
+            tr("Capturar uma tela"),
             BtnOpts::new(Btn::Accent).icon(Icon::Monitor).height(36.0),
         )
         .clicked()
@@ -133,7 +133,7 @@ fn step_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         }
         if theme::button(
             ui,
-            "Capturar uma janela",
+            tr("Capturar uma janela"),
             BtnOpts::new(Btn::Secondary).icon(Icon::Window).height(36.0),
         )
         .clicked()
@@ -156,9 +156,12 @@ fn step_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         ui.label(theme::text(
             ui,
             if captures > 0 {
-                format!("{captures} captura(s) na cena atual")
+                crate::native_ui::i18n::pick(
+                    format!("{captures} captura(s) na cena atual"),
+                    format!("{captures} capture(s) in the current scene"),
+                )
             } else {
-                "Nenhuma captura ainda — você pode adicionar depois".to_string()
+                tr("Nenhuma captura ainda — você pode adicionar depois").to_string()
             },
             12.0,
             FontWeight::Medium,
@@ -171,7 +174,7 @@ fn step_mic(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
     ui.label(theme::text(
         ui,
-        "Fale normalmente: o medidor deve ficar perto da marca de −18 dB. O noise gate corta o ruído de fundo quando você não está falando.",
+        tr("Fale normalmente: o medidor deve ficar perto da marca de −18 dB. O noise gate corta o ruído de fundo quando você não está falando."),
         13.0,
         FontWeight::Regular,
         prism.palette.text_secondary,
@@ -191,8 +194,8 @@ fn step_mic(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         theme::empty_state(
             ui,
             Icon::Mic,
-            "Nenhum microfone no mixer",
-            "Você pode configurar um canal de microfone no Mixer depois.",
+            tr("Nenhum microfone no mixer"),
+            tr("Você pode configurar um canal de microfone no Mixer depois."),
         );
         return;
     };
@@ -264,7 +267,7 @@ fn step_destination(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
     ui.label(theme::text(
         ui,
-        "Escolha a plataforma e cole a chave de transmissão. Ela fica no cofre do sistema (DPAPI / Secret Service), nunca em texto puro.",
+        tr("Escolha a plataforma e cole a chave de transmissão. Ela fica no cofre do sistema (DPAPI / Secret Service), nunca em texto puro."),
         13.0,
         FontWeight::Regular,
         prism.palette.text_secondary,
@@ -296,7 +299,7 @@ fn step_destination(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         ));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if dest.has_key {
-                theme::chip(ui, "CHAVE NO COFRE", theme::METER_OK);
+                theme::chip(ui, tr("CHAVE NO COFRE"), theme::METER_OK);
             }
         });
     });
@@ -309,15 +312,15 @@ fn step_destination(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 .desired_width(ui.available_width() - 150.0)
                 .margin(Margin::symmetric(10, 8))
                 .hint_text(if dest.has_key {
-                    "•••••••••• (substituir chave)"
+                    tr("•••••••••• (substituir chave)")
                 } else {
-                    "Cole sua stream key"
+                    tr("Cole sua stream key")
                 }),
         );
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if (theme::button(
             ui,
-            "Salvar e ativar",
+            tr("Salvar e ativar"),
             BtnOpts::new(Btn::Accent)
                 .icon(Icon::Key)
                 .enabled(!app.onboarding_key.trim().is_empty())
@@ -334,7 +337,7 @@ fn step_destination(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         ui.add_space(6.0);
         ui.label(theme::text(
             ui,
-            "Prefere não copiar a chave? Entre com a Twitch em Destinos depois.",
+            tr("Prefere não copiar a chave? Entre com a Twitch em Destinos depois."),
             11.5,
             FontWeight::Regular,
             prism.palette.text_muted,
@@ -365,7 +368,7 @@ fn step_destination(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             let _ = tx.send(BgUiMsg::SettingsRefreshed(engine.store.snapshot()));
             let _ = tx.send(BgUiMsg::Toast {
                 message: if ok {
-                    "Destino ativado — chave salva no cofre.".to_string()
+                    tr("Destino ativado — chave salva no cofre.").to_string()
                 } else {
                     res.get("error")
                         .and_then(|v| v.as_str())
@@ -418,14 +421,14 @@ pub(crate) fn show_onboarding(app: &mut PrismCastNativeApp, ctx: &Context) {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.label(theme::text(
                         ui,
-                        "Boas-vindas ao PrismCast",
+                        tr("Boas-vindas ao PrismCast"),
                         17.0,
                         FontWeight::Semibold,
                         prism.palette.text_primary,
                     ));
                     ui.label(theme::text(
                         ui,
-                        "Três passos e você está pronto para entrar ao vivo.",
+                        tr("Três passos e você está pronto para entrar ao vivo."),
                         12.0,
                         FontWeight::Regular,
                         prism.palette.text_muted,
@@ -439,7 +442,7 @@ pub(crate) fn show_onboarding(app: &mut PrismCastNativeApp, ctx: &Context) {
             ui.add_space(14.0);
             ui.label(theme::text(
                 ui,
-                STEPS[step].1,
+                tr(STEPS[step].1),
                 15.0,
                 FontWeight::Semibold,
                 prism.palette.text_primary,
@@ -452,8 +455,12 @@ pub(crate) fn show_onboarding(app: &mut PrismCastNativeApp, ctx: &Context) {
             }
             ui.add_space(20.0);
             ui.horizontal(|ui| {
-                if theme::button(ui, "Pular configuração", BtnOpts::new(Btn::Ghost).small())
-                    .clicked()
+                if theme::button(
+                    ui,
+                    tr("Pular configuração"),
+                    BtnOpts::new(Btn::Ghost).small(),
+                )
+                .clicked()
                 {
                     skip = true;
                 }
@@ -461,7 +468,7 @@ pub(crate) fn show_onboarding(app: &mut PrismCastNativeApp, ctx: &Context) {
                     let last = step + 1 == STEPS.len();
                     if theme::button(
                         ui,
-                        if last { "Concluir" } else { "Próximo" },
+                        if last { tr("Concluir") } else { tr("Próximo") },
                         BtnOpts::new(Btn::Accent)
                             .icon(if last {
                                 Icon::Check
@@ -478,7 +485,7 @@ pub(crate) fn show_onboarding(app: &mut PrismCastNativeApp, ctx: &Context) {
                     if step > 0
                         && theme::button(
                             ui,
-                            "Voltar",
+                            tr("Voltar"),
                             BtnOpts::new(Btn::Secondary)
                                 .icon(Icon::ChevronLeft)
                                 .height(34.0),

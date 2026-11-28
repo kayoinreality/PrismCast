@@ -13,7 +13,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         theme::empty_state(
             ui,
             Icon::Layers,
-            "Nenhuma fonte selecionada",
+            tr("Nenhuma fonte selecionada"),
             "Clique em uma fonte no palco ou na lista de Fontes\npara editar posição, recorte e captura.",
         );
         ui.vertical_centered(|ui| {
@@ -21,7 +21,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 ui.add_space(((ui.available_width() - 190.0) * 0.5).max(0.0));
                 if theme::button(
                     ui,
-                    "Tela",
+                    tr("Tela"),
                     BtnOpts::new(Btn::Accent).icon(Icon::Monitor).small(),
                 )
                 .clicked()
@@ -31,7 +31,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 }
                 if theme::button(
                     ui,
-                    "Janela",
+                    tr("Janela"),
                     BtnOpts::new(Btn::Secondary).icon(Icon::Window).small(),
                 )
                 .clicked()
@@ -114,7 +114,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         ui.add_space(8.0);
                         if theme::button(
                             ui,
-                            "Trocar tela ou janela",
+                            tr("Trocar tela ou janela"),
                             BtnOpts::new(Btn::Secondary)
                                 .icon(Icon::Monitor)
                                 .small()
@@ -130,9 +130,9 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             if theme::button(
                                 ui,
                                 if has_audio {
-                                    "Áudio desta janela vinculado"
+                                    tr("Áudio desta janela vinculado")
                                 } else {
-                                    "Capturar o áudio desta janela"
+                                    tr("Capturar o áudio desta janela")
                                 },
                                 BtnOpts::new(Btn::Ghost)
                                     .icon(if has_audio { Icon::Check } else { Icon::Volume })
@@ -166,7 +166,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         ui.add_space(6.0);
                         if theme::button(
                             ui,
-                            "Trocar arquivo de imagem…",
+                            tr("Trocar arquivo de imagem…"),
                             BtnOpts::new(Btn::Secondary).icon(Icon::Folder).small(),
                         )
                         .clicked()
@@ -238,9 +238,9 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             theme::section_heading(
                                 ui,
                                 if vertical {
-                                    "POSIÇÃO NO 9:16"
+                                    tr("POSIÇÃO NO 9:16")
                                 } else {
-                                    "POSIÇÃO NO 16:9"
+                                    tr("POSIÇÃO NO 16:9")
                                 },
                                 &prism,
                             );
@@ -297,7 +297,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             ui.horizontal(|ui| {
                                 if theme::button(
                                     ui,
-                                    "Tela cheia",
+                                    tr("Tela cheia"),
                                     BtnOpts::new(Btn::Secondary).small(),
                                 )
                                 .clicked()
@@ -310,7 +310,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 }
                                 if theme::button(
                                     ui,
-                                    "Centralizar",
+                                    tr("Centralizar"),
                                     BtnOpts::new(Btn::Secondary).small(),
                                 )
                                 .clicked()
@@ -330,7 +330,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         .padding(Margin::same(11))
                         .fill_width(true)
                         .show(ui, |ui| {
-                            theme::section_heading(ui, "RECORTE (%) · ALT + ARRASTAR", &prism);
+                            theme::section_heading(ui, tr("RECORTE (%) · ALT + ARRASTAR"), &prism);
                             ui.add_space(6.0);
                             let mut ct = (tf.crop_top.unwrap_or(0.0) * 100.0).round();
                             let mut cb = (tf.crop_bottom.unwrap_or(0.0) * 100.0).round();
@@ -402,7 +402,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         .padding(Margin::same(11))
                         .fill_width(true)
                         .show(ui, |ui| {
-                            theme::section_heading(ui, "ESTILO DA CAMADA", &prism);
+                            theme::section_heading(ui, tr("ESTILO DA CAMADA"), &prism);
                             ui.add_space(6.0);
                             let mut op_pct = tf.opacity * 100.0;
                             if ui
@@ -475,8 +475,9 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 pub(crate) fn show_chat_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
 
-    theme::dock_header(ui, "Multichat ao vivo", None, &prism, |ui| {
-        if theme::icon_button(ui, Icon::Refresh, "Reconectar Twitch, YouTube e Kick").clicked() {
+    theme::dock_header(ui, tr("Multichat ao vivo"), None, &prism, |ui| {
+        if theme::icon_button(ui, Icon::Refresh, tr("Reconectar Twitch, YouTube e Kick")).clicked()
+        {
             let engine = app.engine.clone();
             app.rt.spawn(async move {
                 let _ = engine
@@ -498,12 +499,17 @@ pub(crate) fn show_chat_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 theme::empty_state(
                     ui,
                     Icon::Chat,
-                    "O chat aparece aqui",
-                    "Conecte Twitch, YouTube ou Kick em Destinos\npara acompanhar o chat unificado.",
+                    tr("O chat aparece aqui"),
+                    tr("Conecte Twitch, YouTube ou Kick em Destinos
+para acompanhar o chat unificado."),
                 );
                 ui.vertical_centered(|ui| {
-                    if theme::button(ui, "Abrir Destinos", BtnOpts::new(Btn::Secondary).icon(Icon::Broadcast).small())
-                        .clicked()
+                    if theme::button(
+                        ui,
+                        tr("Abrir Destinos"),
+                        BtnOpts::new(Btn::Secondary).icon(Icon::Broadcast).small(),
+                    )
+                    .clicked()
                     {
                         app.active_tab = NavTab::Destinations;
                     }
@@ -527,8 +533,20 @@ pub(crate) fn show_chat_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     theme::chip(ui, plat_lbl, plat_col);
-                    ui.label(theme::text(ui, &msg.name, 12.5, FontWeight::Semibold, prism.palette.text_primary));
-                    ui.label(theme::text(ui, text_body, 12.5, FontWeight::Regular, prism.palette.text_secondary));
+                    ui.label(theme::text(
+                        ui,
+                        &msg.name,
+                        12.5,
+                        FontWeight::Semibold,
+                        prism.palette.text_primary,
+                    ));
+                    ui.label(theme::text(
+                        ui,
+                        text_body,
+                        12.5,
+                        FontWeight::Regular,
+                        prism.palette.text_secondary,
+                    ));
                 });
                 ui.add_space(5.0);
             }
