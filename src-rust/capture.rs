@@ -131,7 +131,11 @@ pub fn resolve_desktop_source<'a>(
         return Some(by_trimmed);
     }
 
-    let stem = cname.rsplit(" - ").next().map(str::trim).filter(|s| !s.is_empty())?;
+    let stem = cname
+        .rsplit(" - ")
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
     sources
         .iter()
         .find(|s| s.kind == SourceKind::Window && s.name.trim().ends_with(stem))
@@ -191,17 +195,19 @@ impl CaptureManager {
         capture_id: Option<String>,
         capture_name: Option<String>,
     ) {
-        self.entries.entry(key.clone()).or_insert_with(|| CaptureEntry {
-            key,
-            kind,
-            label,
-            capture_id,
-            capture_name,
-            status: CaptureStatus::Loading,
-            frame: None,
-            last_recovery_attempt_ms: 0,
-            is_browser_source: false,
-        });
+        self.entries
+            .entry(key.clone())
+            .or_insert_with(|| CaptureEntry {
+                key,
+                kind,
+                label,
+                capture_id,
+                capture_name,
+                status: CaptureStatus::Loading,
+                frame: None,
+                last_recovery_attempt_ms: 0,
+                is_browser_source: false,
+            });
     }
 
     pub fn set_status(&mut self, key: &str, status: CaptureStatus) {
@@ -237,17 +243,20 @@ impl CaptureManager {
         let mut fb = FrameBuffer::from_bgra(width, height, bgra, now_ms)?;
         fb.seq = next_seq;
 
-        let entry = self.entries.entry(key.to_string()).or_insert_with(|| CaptureEntry {
-            key: key.to_string(),
-            kind: SourceKind::Screen,
-            label: key.to_string(),
-            capture_id: None,
-            capture_name: None,
-            status: CaptureStatus::Ok,
-            frame: None,
-            last_recovery_attempt_ms: 0,
-            is_browser_source: false,
-        });
+        let entry = self
+            .entries
+            .entry(key.to_string())
+            .or_insert_with(|| CaptureEntry {
+                key: key.to_string(),
+                kind: SourceKind::Screen,
+                label: key.to_string(),
+                capture_id: None,
+                capture_name: None,
+                status: CaptureStatus::Ok,
+                frame: None,
+                last_recovery_attempt_ms: 0,
+                is_browser_source: false,
+            });
         entry.status = CaptureStatus::Ok;
         entry.frame = Some(fb);
         Ok(())
@@ -288,17 +297,20 @@ impl CaptureManager {
             ));
         }
 
-        let entry = self.entries.entry(id.to_string()).or_insert_with(|| CaptureEntry {
-            key: id.to_string(),
-            kind: SourceKind::Window,
-            label: id.to_string(),
-            capture_id: None,
-            capture_name: None,
-            status: CaptureStatus::Ok,
-            frame: Some(FrameBuffer::new(full_width, full_height)),
-            last_recovery_attempt_ms: 0,
-            is_browser_source: true,
-        });
+        let entry = self
+            .entries
+            .entry(id.to_string())
+            .or_insert_with(|| CaptureEntry {
+                key: id.to_string(),
+                kind: SourceKind::Window,
+                label: id.to_string(),
+                capture_id: None,
+                capture_name: None,
+                status: CaptureStatus::Ok,
+                frame: Some(FrameBuffer::new(full_width, full_height)),
+                last_recovery_attempt_ms: 0,
+                is_browser_source: true,
+            });
         entry.is_browser_source = true;
         entry.status = CaptureStatus::Ok;
 
@@ -725,7 +737,11 @@ mod win_enum {
         (tw, th)
     }
 
-    fn capture_rect_bgra(rect: RECT, max_w: Option<i32>, max_h: Option<i32>) -> Option<(u32, u32, Vec<u8>)> {
+    fn capture_rect_bgra(
+        rect: RECT,
+        max_w: Option<i32>,
+        max_h: Option<i32>,
+    ) -> Option<(u32, u32, Vec<u8>)> {
         let src_w = rect.right - rect.left;
         let src_h = rect.bottom - rect.top;
         if src_w <= 0 || src_h <= 0 {
@@ -733,8 +749,13 @@ mod win_enum {
         }
         let (dst_w, dst_h) = match (max_w, max_h) {
             (Some(mw), Some(mh)) => {
-                let s = (mw as f32 / src_w as f32).min(mh as f32 / src_h as f32).min(1.0);
-                (((src_w as f32 * s).round() as i32).max(16), ((src_h as f32 * s).round() as i32).max(16))
+                let s = (mw as f32 / src_w as f32)
+                    .min(mh as f32 / src_h as f32)
+                    .min(1.0);
+                (
+                    ((src_w as f32 * s).round() as i32).max(16),
+                    ((src_h as f32 * s).round() as i32).max(16),
+                )
             }
             _ => (src_w, src_h),
         };
@@ -757,7 +778,18 @@ mod win_enum {
             }
             let old: HGDIOBJ = SelectObject(mem_dc, HGDIOBJ(hbmp.0));
             let ok = if dst_w == src_w && dst_h == src_h {
-                BitBlt(mem_dc, 0, 0, dst_w, dst_h, Some(screen_dc), rect.left, rect.top, SRCCOPY).is_ok()
+                BitBlt(
+                    mem_dc,
+                    0,
+                    0,
+                    dst_w,
+                    dst_h,
+                    Some(screen_dc),
+                    rect.left,
+                    rect.top,
+                    SRCCOPY,
+                )
+                .is_ok()
             } else {
                 let _ = SetStretchBltMode(mem_dc, HALFTONE);
                 StretchBlt(
@@ -1001,11 +1033,12 @@ mod win_enum {
                     && title != "Windows Input Experience"
                 {
                     let hwnd_num = hwnd.0 as isize;
-                    let thumb = capture_hwnd_raw(hwnd, true).map(|(tw, th, bgra)| NativeThumbnail {
-                        width: tw,
-                        height: th,
-                        rgba: bgra_to_rgba(&bgra),
-                    });
+                    let thumb =
+                        capture_hwnd_raw(hwnd, true).map(|(tw, th, bgra)| NativeThumbnail {
+                            width: tw,
+                            height: th,
+                            rgba: bgra_to_rgba(&bgra),
+                        });
                     let thumb_uri = thumb
                         .as_ref()
                         .map(|t| encode_rgba_png_data_url(t.width, t.height, &t.rgba))

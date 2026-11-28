@@ -102,10 +102,8 @@ mod linux_enum {
             if output.status.success() {
                 if let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&output.stdout) {
                     for item in items {
-                        let Some(index) = item
-                            .get("index")
-                            .and_then(|v| v.as_u64())
-                            .map(|v| v as u32)
+                        let Some(index) =
+                            item.get("index").and_then(|v| v.as_u64()).map(|v| v as u32)
                         else {
                             continue;
                         };
@@ -488,25 +486,15 @@ mod linux_enum {
         let def_source = pactl_default("get-default-source", "Default Source:");
         let def_sink = pactl_default("get-default-sink", "Default Sink:");
 
-        let mut devices = parse_pactl_devices_json(
-            "sources",
-            "input",
-            true,
-            def_source.as_deref(),
-        )
-        .unwrap_or_else(|| {
-            parse_pactl_devices_text("sources", "input", true, def_source.as_deref())
-        });
+        let mut devices = parse_pactl_devices_json("sources", "input", true, def_source.as_deref())
+            .unwrap_or_else(|| {
+                parse_pactl_devices_text("sources", "input", true, def_source.as_deref())
+            });
 
-        let mut outputs = parse_pactl_devices_json(
-            "sinks",
-            "output",
-            false,
-            def_sink.as_deref(),
-        )
-        .unwrap_or_else(|| {
-            parse_pactl_devices_text("sinks", "output", false, def_sink.as_deref())
-        });
+        let mut outputs = parse_pactl_devices_json("sinks", "output", false, def_sink.as_deref())
+            .unwrap_or_else(|| {
+                parse_pactl_devices_text("sinks", "output", false, def_sink.as_deref())
+            });
 
         devices.append(&mut outputs);
         devices
@@ -595,10 +583,7 @@ fn update_channel_status(
         g.set_channel_status(channel_id, state, message);
         g.statuses()
     };
-    let cb = status_cb
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let cb = status_cb.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some(cb) = cb {
         cb(snapshot);
     }
@@ -776,13 +761,7 @@ async fn run_app_capture_worker(
                     .unwrap_or_else(|e| e.into_inner())
                     .clone()
                     .unwrap_or_else(|| format!("Captura de {exe} encerrou (código {code:?})"));
-                update_channel_status(
-                    &mixer,
-                    &status_cb,
-                    &channel_id,
-                    "error",
-                    Some(err_detail),
-                );
+                update_channel_status(&mixer, &status_cb, &channel_id, "error", Some(err_detail));
                 let wait = backoff_ms.max(2000);
                 tokio::select! {
                     _ = cancel.cancelled() => break,
@@ -881,7 +860,9 @@ mod platform_io {
                         &status_cb,
                         &channel_id,
                         "error",
-                        Some(format!("parec indisponível (instale pulseaudio-utils/pipewire-pulse): {e}")),
+                        Some(format!(
+                            "parec indisponível (instale pulseaudio-utils/pipewire-pulse): {e}"
+                        )),
                     );
                     tokio::select! {
                         _ = cancel.cancelled() => break,
@@ -1040,7 +1021,10 @@ mod platform_io {
         dir: &Direction,
         device_id: Option<&str>,
     ) -> Result<Device, String> {
-        if let Some(want) = device_id.map(str::trim).filter(|s| !s.is_empty() && *s != "default") {
+        if let Some(want) = device_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "default")
+        {
             if let Ok(col) = enumerator.get_device_collection(dir) {
                 for dev in &col {
                     let Ok(d) = dev else { continue };
@@ -1423,7 +1407,7 @@ impl AudioRuntime {
             return;
         }
         // Keep stereo frame alignment strictly intact
-        if interleaved_f32.len() % 2 != 0 {
+        if !interleaved_f32.len().is_multiple_of(2) {
             interleaved_f32.pop();
         }
         let safe_db = if gain_db.is_finite() {
@@ -1525,10 +1509,7 @@ impl AudioRuntime {
                     let _ = prog_tx.send(Arc::new(prog.clone()));
                 }
 
-                let mon_sender = mon_tx_ref
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
+                let mon_sender = mon_tx_ref.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 if let Some(tx) = mon_sender {
                     let _ = tx.try_send(Arc::new(mon.clone()));
                 }
@@ -1568,15 +1549,14 @@ impl AudioRuntime {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     {
-                        desired.insert(ch.id.clone(), CaptureSpec::App { exe: exe.to_string() });
-                    } else {
-                        update_channel_status(
-                            &self.mixer,
-                            &self.status_cb,
-                            &ch.id,
-                            "off",
-                            None,
+                        desired.insert(
+                            ch.id.clone(),
+                            CaptureSpec::App {
+                                exe: exe.to_string(),
+                            },
                         );
+                    } else {
+                        update_channel_status(&self.mixer, &self.status_cb, &ch.id, "off", None);
                     }
                 }
                 AudioChannelKind::Mic => {
@@ -1666,7 +1646,10 @@ impl AudioRuntime {
             .channels
             .iter()
             .any(|c| c.monitor != AudioMonitorMode::Off);
-        let mut mon_guard = self.monitor_worker.lock().unwrap_or_else(|e| e.into_inner());
+        let mut mon_guard = self
+            .monitor_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
 
         if !monitor_needed {
             if let Some(existing) = mon_guard.take() {
@@ -1797,17 +1780,13 @@ mod tests {
             samples.push(0.25_f32);
             samples.push(-0.25_f32);
         }
-        mixer
-            .lock()
-            .unwrap()
-            .push_external_pcm("party", &samples);
+        mixer.lock().unwrap().push_external_pcm("party", &samples);
 
         // Wait for at least one non-zero 10 ms quantum broadcast from the background RT loop
         let mut got_signal = false;
         let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
         while tokio::time::Instant::now() < deadline {
-            if let Ok(Ok(chunk)) =
-                tokio::time::timeout(Duration::from_millis(40), rx.recv()).await
+            if let Ok(Ok(chunk)) = tokio::time::timeout(Duration::from_millis(40), rx.recv()).await
             {
                 assert_eq!(chunk.len(), QUANTUM_SAMPLES);
                 if chunk.iter().any(|&s| s.abs() > 0.05) {
@@ -1816,7 +1795,10 @@ mod tests {
                 }
             }
         }
-        assert!(got_signal, "expected live 10ms quantum broadcast with audio signal");
+        assert!(
+            got_signal,
+            "expected live 10ms quantum broadcast with audio signal"
+        );
 
         runtime.stop();
         assert!(!runtime.is_active());
@@ -1825,7 +1807,10 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(25)).await;
         while rx.try_recv().is_ok() {}
         let after_stop = tokio::time::timeout(Duration::from_millis(40), rx.recv()).await;
-        assert!(after_stop.is_err(), "expected no quantum broadcasts after stop()");
+        assert!(
+            after_stop.is_err(),
+            "expected no quantum broadcasts after stop()"
+        );
     }
 
     #[test]
@@ -1868,10 +1853,8 @@ mod tests {
 
     #[test]
     fn test_resolve_audio_helper_binary_sibling_parent_and_path() {
-        let base = std::env::temp_dir().join(format!(
-            "prismcast_helper_resolve_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("prismcast_helper_resolve_{}", uuid::Uuid::new_v4()));
         let exe_dir = base.join("bin");
         let deps_dir = exe_dir.join("deps");
         let path_dir = base.join("path_bin");

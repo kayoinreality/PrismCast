@@ -109,7 +109,7 @@ fn live_uptime(app: &PrismCastNativeApp) -> Option<u64> {
 /// Margem das telas de página: centraliza o conteúdo numa coluna de até 1000 pt.
 fn page_margin(ui: &Ui) -> Margin {
     let w = ui.available_width();
-    let side = ((w - 1000.0) * 0.5).max(18.0).min(400.0);
+    let side = ((w - 1000.0) * 0.5).clamp(18.0, 400.0);
     Margin {
         left: side as i8,
         right: side as i8,
@@ -3844,8 +3844,10 @@ pub fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                                 .await;
                                         });
                                     }
-                                } else if app.updater.state == UpdateState::Ready {
-                                    if theme::tally_button(ui, "Instalar e reiniciar").clicked() {
+                                } else if app.updater.state == UpdateState::Ready
+                                    && theme::tally_button(ui, "Instalar e reiniciar").clicked()
+                                {
+                                    {
                                         let engine = app.engine.clone();
                                         let tx = app.bg_tx.clone();
                                         app.rt.spawn(async move {

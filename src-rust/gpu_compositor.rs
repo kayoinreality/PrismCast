@@ -511,7 +511,9 @@ pub fn validate_custom_wgsl(src: &str) -> Result<(), String> {
         return Err("Compute shaders não são permitidos em transições customizadas.".to_string());
     }
     if contains_wgsl_keyword(&cleaned, "read_write") {
-        return Err("Buffers de escrita (read_write) não são permitidos em transições.".to_string());
+        return Err(
+            "Buffers de escrita (read_write) não são permitidos em transições.".to_string(),
+        );
     }
 
     // Bloqueio de padrões de loop infinito (evita GPU TDR / Device Lost)
@@ -714,7 +716,7 @@ impl WgpuBackend {
                             ty: wgpu::BufferBindingType::Uniform,
                             has_dynamic_offset: true,
                             min_binding_size: NonZeroU64::new(
-                                std::mem::size_of::<LayerUniforms>() as u64,
+                                std::mem::size_of::<LayerUniforms>() as u64
                             ),
                         },
                         count: None,
@@ -1792,10 +1794,15 @@ mod tests {
         assert!(validate_custom_wgsl("   ").is_err());
 
         // Sem @fragment -> rejeitado
-        assert!(validate_custom_wgsl("fn fs_main() -> vec4<f32> { return vec4<f32>(0.0); }").is_err());
+        assert!(
+            validate_custom_wgsl("fn fs_main() -> vec4<f32> { return vec4<f32>(0.0); }").is_err()
+        );
 
         // Sem fn fs_main -> rejeitado
-        assert!(validate_custom_wgsl("@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }").is_err());
+        assert!(validate_custom_wgsl(
+            "@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }"
+        )
+        .is_err());
 
         // Loop infinito via `loop` -> bloqueado
         let bad_loop = r#"
@@ -1837,7 +1844,8 @@ mod tests {
         assert!(validate_custom_wgsl(bad_compute).is_err());
 
         // Chaves desbalanceadas -> bloqueado
-        let bad_braces = "@fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0);";
+        let bad_braces =
+            "@fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0);";
         assert!(validate_custom_wgsl(bad_braces).is_err());
     }
 

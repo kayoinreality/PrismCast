@@ -78,7 +78,10 @@ pub fn merge_fragments(frags: Vec<ChatFragment>) -> Vec<ChatFragment> {
 
 /// Verifica menção com fronteira de palavra: `@ana` não casa `@anaclara`.
 pub fn contains_mention(text: &str, channel: &str) -> bool {
-    let ch = channel.trim().trim_start_matches('#').trim_start_matches('@');
+    let ch = channel
+        .trim()
+        .trim_start_matches('#')
+        .trim_start_matches('@');
     if ch.is_empty() {
         return false;
     }
@@ -221,10 +224,12 @@ struct SeventvEmoteData {
 #[derive(Debug, Deserialize)]
 struct SeventvHost {
     url: Option<String>,
+    #[allow(dead_code)] // parte do schema do 7TV, mantido para evoluções futuras
     files: Option<Vec<SeventvFile>>,
 }
 
 #[derive(Debug, Deserialize)]
+#[allow(dead_code)] // parte do schema do 7TV, mantido para evoluções futuras
 struct SeventvFile {
     name: String,
     format: Option<String>,
@@ -261,10 +266,7 @@ struct FfzEmote {
 }
 
 /// Busca emotes 7TV, BTTV e FFZ (globais + canal da Twitch) sem falhar o chat se alguma API estiver fora.
-pub async fn fetch_third_party_emotes(
-    http: &Client,
-    twitch_room_id: Option<&str>,
-) -> EmoteCatalog {
+pub async fn fetch_third_party_emotes(http: &Client, twitch_room_id: Option<&str>) -> EmoteCatalog {
     let mut catalog = EmoteCatalog::new();
 
     // 7TV global
@@ -317,7 +319,9 @@ pub async fn fetch_third_party_emotes(
 
         // BTTV canal
         if let Ok(res) = http
-            .get(format!("https://api.betterttv.net/3/cached/users/twitch/{room_id}"))
+            .get(format!(
+                "https://api.betterttv.net/3/cached/users/twitch/{room_id}"
+            ))
             .send()
             .await
         {
@@ -401,7 +405,10 @@ fn parse_ffz_emote(e: FfzEmote) -> Option<ExternalEmote> {
             u.to_string()
         }
     };
-    let u1 = urls.get("1").or_else(|| urls.values().next()).map(|u| norm(u))?;
+    let u1 = urls
+        .get("1")
+        .or_else(|| urls.values().next())
+        .map(|u| norm(u))?;
     let u2 = urls.get("2").map(|u| norm(u));
     let u4 = urls.get("4").map(|u| norm(u));
     let mut parts = vec![format!("{u1} 1x")];
@@ -506,7 +513,11 @@ pub fn parse_irc_line(line: &str) -> Option<ParsedIrcLine> {
 }
 
 /// Constrói fragmentos de mensagem da Twitch usando índices Unicode (UTF-32/char) com bounds-check.
-pub fn twitch_fragments(text: &str, emotes_tag: Option<&str>, catalog: Option<&EmoteCatalog>) -> Vec<ChatFragment> {
+pub fn twitch_fragments(
+    text: &str,
+    emotes_tag: Option<&str>,
+    catalog: Option<&EmoteCatalog>,
+) -> Vec<ChatFragment> {
     let chars: Vec<char> = text.chars().collect();
     let base = if let Some(raw_emotes) = emotes_tag.filter(|s| !s.is_empty()) {
         let mut spots: Vec<(usize, usize, String)> = Vec::new();
@@ -592,7 +603,10 @@ fn twitch_badges(raw: Option<&str>) -> Vec<String> {
 }
 
 pub fn normalize_twitch_channel(raw: &str) -> String {
-    raw.trim().trim_start_matches('#').trim_start_matches('@').to_lowercase()
+    raw.trim()
+        .trim_start_matches('#')
+        .trim_start_matches('@')
+        .to_lowercase()
 }
 
 struct TwitchReader {
@@ -604,11 +618,7 @@ struct TwitchReader {
 }
 
 impl TwitchReader {
-    fn spawn(
-        channel: String,
-        tx: mpsc::Sender<InternalEvent>,
-        http: Client,
-    ) -> Arc<Self> {
+    fn spawn(channel: String, tx: mpsc::Sender<InternalEvent>, http: Client) -> Arc<Self> {
         let normalized = normalize_twitch_channel(&channel);
         let status = Arc::new(RwLock::new(ChatSourceStatus {
             platform: ChatPlatform::Twitch,
@@ -926,8 +936,8 @@ pub fn resolve_youtube_target(input: &str) -> Result<YouTubeTarget, String> {
     static HANDLE_RE: OnceLock<Regex> = OnceLock::new();
     static CHANNEL_RE: OnceLock<Regex> = OnceLock::new();
 
-    let vid_re = VID_RE
-        .get_or_init(|| Regex::new(r"(?:v=|youtu\.be/|/live/|/shorts/)([\w-]{11})").unwrap());
+    let vid_re =
+        VID_RE.get_or_init(|| Regex::new(r"(?:v=|youtu\.be/|/live/|/shorts/)([\w-]{11})").unwrap());
     let exact_re = EXACT_VID_RE.get_or_init(|| Regex::new(r"^[\w-]{11}$").unwrap());
     let handle_re = HANDLE_RE.get_or_init(|| Regex::new(r"(?:youtube\.com/)?(@[\w.-]+)").unwrap());
     let channel_re = CHANNEL_RE.get_or_init(|| Regex::new(r"(UC[\w-]{22})").unwrap());
@@ -1029,8 +1039,9 @@ impl YouTubeReader {
                 let canon_re = CANON_RE.get_or_init(|| {
                     Regex::new(r#"<link rel="canonical" href="[^"]*[?&]v=([\w-]{11})"#).unwrap()
                 });
-                let live_re = LIVE_RE
-                    .get_or_init(|| Regex::new(r#""(?:isLiveNow|isUpcoming)"\s*:\s*true"#).unwrap());
+                let live_re = LIVE_RE.get_or_init(|| {
+                    Regex::new(r#""(?:isLiveNow|isUpcoming)"\s*:\s*true"#).unwrap()
+                });
                 let Some(vid) = canon_re.captures(&html).map(|c| c[1].to_string()) else {
                     return Ok(None);
                 };
@@ -1190,9 +1201,7 @@ impl YouTubeReader {
                     failures += 1;
                     break;
                 };
-                let Some(chat) = json
-                    .pointer("/continuationContents/liveChatContinuation")
-                else {
+                let Some(chat) = json.pointer("/continuationContents/liveChatContinuation") else {
                     self.set_status(
                         ChatSourceState::Waiting,
                         Some("A live do YouTube terminou.".to_string()),
@@ -1410,7 +1419,11 @@ fn yt_runs(val: Option<&serde_json::Value>) -> Vec<ChatFragment> {
                 .pointer("/shortcuts/0")
                 .and_then(|v| v.as_str())
                 .unwrap_or(emoji_id);
-            if url.is_none() || (!emoji_id.is_empty() && !emoji_id.contains('/') && emoji_id.chars().count() <= 8) {
+            if url.is_none()
+                || (!emoji_id.is_empty()
+                    && !emoji_id.contains('/')
+                    && emoji_id.chars().count() <= 8)
+            {
                 let text = if !emoji_id.is_empty() {
                     emoji_id
                 } else {
@@ -1445,9 +1458,7 @@ fn yt_badges(val: Option<&serde_json::Value>) -> Vec<String> {
         let Some(badge) = item.get("liveChatAuthorBadgeRenderer") else {
             continue;
         };
-        let icon = badge
-            .pointer("/icon/iconType")
-            .and_then(|v| v.as_str());
+        let icon = badge.pointer("/icon/iconType").and_then(|v| v.as_str());
         match icon {
             Some("OWNER") => out.push("broadcaster".to_string()),
             Some("MODERATOR") => out.push("moderator".to_string()),
@@ -1597,7 +1608,10 @@ impl KickReader {
 
     async fn fetch_token(&self) -> Result<String, String> {
         let data = self
-            .kick_post("/auth/connection", serde_json::json!({ "client_id": self.client_id }))
+            .kick_post(
+                "/auth/connection",
+                serde_json::json!({ "client_id": self.client_id }),
+            )
             .await;
         data.and_then(|v| v.get("token").and_then(|t| t.as_str()).map(str::to_string))
             .ok_or_else(|| "A Kick não liberou o chat agora. Tentando de novo…".to_string())
@@ -1666,7 +1680,9 @@ impl KickReader {
             let Ok(mut req) = ws_url.into_client_request() else {
                 break;
             };
-            let _ = req.headers_mut().insert("Origin", "https://kick.com".parse().unwrap());
+            let _ = req
+                .headers_mut()
+                .insert("Origin", "https://kick.com".parse().unwrap());
             let _ = req.headers_mut().insert("User-Agent", UA.parse().unwrap());
 
             let conn = tokio::select! {
@@ -1689,13 +1705,20 @@ impl KickReader {
 
             let (mut write, mut read) = ws_stream.split();
             let mut next_id = 1u64;
-            let connect_msg = serde_json::json!({ "id": next_id, "connect": { "token": token, "name": "js" } });
+            let connect_msg =
+                serde_json::json!({ "id": next_id, "connect": { "token": token, "name": "js" } });
             next_id += 1;
             let sub_msg = serde_json::json!({ "id": next_id, "subscribe": { "channel": format!("chatrooms.{chatroom_id}.v2") } });
             next_id += 1;
 
-            if write.send(Message::Text(connect_msg.to_string().into())).await.is_err()
-                || write.send(Message::Text(sub_msg.to_string().into())).await.is_err()
+            if write
+                .send(Message::Text(connect_msg.to_string().into()))
+                .await
+                .is_err()
+                || write
+                    .send(Message::Text(sub_msg.to_string().into()))
+                    .await
+                    .is_err()
             {
                 continue;
             }
@@ -1833,7 +1856,11 @@ fn parse_kick_push(pub_data: &serde_json::Value) -> Option<InternalEvent> {
 
     let id = data
         .get("id")
-        .and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string())))
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+        })
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     let sender = data.get("sender").unwrap_or(&serde_json::Value::Null);
     let username = sender
@@ -1852,7 +1879,10 @@ fn parse_kick_push(pub_data: &serde_json::Value) -> Option<InternalEvent> {
         .unwrap_or("")
         .to_string();
     let mut badges = Vec::new();
-    if let Some(arr) = sender.pointer("/identity/badges").and_then(|v| v.as_array()) {
+    if let Some(arr) = sender
+        .pointer("/identity/badges")
+        .and_then(|v| v.as_array())
+    {
         for b in arr {
             let mapped = match b.get("type").and_then(|v| v.as_str()).unwrap_or("") {
                 "broadcaster" => Some("broadcaster"),
@@ -1940,7 +1970,8 @@ impl HubState {
     }
 
     fn delete_message(&mut self, platform: ChatPlatform, id: &str) {
-        self.ring.retain(|m| !(m.platform == platform && m.id == id));
+        self.ring
+            .retain(|m| !(m.platform == platform && m.id == id));
     }
 }
 
@@ -2014,7 +2045,12 @@ impl MultiChatHub {
         vec![tw, yt, kk]
     }
 
-    pub async fn configure(&self, chat: &ChatSettings, linked_twitch_login: Option<&str>, force: bool) {
+    pub async fn configure(
+        &self,
+        chat: &ChatSettings,
+        linked_twitch_login: Option<&str>,
+        force: bool,
+    ) {
         let tw_target = if !chat.channel.trim().is_empty() {
             normalize_twitch_channel(&chat.channel)
         } else {
@@ -2033,7 +2069,11 @@ impl MultiChatHub {
                     old.stop();
                 }
                 if !tw_target.is_empty() {
-                    let r = TwitchReader::spawn(tw_target.clone(), self.internal_tx.clone(), self.http.clone());
+                    let r = TwitchReader::spawn(
+                        tw_target.clone(),
+                        self.internal_tx.clone(),
+                        self.http.clone(),
+                    );
                     *guard = Some((tw_target, r));
                 }
             }
@@ -2046,7 +2086,11 @@ impl MultiChatHub {
                     old.stop();
                 }
                 if !yt_target.is_empty() {
-                    let r = YouTubeReader::spawn(yt_target.clone(), self.internal_tx.clone(), self.http.clone());
+                    let r = YouTubeReader::spawn(
+                        yt_target.clone(),
+                        self.internal_tx.clone(),
+                        self.http.clone(),
+                    );
                     *guard = Some((yt_target, r));
                 }
             }
@@ -2059,7 +2103,11 @@ impl MultiChatHub {
                     old.stop();
                 }
                 if !kick_target.is_empty() {
-                    let r = KickReader::spawn(kick_target.clone(), self.internal_tx.clone(), self.http.clone());
+                    let r = KickReader::spawn(
+                        kick_target.clone(),
+                        self.internal_tx.clone(),
+                        self.http.clone(),
+                    );
                     *guard = Some((kick_target, r));
                 }
             }
@@ -2136,7 +2184,9 @@ mod tests {
         assert_eq!(frags.len(), 3);
         assert!(matches!(&frags[0], ChatFragment::Text { text } if text == "Oi "));
         match &frags[1] {
-            ChatFragment::Emote { name, url, src_set, .. } => {
+            ChatFragment::Emote {
+                name, url, src_set, ..
+            } => {
                 assert_eq!(name, "Kappa");
                 assert!(url.contains("/25/"));
                 assert!(src_set.as_deref().unwrap().contains("3.0 3x"));
@@ -2186,18 +2236,27 @@ mod tests {
         });
         let frags = twitch_fragments("Kappa KEKW gg", Some("25:0-4"), Some(&cat));
         assert_eq!(frags.len(), 4);
-        assert!(matches!(&frags[0], ChatFragment::Emote { name, provider: Some(p), .. } if name == "Kappa" && p == "twitch"));
+        assert!(
+            matches!(&frags[0], ChatFragment::Emote { name, provider: Some(p), .. } if name == "Kappa" && p == "twitch")
+        );
         assert!(matches!(&frags[1], ChatFragment::Text { text } if text == " "));
-        assert!(matches!(&frags[2], ChatFragment::Emote { name, provider: Some(p), .. } if name == "KEKW" && p == "7tv"));
+        assert!(
+            matches!(&frags[2], ChatFragment::Emote { name, provider: Some(p), .. } if name == "KEKW" && p == "7tv")
+        );
         assert!(matches!(&frags[3], ChatFragment::Text { text } if text == " gg"));
     }
 
     #[test]
     fn test_kick_slug_and_fragments() {
-        assert_eq!(sanitize_kick_slug("https://kick.com/Kayo_Live").unwrap(), "kayo_live");
+        assert_eq!(
+            sanitize_kick_slug("https://kick.com/Kayo_Live").unwrap(),
+            "kayo_live"
+        );
         assert_eq!(sanitize_kick_slug("@kayo-1").unwrap(), "kayo-1");
         let frags = kick_fragments("bom dia [emote:37226:KEKW]!");
         assert_eq!(frags.len(), 3);
-        assert!(matches!(&frags[1], ChatFragment::Emote { name, url, .. } if name == "KEKW" && url.contains("37226")));
+        assert!(
+            matches!(&frags[1], ChatFragment::Emote { name, url, .. } if name == "KEKW" && url.contains("37226"))
+        );
     }
 }

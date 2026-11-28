@@ -208,10 +208,8 @@ impl DynamicBitrateController {
             .max(latency_score)
             .max(drop_score)
             .max(deficit_score);
-        let weighted_avg = queue_score * 0.35
-            + latency_score * 0.35
-            + drop_score * 0.15
-            + deficit_score * 0.15;
+        let weighted_avg =
+            queue_score * 0.35 + latency_score * 0.35 + drop_score * 0.15 + deficit_score * 0.15;
         let instant_congestion = (max_signal * 0.75 + weighted_avg * 0.25).clamp(0.0, 1.0);
 
         if !self.has_samples {
@@ -264,9 +262,8 @@ impl DynamicBitrateController {
                 || now.saturating_duration_since(self.last_change_at) >= STEP_DOWN_COOLDOWN;
 
             if cooldown_ok {
-                let raw =
-                    (self.current_bitrate_kbps as f32 * self.settings.step_down_ratio).round()
-                        as u32;
+                let raw = (self.current_bitrate_kbps as f32 * self.settings.step_down_ratio).round()
+                    as u32;
                 let mut candidate = round_to_nearest_50(raw).max(self.min_bitrate_kbps);
                 if candidate > self.min_bitrate_kbps
                     && candidate.saturating_sub(self.min_bitrate_kbps) < MIN_CHANGE_KBPS
@@ -464,10 +461,7 @@ mod tests {
         assert_eq!(ctrl.adjustments(), 5);
 
         // Congestionamento contínuo no piso não deve reduzir mais nem emitir novas trocas
-        let extra = ctrl.evaluate(
-            severe_congestion_sample(1500),
-            t0 + Duration::from_secs(50),
-        );
+        let extra = ctrl.evaluate(severe_congestion_sample(1500), t0 + Duration::from_secs(50));
         assert!(extra.is_none());
         assert_eq!(ctrl.current_bitrate_kbps(), 1500);
         assert_eq!(ctrl.state(), "floor");
@@ -583,7 +577,10 @@ mod tests {
 
         for sec in 1..=10 {
             assert!(ctrl
-                .evaluate(severe_congestion_sample(6000), t0 + Duration::from_secs(sec))
+                .evaluate(
+                    severe_congestion_sample(6000),
+                    t0 + Duration::from_secs(sec)
+                )
                 .is_none());
         }
         assert_eq!(ctrl.current_bitrate_kbps(), 6000);

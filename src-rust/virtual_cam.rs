@@ -31,8 +31,7 @@ pub const VIRTUAL_CAM_FMT_NV12: u32 = 0x3231_564E;
 pub const VIRTUAL_CAM_SHM_HEADER_BYTES: usize = std::mem::size_of::<SharedFrameHeader>();
 
 /// Actionable shell command shown on Linux when `v4l2loopback` is not loaded.
-pub const LINUX_V4L2LOOPBACK_HINT: &str =
-    r#"sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="PrismCast Virtual Camera" exclusive_caps=1"#;
+pub const LINUX_V4L2LOOPBACK_HINT: &str = r#"sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="PrismCast Virtual Camera" exclusive_caps=1"#;
 
 /// Binary header written at the beginning of `Local\PrismCastVirtualCamFrame`.
 ///
@@ -218,7 +217,11 @@ pub fn bgra_to_nv12(bgra: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
         for (((top_pair, bot_pair), (yt_out, yb_out)), uv_out) in src_top
             .chunks_exact(8)
             .zip(src_bot.chunks_exact(8))
-            .zip(dst_y_top.chunks_exact_mut(2).zip(dst_y_bot.chunks_exact_mut(2)))
+            .zip(
+                dst_y_top
+                    .chunks_exact_mut(2)
+                    .zip(dst_y_bot.chunks_exact_mut(2)),
+            )
             .zip(dst_uv.chunks_exact_mut(2))
         {
             let b00 = top_pair[0] as i32;
@@ -273,7 +276,7 @@ mod linux_vcam {
 
     /// Matches `<linux/videodev2.h>` `struct v4l2_capability` (104 bytes).
     #[repr(C)]
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Default)]
     pub struct V4l2Capability {
         pub driver: [u8; 16],
         pub card: [u8; 32],
@@ -284,19 +287,6 @@ mod linux_vcam {
         pub reserved: [u32; 3],
     }
 
-    impl Default for V4l2Capability {
-        fn default() -> Self {
-            Self {
-                driver: [0; 16],
-                card: [0; 32],
-                bus_info: [0; 32],
-                version: 0,
-                capabilities: 0,
-                device_caps: 0,
-                reserved: [0; 3],
-            }
-        }
-    }
 
     /// Matches `<linux/videodev2.h>` `struct v4l2_pix_format` (48 bytes).
     #[repr(C)]
@@ -336,8 +326,10 @@ mod linux_vcam {
     }
 
     /// `_IOWR('V', 5, struct v4l2_format)` computed from exact ABI struct size.
-    pub const VIDIOC_S_FMT: u32 =
-        (3u32 << 30) | ((std::mem::size_of::<V4l2Format>() as u32) << 16) | ((b'V' as u32) << 8) | 5;
+    pub const VIDIOC_S_FMT: u32 = (3u32 << 30)
+        | ((std::mem::size_of::<V4l2Format>() as u32) << 16)
+        | ((b'V' as u32) << 8)
+        | 5;
 
     fn c_bytes_to_string(bytes: &[u8]) -> String {
         let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
@@ -480,11 +472,7 @@ mod linux_vcam {
             };
 
             let ret = unsafe {
-                libc::ioctl(
-                    self.file.as_raw_fd(),
-                    VIDIOC_S_FMT as libc::Ioctl,
-                    &mut fmt,
-                )
+                libc::ioctl(self.file.as_raw_fd(), VIDIOC_S_FMT as libc::Ioctl, &mut fmt)
             };
             if ret != 0 {
                 let err = std::io::Error::last_os_error();
@@ -509,8 +497,9 @@ mod linux_vcam {
 #[cfg(windows)]
 mod win_vcam {
     use super::{
-        SharedFrameHeader, VIRTUAL_CAM_FMT_NV12, VIRTUAL_CAM_FMT_YUYV, VIRTUAL_CAM_SHM_HEADER_BYTES,
-        VIRTUAL_CAM_SHM_MAGIC, VIRTUAL_CAM_SHM_NAME, VIRTUAL_CAM_SHM_VERSION,
+        SharedFrameHeader, VIRTUAL_CAM_FMT_NV12, VIRTUAL_CAM_FMT_YUYV,
+        VIRTUAL_CAM_SHM_HEADER_BYTES, VIRTUAL_CAM_SHM_MAGIC, VIRTUAL_CAM_SHM_NAME,
+        VIRTUAL_CAM_SHM_VERSION,
     };
     use crate::protocol::VirtualCameraDevice;
     use std::ffi::c_void;
@@ -893,7 +882,9 @@ impl VirtualCameraEngine {
                 self.backend = ActiveBackend::WindowsShm(sink);
             }
             Err(err) => {
-                log::warn!("[virtual_cam] Windows shared memory falhou ({err}) — usando software-sink");
+                log::warn!(
+                    "[virtual_cam] Windows shared memory falhou ({err}) — usando software-sink"
+                );
                 self.active = true;
                 self.backend = ActiveBackend::SoftwareSink;
                 self.backend_name = "software-sink".to_string();
@@ -1090,7 +1081,11 @@ mod tests {
         let white = solid_bgra(w, h, 255, 255, 255);
         bgra_to_yuyv(&white, w, h, &mut out);
         assert_eq!(out.len(), expected_len);
-        assert_eq!(out.as_ptr(), initial_ptr, "scratch buffer must not reallocate");
+        assert_eq!(
+            out.as_ptr(),
+            initial_ptr,
+            "scratch buffer must not reallocate"
+        );
         assert_eq!(out.capacity(), initial_cap);
         for chunk in out.chunks_exact(4) {
             assert_eq!(chunk, &[235, 128, 235, 128]);

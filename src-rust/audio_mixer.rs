@@ -280,7 +280,11 @@ impl BiquadFilter {
         let w0 = 2.0 * PI * freq_hz / SAMPLE_RATE;
         let cos_w0 = w0.cos();
         let sin_w0 = w0.sin();
-        let alpha = sin_w0 * 0.5 * ((a + 1.0 / a) * (1.0 / 0.707 - 1.0) + 2.0).max(0.001).sqrt();
+        let alpha = sin_w0
+            * 0.5
+            * ((a + 1.0 / a) * (1.0 / 0.707 - 1.0) + 2.0)
+                .max(0.001)
+                .sqrt();
         let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
         let a0 = (a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha;
         self.b0 = (a * ((a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha)) / a0;
@@ -318,7 +322,11 @@ impl BiquadFilter {
         let w0 = 2.0 * PI * freq_hz / SAMPLE_RATE;
         let cos_w0 = w0.cos();
         let sin_w0 = w0.sin();
-        let alpha = sin_w0 * 0.5 * ((a + 1.0 / a) * (1.0 / 0.707 - 1.0) + 2.0).max(0.001).sqrt();
+        let alpha = sin_w0
+            * 0.5
+            * ((a + 1.0 / a) * (1.0 / 0.707 - 1.0) + 2.0)
+                .max(0.001)
+                .sqrt();
         let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
         let a0 = (a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha;
         self.b0 = (a * ((a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha)) / a0;
@@ -445,7 +453,11 @@ impl Compressor {
         let rel = (release_ms.clamp(10.0, 2000.0) / 1000.0) * SAMPLE_RATE;
         self.attack_coeff = 1.0 - (-1.0 / atk).exp();
         self.release_coeff = 1.0 - (-1.0 / rel).exp();
-        self.makeup_lin = if enabled { db_to_linear(makeup_db) } else { 1.0 };
+        self.makeup_lin = if enabled {
+            db_to_linear(makeup_db)
+        } else {
+            1.0
+        };
     }
 
     #[inline]
@@ -697,7 +709,9 @@ impl ChannelStrip {
 
         // Pass 3: Limiter -> Sidechain Ducking -> Fader -> Mixagem nos barramentos
         for f in 0..QUANTUM_FRAMES {
-            let (ll, lr) = self.limiter.process_frame(self.left_buf[f], self.right_buf[f]);
+            let (ll, lr) = self
+                .limiter
+                .process_frame(self.left_buf[f], self.right_buf[f]);
 
             let coeff = if target_duck < self.duck_gain {
                 self.duck_attack_coeff
@@ -720,7 +734,11 @@ impl ChannelStrip {
         }
 
         self.last_input_db = linear_to_db(raw_peak);
-        self.last_peak_db = if muted { MIN_DB } else { linear_to_db(out_peak) };
+        self.last_peak_db = if muted {
+            MIN_DB
+        } else {
+            linear_to_db(out_peak)
+        };
 
         if self.config.kind == AudioChannelKind::Mic
             && self.config.muted
@@ -765,14 +783,16 @@ impl AudioMixerEngine {
     pub fn apply_settings(&mut self, mut next: AudioMixerSettings) {
         next.normalize();
         let wanted_ids: Vec<String> = next.channels.iter().map(|c| c.id.clone()).collect();
-        self.strips.retain(|id, _| wanted_ids.iter().any(|w| w == id));
+        self.strips
+            .retain(|id, _| wanted_ids.iter().any(|w| w == id));
         self.order = wanted_ids;
 
         for ch in &next.channels {
             if let Some(strip) = self.strips.get_mut(&ch.id) {
                 strip.update_config(ch.clone());
             } else {
-                self.strips.insert(ch.id.clone(), ChannelStrip::new(ch.clone()));
+                self.strips
+                    .insert(ch.id.clone(), ChannelStrip::new(ch.clone()));
             }
         }
         self.settings = next;

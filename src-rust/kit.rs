@@ -5,8 +5,7 @@
 //! literais de objeto e validando que o caminho pertence ao diretório autorizado.
 
 use crate::protocol::{
-    KitCameraRule, KitConfig, KitInfo, KitOverlay, KitParam, KitParamOption, KitRole,
-    KitSocialLink,
+    KitCameraRule, KitConfig, KitInfo, KitOverlay, KitParam, KitParamOption, KitRole, KitSocialLink,
 };
 use regex_lite::Regex;
 use serde_json::{Map, Number, Value};
@@ -17,14 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use url::Url;
 
 const KNOWN_KEYS: &[&str] = &[
-    "canal",
-    "nome",
-    "jogo",
-    "contagem",
-    "agenda",
-    "redes",
-    "pix",
-    "recados",
+    "canal", "nome", "jogo", "contagem", "agenda", "redes", "pix", "recados",
 ];
 
 fn sumir_options() -> Vec<KitParamOption> {
@@ -365,7 +357,8 @@ fn resolve_kit_config_path(raw_dir: &str) -> Result<PathBuf, String> {
     if !cfg.exists() {
         return Err("O kit não tem src/config.js.".to_string());
     }
-    let canon_cfg = fs::canonicalize(&cfg).map_err(|e| format!("src/config.js inacessível: {e}"))?;
+    let canon_cfg =
+        fs::canonicalize(&cfg).map_err(|e| format!("src/config.js inacessível: {e}"))?;
     if !canon_cfg.starts_with(&root) {
         return Err("src/config.js aponta para fora da pasta do kit.".to_string());
     }

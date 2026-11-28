@@ -1496,16 +1496,9 @@ pub type MultiChatStatus = ChatSourceStatus;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum MultiChatEvent {
-    Messages {
-        messages: Vec<MultiChatMessage>,
-    },
-    Delete {
-        platform: ChatPlatform,
-        id: String,
-    },
-    Status {
-        status: Vec<ChatSourceStatus>,
-    },
+    Messages { messages: Vec<MultiChatMessage> },
+    Delete { platform: ChatPlatform, id: String },
+    Status { status: Vec<ChatSourceStatus> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -2010,8 +2003,12 @@ impl RejectReason {
         match self {
             RejectReason::PinInvalido => "Código incorreto.",
             RejectReason::SalaCheia => "A transmissão já está com o número máximo de espectadores.",
-            RejectReason::VersaoIncompativel => "As duas máquinas estão com versões diferentes do app.",
-            RejectReason::Bloqueado => "Muitas tentativas erradas. Espere um minuto e tente de novo.",
+            RejectReason::VersaoIncompativel => {
+                "As duas máquinas estão com versões diferentes do app."
+            }
+            RejectReason::Bloqueado => {
+                "Muitas tentativas erradas. Espere um minuto e tente de novo."
+            }
             RejectReason::SemTransmissao => "Este computador não está transmitindo no momento.",
         }
     }
@@ -2171,7 +2168,10 @@ mod tests {
 
         assert_eq!(settings.device_name, "Meu PC");
         assert_eq!(settings.live_info.title, "Ao Vivo");
-        assert_eq!(settings.audio_mixer.monitor_device_id.as_deref(), Some("headset-1"));
+        assert_eq!(
+            settings.audio_mixer.monitor_device_id.as_deref(),
+            Some("headset-1")
+        );
         let ch = &settings.audio_mixer.channels[0];
         assert_eq!(ch.kind, AudioChannelKind::PartyVoice);
         assert_eq!(ch.volume_db, MAX_DB);
@@ -2192,7 +2192,10 @@ mod tests {
 
         let serialized = serde_json::to_value(&settings).expect("serialize AppSettings");
         assert_eq!(
-            serialized.get("live").and_then(|v| v.get("title")).and_then(|v| v.as_str()),
+            serialized
+                .get("live")
+                .and_then(|v| v.get("title"))
+                .and_then(|v| v.as_str()),
             Some("Minha Live")
         );
         assert!(
@@ -2200,7 +2203,10 @@ mod tests {
             "AppSettings deve serializar como 'live' para o frontend"
         );
         assert_eq!(
-            serialized.get("updater").and_then(|v| v.get("autoCheck")).and_then(|v| v.as_bool()),
+            serialized
+                .get("updater")
+                .and_then(|v| v.get("autoCheck"))
+                .and_then(|v| v.as_bool()),
             Some(true)
         );
 
@@ -2233,4 +2239,3 @@ mod tests {
         assert_eq!(p, UiThemePreset::PrismCarbon);
     }
 }
-

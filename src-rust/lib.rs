@@ -15,6 +15,19 @@
 //! - `capture` / `gpu_capture` / `compositor` / `gpu_compositor`: captura nativa e composição `wgpu`.
 //! - `multistream` / `recorder` / `virtual_cam` / `obs_ws`: pipelines de broadcast profissional.
 
+// Lints de estilo aceitos conscientemente no motor: tipos de canais/callbacks longos,
+// construtores `new()` de DSP sem estado e variantes de enum de mensagens de UI.
+#![allow(
+    clippy::type_complexity,
+    clippy::new_without_default,
+    clippy::large_enum_variant,
+    clippy::field_reassign_with_default,
+    // Retornos explícitos em blocos `#[cfg(...)]` por plataforma e constante de hash GLSL clássica.
+    clippy::needless_return,
+    clippy::excessive_precision,
+    clippy::result_large_err
+)]
+
 pub mod abr;
 pub mod audio_mixer;
 pub mod audio_runtime;

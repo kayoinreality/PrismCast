@@ -33,9 +33,21 @@ jobs:
 
       - name: Instalar Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Cache de dependências do Rust
         uses: Swatinem/rust-cache@v2
+
+      - name: Verificar formatação (cargo fmt)
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+
+      - name: Lint (cargo clippy, avisos como erro)
+        if: runner.os == 'Linux'
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --all-targets --no-default-features -- -D warnings
 
       - name: Rodar testes unitários em Rust (headless)
         run: cargo test --no-default-features --verbose

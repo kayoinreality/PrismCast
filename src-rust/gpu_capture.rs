@@ -124,8 +124,7 @@ pub mod dxgi {
     use windows::core::{IUnknown, Interface};
     use windows::Win32::Foundation::{HANDLE, HMODULE};
     use windows::Win32::Graphics::Direct3D::{
-        D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0,
-        D3D_FEATURE_LEVEL_11_1,
+        D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
     };
     use windows::Win32::Graphics::Direct3D11::{
         D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Resource, ID3D11Texture2D,
@@ -200,8 +199,8 @@ pub mod dxgi {
             }
             .map_err(|e| format!("D3D11CreateDevice falhou: {e}"))?;
 
-            let device = device_opt
-                .ok_or_else(|| "D3D11CreateDevice retornou device nulo".to_string())?;
+            let device =
+                device_opt.ok_or_else(|| "D3D11CreateDevice retornou device nulo".to_string())?;
             let context = context_opt
                 .ok_or_else(|| "D3D11CreateDevice retornou immediate context nulo".to_string())?;
 
@@ -329,11 +328,8 @@ pub mod dxgi {
             let mut desktop_res_opt: Option<IDXGIResource> = None;
 
             let acquire_res = unsafe {
-                self.duplication.AcquireNextFrame(
-                    timeout_ms,
-                    &mut frame_info,
-                    &mut desktop_res_opt,
-                )
+                self.duplication
+                    .AcquireNextFrame(timeout_ms, &mut frame_info, &mut desktop_res_opt)
             };
 
             if let Err(err) = acquire_res {
@@ -355,9 +351,9 @@ pub mod dxgi {
 
             let desktop_res = desktop_res_opt
                 .ok_or_else(|| "AcquireNextFrame retornou recurso desktop nulo".to_string())?;
-            let desktop_tex: ID3D11Texture2D = desktop_res
-                .cast()
-                .map_err(|e| format!("Cast de desktop resource para ID3D11Texture2D falhou: {e}"))?;
+            let desktop_tex: ID3D11Texture2D = desktop_res.cast().map_err(|e| {
+                format!("Cast de desktop resource para ID3D11Texture2D falhou: {e}")
+            })?;
 
             let mut src_desc = D3D11_TEXTURE2D_DESC::default();
             unsafe { desktop_tex.GetDesc(&mut src_desc) };
@@ -468,7 +464,8 @@ pub mod dxgi {
                 let src_base = mapped.pData as *const u8;
                 for y in 0..(height as usize) {
                     unsafe {
-                        let src_row = std::slice::from_raw_parts(src_base.add(y * pitch), row_bytes);
+                        let src_row =
+                            std::slice::from_raw_parts(src_base.add(y * pitch), row_bytes);
                         let dst_off = y * row_bytes;
                         bgra[dst_off..dst_off + row_bytes].copy_from_slice(src_row);
                     }
@@ -1082,7 +1079,9 @@ mod tests {
                 updated_at_ms: 1000,
             },
         );
-        let h = engine.get_gpu_frame("display:screen:0").expect("handle exists");
+        let h = engine
+            .get_gpu_frame("display:screen:0")
+            .expect("handle exists");
         assert!(h.is_zero_copy());
         assert_eq!(h.frame_copy_count(), 0);
         assert_eq!(h.dimensions(), (1920, 1080));
@@ -1117,7 +1116,10 @@ mod tests {
 
         // 4. Introduzir um frame CpuFallback eleva frame_copy_count para 1 e desativa zero_copy_active
         let fb = FrameBuffer::new(64, 64);
-        engine.push_gpu_frame("camera:default".to_string(), GpuFrameHandle::CpuFallback(fb));
+        engine.push_gpu_frame(
+            "camera:default".to_string(),
+            GpuFrameHandle::CpuFallback(fb),
+        );
         let st_cpu = engine.status("wgpu", "NVIDIA RTX 4080", "DX12");
         assert_eq!(st_cpu.frame_copy_count, 1);
         assert!(!st_cpu.zero_copy_active);
@@ -1140,7 +1142,10 @@ mod tests {
             capture_backend: GpuCaptureBackendKind::Auto,
             native_encoder_pipe: false,
         });
-        assert_eq!(engine.active_backend(), GpuCaptureBackendKind::SoftwareFallback);
+        assert_eq!(
+            engine.active_backend(),
+            GpuCaptureBackendKind::SoftwareFallback
+        );
         let st = engine.status("wgpu", "GPU", "driver");
         assert_eq!(st.capture_backend, "software-fallback");
         assert_eq!(st.frame_copy_count, 1);
@@ -1153,7 +1158,10 @@ mod tests {
             capture_backend: GpuCaptureBackendKind::SoftwareFallback,
             native_encoder_pipe: true,
         });
-        assert_eq!(engine.active_backend(), GpuCaptureBackendKind::SoftwareFallback);
+        assert_eq!(
+            engine.active_backend(),
+            GpuCaptureBackendKind::SoftwareFallback
+        );
 
         // Alternar para Auto resolve sem panicar em qualquer plataforma (CI headless incluído)
         engine.apply_settings(GpuPipelineSettings {
@@ -1192,7 +1200,16 @@ mod tests {
 
         // DMA-BUF válido
         let handle = pw
-            .ingest_dmabuf(15, 1920, 1080, 1920 * 4, 0, DRM_FORMAT_XRGB8888, 0x0100, 250)
+            .ingest_dmabuf(
+                15,
+                1920,
+                1080,
+                1920 * 4,
+                0,
+                DRM_FORMAT_XRGB8888,
+                0x0100,
+                250,
+            )
             .expect("valid dmabuf");
         assert!(handle.is_zero_copy());
         assert_eq!(handle.frame_copy_count(), 0);

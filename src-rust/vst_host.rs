@@ -143,8 +143,9 @@ pub struct ClapHost {
     pub vendor: *const c_char,
     pub url: *const c_char,
     pub version: *const c_char,
-    pub get_extension:
-        Option<unsafe extern "C" fn(host: *const ClapHost, extension_id: *const c_char) -> *const c_void>,
+    pub get_extension: Option<
+        unsafe extern "C" fn(host: *const ClapHost, extension_id: *const c_char) -> *const c_void,
+    >,
     pub request_restart: Option<unsafe extern "C" fn(host: *const ClapHost)>,
     pub request_process: Option<unsafe extern "C" fn(host: *const ClapHost)>,
     pub request_callback: Option<unsafe extern "C" fn(host: *const ClapHost)>,
@@ -260,11 +261,7 @@ pub struct ClapPluginParams {
         ) -> bool,
     >,
     pub get_value: Option<
-        unsafe extern "C" fn(
-            plugin: *const ClapPlugin,
-            param_id: u32,
-            out_value: *mut f64,
-        ) -> bool,
+        unsafe extern "C" fn(plugin: *const ClapPlugin, param_id: u32, out_value: *mut f64) -> bool,
     >,
     pub value_to_text: Option<
         unsafe extern "C" fn(
@@ -348,30 +345,20 @@ pub struct ClapPluginGui {
     pub destroy: Option<unsafe extern "C" fn(plugin: *const ClapPlugin)>,
     pub set_scale: Option<unsafe extern "C" fn(plugin: *const ClapPlugin, scale: f64) -> bool>,
     pub get_size: Option<
-        unsafe extern "C" fn(
-            plugin: *const ClapPlugin,
-            width: *mut u32,
-            height: *mut u32,
-        ) -> bool,
+        unsafe extern "C" fn(plugin: *const ClapPlugin, width: *mut u32, height: *mut u32) -> bool,
     >,
     pub can_resize: Option<unsafe extern "C" fn(plugin: *const ClapPlugin) -> bool>,
     pub get_resize_hints:
         Option<unsafe extern "C" fn(plugin: *const ClapPlugin, hints: *mut c_void) -> bool>,
     pub adjust_size: Option<
-        unsafe extern "C" fn(
-            plugin: *const ClapPlugin,
-            width: *mut u32,
-            height: *mut u32,
-        ) -> bool,
+        unsafe extern "C" fn(plugin: *const ClapPlugin, width: *mut u32, height: *mut u32) -> bool,
     >,
     pub set_size:
         Option<unsafe extern "C" fn(plugin: *const ClapPlugin, width: u32, height: u32) -> bool>,
-    pub set_parent: Option<
-        unsafe extern "C" fn(plugin: *const ClapPlugin, window: *const ClapWindow) -> bool,
-    >,
-    pub set_transient: Option<
-        unsafe extern "C" fn(plugin: *const ClapPlugin, window: *const ClapWindow) -> bool,
-    >,
+    pub set_parent:
+        Option<unsafe extern "C" fn(plugin: *const ClapPlugin, window: *const ClapWindow) -> bool>,
+    pub set_transient:
+        Option<unsafe extern "C" fn(plugin: *const ClapPlugin, window: *const ClapWindow) -> bool>,
     pub suggest_title:
         Option<unsafe extern "C" fn(plugin: *const ClapPlugin, title: *const c_char)>,
     pub show: Option<unsafe extern "C" fn(plugin: *const ClapPlugin) -> bool>,
@@ -391,9 +378,9 @@ fn make_clap_host() -> Box<ClapHost> {
     Box::new(ClapHost {
         clap_version: CLAP_VERSION,
         host_data: ptr::null_mut(),
-        name: b"PrismCast Studio\0".as_ptr() as *const c_char,
-        vendor: b"PrismCast\0".as_ptr() as *const c_char,
-        url: b"https://github.com/kayoinreality/PrismCast\0".as_ptr() as *const c_char,
+        name: c"PrismCast Studio".as_ptr(),
+        vendor: c"PrismCast".as_ptr(),
+        url: c"https://github.com/kayoinreality/PrismCast".as_ptr(),
         version: concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr() as *const c_char,
         get_extension: Some(clap_host_get_extension),
         request_restart: Some(clap_host_noop),
@@ -806,10 +793,10 @@ pub struct IPlugViewVtbl {
         modifiers: i16,
     ) -> TResult,
     pub get_size: unsafe extern "system" fn(this: *mut IPlugView, size: *mut ViewRect) -> TResult,
-    pub on_size: unsafe extern "system" fn(this: *mut IPlugView, new_size: *mut ViewRect) -> TResult,
+    pub on_size:
+        unsafe extern "system" fn(this: *mut IPlugView, new_size: *mut ViewRect) -> TResult,
     pub on_focus: unsafe extern "system" fn(this: *mut IPlugView, state: u8) -> TResult,
-    pub set_frame:
-        unsafe extern "system" fn(this: *mut IPlugView, frame: *mut c_void) -> TResult,
+    pub set_frame: unsafe extern "system" fn(this: *mut IPlugView, frame: *mut c_void) -> TResult,
     pub can_resize: unsafe extern "system" fn(this: *mut IPlugView) -> TResult,
     pub check_size_constraint:
         unsafe extern "system" fn(this: *mut IPlugView, rect: *mut ViewRect) -> TResult,
@@ -854,17 +841,15 @@ pub struct IEditControllerVtbl {
     ) -> f64,
     pub plain_param_to_normalized:
         unsafe extern "system" fn(this: *mut IEditController, id: u32, plain_value: f64) -> f64,
-    pub get_param_normalized:
-        unsafe extern "system" fn(this: *mut IEditController, id: u32) -> f64,
-    pub set_param_normalized: unsafe extern "system" fn(
-        this: *mut IEditController,
-        id: u32,
-        value: f64,
-    ) -> TResult,
+    pub get_param_normalized: unsafe extern "system" fn(this: *mut IEditController, id: u32) -> f64,
+    pub set_param_normalized:
+        unsafe extern "system" fn(this: *mut IEditController, id: u32, value: f64) -> TResult,
     pub set_component_handler:
         unsafe extern "system" fn(this: *mut IEditController, handler: *mut c_void) -> TResult,
-    pub create_view:
-        unsafe extern "system" fn(this: *mut IEditController, name: *const c_char) -> *mut IPlugView,
+    pub create_view: unsafe extern "system" fn(
+        this: *mut IEditController,
+        name: *const c_char,
+    ) -> *mut IPlugView,
 }
 
 #[repr(C)]
@@ -900,8 +885,10 @@ pub struct IParamValueQueue {
 pub struct IParameterChangesVtbl {
     pub base: FUnknownVtbl,
     pub get_parameter_count: unsafe extern "system" fn(this: *mut IParameterChanges) -> i32,
-    pub get_parameter_data:
-        unsafe extern "system" fn(this: *mut IParameterChanges, index: i32) -> *mut IParamValueQueue,
+    pub get_parameter_data: unsafe extern "system" fn(
+        this: *mut IParameterChanges,
+        index: i32,
+    ) -> *mut IParamValueQueue,
     pub add_parameter_data: unsafe extern "system" fn(
         this: *mut IParameterChanges,
         id: *const u32,
@@ -1076,8 +1063,8 @@ unsafe extern "system" fn bstream_seek(
     }
     let s = &mut *(this as *mut MemoryBStream);
     let base: i64 = match mode {
-        0 => 0,                  // kIBSeekSet
-        1 => s.pos as i64,       // kIBSeekCur
+        0 => 0,                   // kIBSeekSet
+        1 => s.pos as i64,        // kIBSeekCur
         2 => s.data.len() as i64, // kIBSeekEnd
         _ => return K_RESULT_FALSE,
     };
@@ -1211,6 +1198,9 @@ unsafe extern "system" fn pq_add_point(
 struct BatchParameterChanges {
     vtbl: *const IParameterChangesVtbl,
     refs: AtomicU32,
+    // Box é necessário: o host entrega ponteiros COM para cada fila e eles precisam
+    // permanecer estáveis quando o Vec realoca.
+    #[allow(clippy::vec_box)]
     queues: Vec<Box<SingleParamQueue>>,
 }
 
@@ -1370,13 +1360,21 @@ impl ClapPluginInstance {
         sample_rate: f32,
         max_frames: usize,
     ) -> Result<Self, String> {
-        let lib = unsafe { Library::new(binary_path) }
-            .map_err(|e| format!("Falha ao carregar biblioteca CLAP '{}': {e}", binary_path.display()))?;
+        let lib = unsafe { Library::new(binary_path) }.map_err(|e| {
+            format!(
+                "Falha ao carregar biblioteca CLAP '{}': {e}",
+                binary_path.display()
+            )
+        })?;
 
         let entry_ptr: *const ClapPluginEntry = unsafe {
-            let sym: libloading::Symbol<*const ClapPluginEntry> = lib
-                .get(b"clap_entry\0")
-                .map_err(|e| format!("Símbolo 'clap_entry' ausente em '{}': {e}", binary_path.display()))?;
+            let sym: libloading::Symbol<*const ClapPluginEntry> =
+                lib.get(b"clap_entry\0").map_err(|e| {
+                    format!(
+                        "Símbolo 'clap_entry' ausente em '{}': {e}",
+                        binary_path.display()
+                    )
+                })?;
             *sym
         };
         if entry_ptr.is_null() {
@@ -1406,10 +1404,7 @@ impl ClapPluginInstance {
                 return Err("CLAP plugin factory indisponível.".to_string());
             }
 
-            let count = (*factory)
-                .get_plugin_count
-                .map(|f| f(factory))
-                .unwrap_or(0);
+            let count = (*factory).get_plugin_count.map(|f| f(factory)).unwrap_or(0);
             if count == 0 {
                 if let Some(deinit) = (*entry_ptr).deinit {
                     deinit();
@@ -1477,10 +1472,14 @@ impl ClapPluginInstance {
 
             let get_ext = (*plugin).get_extension;
             let params_ext = get_ext
-                .map(|f| f(plugin, CLAP_EXT_PARAMS.as_ptr() as *const c_char) as *const ClapPluginParams)
+                .map(|f| {
+                    f(plugin, CLAP_EXT_PARAMS.as_ptr() as *const c_char) as *const ClapPluginParams
+                })
                 .unwrap_or(ptr::null());
             let state_ext = get_ext
-                .map(|f| f(plugin, CLAP_EXT_STATE.as_ptr() as *const c_char) as *const ClapPluginState)
+                .map(|f| {
+                    f(plugin, CLAP_EXT_STATE.as_ptr() as *const c_char) as *const ClapPluginState
+                })
                 .unwrap_or(ptr::null());
             let gui_ext = get_ext
                 .map(|f| f(plugin, CLAP_EXT_GUI.as_ptr() as *const c_char) as *const ClapPluginGui)
@@ -1489,7 +1488,8 @@ impl ClapPluginInstance {
             let mut param_cookies = HashMap::new();
             let mut param_ranges = HashMap::new();
             if !params_ext.is_null() {
-                if let (Some(cnt_fn), Some(info_fn)) = ((*params_ext).count, (*params_ext).get_info) {
+                if let (Some(cnt_fn), Some(info_fn)) = ((*params_ext).count, (*params_ext).get_info)
+                {
                     let pcount = cnt_fn(plugin);
                     for i in 0..pcount {
                         let mut info: ClapParamInfo = std::mem::zeroed();
@@ -1710,7 +1710,8 @@ impl AudioPluginProcessor for ClapPluginInstance {
             return out;
         }
         unsafe {
-            let (Some(cnt_fn), Some(info_fn)) = ((*self.params_ext).count, (*self.params_ext).get_info)
+            let (Some(cnt_fn), Some(info_fn)) =
+                ((*self.params_ext).count, (*self.params_ext).get_info)
             else {
                 return out;
             };
@@ -1786,7 +1787,10 @@ impl AudioPluginProcessor for ClapPluginInstance {
 
     fn open_gui(&mut self) -> Result<(), String> {
         if self.plugin.is_null() || self.gui_ext.is_null() {
-            return Err(format!("Plugin '{}' não possui interface gráfica (headless).", self.name));
+            return Err(format!(
+                "Plugin '{}' não possui interface gráfica (headless).",
+                self.name
+            ));
         }
         let Some(api) = Self::native_gui_api() else {
             return Err(
@@ -1824,10 +1828,15 @@ impl AudioPluginProcessor for ClapPluginInstance {
                     .map(|f| f(self.plugin, api_ptr, true))
                     .unwrap_or(false);
                 if !created {
-                    return Err(format!("Falha ao criar janela GUI flutuante para '{}'.", self.name));
+                    return Err(format!(
+                        "Falha ao criar janela GUI flutuante para '{}'.",
+                        self.name
+                    ));
                 }
                 self.gui_created = true;
-                if let (Some(suggest), Ok(title)) = (gui.suggest_title, CString::new(self.name.as_str())) {
+                if let (Some(suggest), Ok(title)) =
+                    (gui.suggest_title, CString::new(self.name.as_str()))
+                {
                     suggest(self.plugin, title.as_ptr());
                 }
             }
@@ -1951,14 +1960,15 @@ impl Vst3PluginInstance {
         unsafe {
             let exit_kind = Self::init_module(&lib)?;
 
-            let get_factory: libloading::Symbol<unsafe extern "system" fn() -> *mut IPluginFactory> =
-                match lib.get(b"GetPluginFactory\0") {
-                    Ok(s) => s,
-                    Err(e) => {
-                        Self::exit_module(&lib, &exit_kind);
-                        return Err(format!("Símbolo 'GetPluginFactory' ausente: {e}"));
-                    }
-                };
+            let get_factory: libloading::Symbol<
+                unsafe extern "system" fn() -> *mut IPluginFactory,
+            > = match lib.get(b"GetPluginFactory\0") {
+                Ok(s) => s,
+                Err(e) => {
+                    Self::exit_module(&lib, &exit_kind);
+                    return Err(format!("Símbolo 'GetPluginFactory' ausente: {e}"));
+                }
+            };
 
             let factory = get_factory();
             if factory.is_null() || (*factory).vtbl.is_null() {
@@ -2013,18 +2023,24 @@ impl Vst3PluginInstance {
             if res != K_RESULT_OK || comp_void.is_null() {
                 ((*(*factory).vtbl).base.release)(factory as *mut FUnknown);
                 Self::exit_module(&lib, &exit_kind);
-                return Err(format!("Falha ao instanciar IComponent VST3 (tresult={res})."));
+                return Err(format!(
+                    "Falha ao instanciar IComponent VST3 (tresult={res})."
+                ));
             }
             let component = comp_void as *mut IComponent;
 
             let mut host_app = Vst3HostApp::new_boxed();
-            let init_res =
-                ((*(*component).vtbl).base.initialize)(component as *mut IPluginBase, host_app.as_funknown());
+            let init_res = ((*(*component).vtbl).base.initialize)(
+                component as *mut IPluginBase,
+                host_app.as_funknown(),
+            );
             if init_res != K_RESULT_OK {
                 ((*(*component).vtbl).base.base.release)(component as *mut FUnknown);
                 ((*(*factory).vtbl).base.release)(factory as *mut FUnknown);
                 Self::exit_module(&lib, &exit_kind);
-                return Err(format!("IComponent::initialize falhou (tresult={init_res})."));
+                return Err(format!(
+                    "IComponent::initialize falhou (tresult={init_res})."
+                ));
             }
 
             // Query IAudioProcessor
@@ -2264,11 +2280,8 @@ impl AudioPluginProcessor for Vst3PluginInstance {
             let count = ((*(*self.controller).vtbl).get_parameter_count)(self.controller);
             for i in 0..count {
                 let mut info: Vst3ParameterInfo = std::mem::zeroed();
-                if ((*(*self.controller).vtbl).get_parameter_info)(
-                    self.controller,
-                    i,
-                    &mut info,
-                ) != K_RESULT_OK
+                if ((*(*self.controller).vtbl).get_parameter_info)(self.controller, i, &mut info)
+                    != K_RESULT_OK
                 {
                     continue;
                 }
@@ -2336,7 +2349,8 @@ impl AudioPluginProcessor for Vst3PluginInstance {
         }
         #[cfg(target_os = "linux")]
         {
-            if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none()
+            if std::env::var_os("DISPLAY").is_none()
+                && std::env::var_os("WAYLAND_DISPLAY").is_none()
             {
                 return Err(
                     "Ambiente Linux sem display gráfico ativo para abrir view VST3.".to_string(),
@@ -2344,10 +2358,8 @@ impl AudioPluginProcessor for Vst3PluginInstance {
             }
         }
         unsafe {
-            let view = ((*(*self.controller).vtbl).create_view)(
-                self.controller,
-                b"editor\0".as_ptr() as *const c_char,
-            );
+            let view =
+                ((*(*self.controller).vtbl).create_view)(self.controller, c"editor".as_ptr());
             if view.is_null() {
                 return Err(format!(
                     "Plugin VST3 '{}' não possui interface gráfica (createView retornou nulo).",
@@ -2358,9 +2370,9 @@ impl AudioPluginProcessor for Vst3PluginInstance {
             #[cfg(windows)]
             let platform_type = b"HWND\0".as_ptr() as *const c_char;
             #[cfg(target_os = "macos")]
-            let platform_type = b"NSView\0".as_ptr() as *const c_char;
+            let platform_type = c"NSView".as_ptr();
             #[cfg(all(not(windows), not(target_os = "macos")))]
-            let platform_type = b"X11EmbedWindowID\0".as_ptr() as *const c_char;
+            let platform_type = c"X11EmbedWindowID".as_ptr();
 
             let supported =
                 ((*(*view).vtbl).is_platform_type_supported)(view, platform_type) == K_RESULT_OK;
@@ -2393,10 +2405,8 @@ impl AudioPluginProcessor for Vst3PluginInstance {
             return false;
         }
         unsafe {
-            let view = ((*(*self.controller).vtbl).create_view)(
-                self.controller,
-                b"editor\0".as_ptr() as *const c_char,
-            );
+            let view =
+                ((*(*self.controller).vtbl).create_view)(self.controller, c"editor".as_ptr());
             if view.is_null() {
                 false
             } else {
@@ -2420,7 +2430,12 @@ pub fn default_vst3_dirs() -> Vec<PathBuf> {
             dirs.push(PathBuf::from(r"C:\Program Files\Common Files\VST3"));
         }
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            dirs.push(PathBuf::from(local).join("Programs").join("Common").join("VST3"));
+            dirs.push(
+                PathBuf::from(local)
+                    .join("Programs")
+                    .join("Common")
+                    .join("VST3"),
+            );
         }
     }
     #[cfg(target_os = "linux")]
@@ -2452,7 +2467,12 @@ pub fn default_clap_dirs() -> Vec<PathBuf> {
             dirs.push(PathBuf::from(r"C:\Program Files\Common Files\CLAP"));
         }
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            dirs.push(PathBuf::from(local).join("Programs").join("Common").join("CLAP"));
+            dirs.push(
+                PathBuf::from(local)
+                    .join("Programs")
+                    .join("Common")
+                    .join("CLAP"),
+            );
         }
     }
     #[cfg(target_os = "linux")]
@@ -2507,7 +2527,10 @@ fn vst3_bundle_arch_subdirs() -> &'static [&'static str] {
         &["MacOS"]
     }
     #[cfg(not(any(
-        all(windows, any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86")),
+        all(
+            windows,
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86")
+        ),
         all(
             target_os = "linux",
             any(
@@ -2611,7 +2634,10 @@ fn find_first_native_binary_in(dir: &Path) -> Option<PathBuf> {
     candidates.into_iter().next()
 }
 
-fn probe_clap_binary(binary_path: &Path, display_path: &Path) -> Result<Vec<AudioPluginInfo>, String> {
+fn probe_clap_binary(
+    binary_path: &Path,
+    display_path: &Path,
+) -> Result<Vec<AudioPluginInfo>, String> {
     let lib = unsafe { Library::new(binary_path) }.map_err(|e| e.to_string())?;
     let entry_ptr: *const ClapPluginEntry = unsafe {
         let sym: libloading::Symbol<*const ClapPluginEntry> =
@@ -2621,25 +2647,27 @@ fn probe_clap_binary(binary_path: &Path, display_path: &Path) -> Result<Vec<Audi
     if entry_ptr.is_null() {
         return Err("clap_entry nulo".to_string());
     }
-    let path_c = CString::new(binary_path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+    let path_c =
+        CString::new(binary_path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
     let mut results = Vec::new();
 
     unsafe {
-        let init_fn = (*entry_ptr).init.ok_or_else(|| "init ausente".to_string())?;
+        let init_fn = (*entry_ptr)
+            .init
+            .ok_or_else(|| "init ausente".to_string())?;
         if !init_fn(path_c.as_ptr()) {
             return Err("clap_entry.init retornou false".to_string());
         }
 
         let factory = (*entry_ptr)
             .get_factory
-            .map(|f| f(CLAP_PLUGIN_FACTORY_ID.as_ptr() as *const c_char) as *const ClapPluginFactory)
+            .map(|f| {
+                f(CLAP_PLUGIN_FACTORY_ID.as_ptr() as *const c_char) as *const ClapPluginFactory
+            })
             .unwrap_or(ptr::null());
 
         if !factory.is_null() {
-            let count = (*factory)
-                .get_plugin_count
-                .map(|f| f(factory))
-                .unwrap_or(0);
+            let count = (*factory).get_plugin_count.map(|f| f(factory)).unwrap_or(0);
             let host = make_clap_host();
 
             for i in 0..count {
@@ -2658,7 +2686,8 @@ fn probe_clap_binary(binary_path: &Path, display_path: &Path) -> Result<Vec<Audi
                 let mut has_gui = false;
                 let mut params = Vec::new();
 
-                if let (Some(create), Ok(uid_c)) = ((*factory).create_plugin, CString::new(uid.as_str()))
+                if let (Some(create), Ok(uid_c)) =
+                    ((*factory).create_plugin, CString::new(uid.as_str()))
                 {
                     let plugin = create(factory, &*host as *const ClapHost, uid_c.as_ptr());
                     if !plugin.is_null() {
@@ -2668,10 +2697,9 @@ fn probe_clap_binary(binary_path: &Path, display_path: &Path) -> Result<Vec<Audi
                                     get_ext(plugin, CLAP_EXT_GUI.as_ptr() as *const c_char);
                                 has_gui = !gui_ext.is_null();
 
-                                let params_ext = get_ext(
-                                    plugin,
-                                    CLAP_EXT_PARAMS.as_ptr() as *const c_char,
-                                ) as *const ClapPluginParams;
+                                let params_ext =
+                                    get_ext(plugin, CLAP_EXT_PARAMS.as_ptr() as *const c_char)
+                                        as *const ClapPluginParams;
                                 if !params_ext.is_null() {
                                     if let (Some(cnt), Some(info_fn)) =
                                         ((*params_ext).count, (*params_ext).get_info)
@@ -2732,7 +2760,10 @@ fn probe_clap_binary(binary_path: &Path, display_path: &Path) -> Result<Vec<Audi
     Ok(results)
 }
 
-fn probe_vst3_binary(binary_path: &Path, display_path: &Path) -> Result<Vec<AudioPluginInfo>, String> {
+fn probe_vst3_binary(
+    binary_path: &Path,
+    display_path: &Path,
+) -> Result<Vec<AudioPluginInfo>, String> {
     let lib = unsafe { Library::new(binary_path) }.map_err(|e| e.to_string())?;
     let mut results = Vec::new();
 
@@ -2843,7 +2874,9 @@ pub fn scan_plugins_in_dirs(vst3_dirs: &[PathBuf], clap_dirs: &[PathBuf]) -> Vec
         let Some(binary_path) = resolve_vst3_binary(&entry_path) else {
             continue;
         };
-        let probed = catch_unwind(AssertUnwindSafe(|| probe_vst3_binary(&binary_path, &entry_path)));
+        let probed = catch_unwind(AssertUnwindSafe(|| {
+            probe_vst3_binary(&binary_path, &entry_path)
+        }));
         match probed {
             Ok(Ok(infos)) => {
                 for info in infos {
@@ -2882,7 +2915,9 @@ pub fn scan_plugins_in_dirs(vst3_dirs: &[PathBuf], clap_dirs: &[PathBuf]) -> Vec
         let Some(binary_path) = resolve_clap_binary(&entry_path) else {
             continue;
         };
-        let probed = catch_unwind(AssertUnwindSafe(|| probe_clap_binary(&binary_path, &entry_path)));
+        let probed = catch_unwind(AssertUnwindSafe(|| {
+            probe_clap_binary(&binary_path, &entry_path)
+        }));
         match probed {
             Ok(Ok(infos)) => {
                 for info in infos {
@@ -2913,7 +2948,7 @@ pub fn scan_plugins_in_dirs(vst3_dirs: &[PathBuf], clap_dirs: &[PathBuf]) -> Vec
         }
     }
 
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
@@ -3411,7 +3446,10 @@ mod tests {
         fn load_state_b64(&mut self, b64: &str) -> Result<(), String> {
             let raw = BASE64_STANDARD.decode(b64).map_err(|e| e.to_string())?;
             let text = String::from_utf8(raw).map_err(|e| e.to_string())?;
-            if let Some(v) = text.strip_prefix("gain:").and_then(|s| s.parse::<f32>().ok()) {
+            if let Some(v) = text
+                .strip_prefix("gain:")
+                .and_then(|s| s.parse::<f32>().ok())
+            {
                 self.gain = v;
                 self.state_tag = text;
                 Ok(())
@@ -3498,10 +3536,8 @@ mod tests {
 
     #[test]
     fn test_scan_plugin_directories_vst3_bundles_and_clap_files() {
-        let base = std::env::temp_dir().join(format!(
-            "prismcast_vst_scan_test_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("prismcast_vst_scan_test_{}", uuid::Uuid::new_v4()));
         let vst3_dir = base.join("vst3");
         let clap_dir = base.join("clap");
 
@@ -3534,7 +3570,11 @@ mod tests {
 
         // Verify full directory scan picks up both entries cleanly
         let found = scan_plugins_in_dirs(&[vst3_dir], &[clap_dir]);
-        assert_eq!(found.len(), 2, "expected 2 discovered plugins, got {found:?}");
+        assert_eq!(
+            found.len(),
+            2,
+            "expected 2 discovered plugins, got {found:?}"
+        );
         assert!(found
             .iter()
             .any(|p| p.name == "ProComp" && p.format == AudioPluginFormat::Vst3));

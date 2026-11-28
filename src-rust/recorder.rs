@@ -36,7 +36,9 @@ pub fn starts_with_ebml_cluster(bytes: &[u8]) -> bool {
 
 /// Gera carimbo de data/hora com precisão de milissegundos evitando colisão no mesmo segundo.
 pub fn unique_timestamp_stamp() -> String {
-    chrono::Local::now().format("%Y-%m-%d_%H-%M-%S-%3f").to_string()
+    chrono::Local::now()
+        .format("%Y-%m-%d_%H-%M-%S-%3f")
+        .to_string()
 }
 
 /// Remuxa um `.webm` para `.mp4` (cópia de vídeo sem re-encode + áudio AAC `+faststart`).
@@ -52,36 +54,32 @@ pub async fn remux_to_mp4(webm_path: PathBuf, ffmpeg_path: Option<String>) -> Pa
         .to_string();
 
     let mut cmd = Command::new(&bin);
-    cmd.args([
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-i",
-    ])
-    .arg(&webm_path)
-    .args([
-        "-c:v",
-        "copy",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "160k",
-        "-movflags",
-        "+faststart",
-    ])
-    .arg(&mp4_path)
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::null())
-    .kill_on_drop(true);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(&webm_path)
+        .args([
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "160k",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(&mp4_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
 
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
     match cmd.status().await {
         Ok(st) if st.success() => {
-            let valid_mp4 = fs::metadata(&mp4_path).map(|m| m.len() > 0).unwrap_or(false);
+            let valid_mp4 = fs::metadata(&mp4_path)
+                .map(|m| m.len() > 0)
+                .unwrap_or(false);
             if valid_mp4 {
                 let _ = fs::remove_file(&webm_path);
                 return mp4_path;
@@ -270,7 +268,8 @@ impl RecorderEngine {
                 return;
             }
 
-            let elapsed_ms = override_elapsed_ms.unwrap_or_else(|| self.current_replay_elapsed_ms());
+            let elapsed_ms =
+                override_elapsed_ms.unwrap_or_else(|| self.current_replay_elapsed_ms());
             let starts_cluster = starts_with_ebml_cluster(bytes);
             self.replay_bytes_used = self.replay_bytes_used.saturating_add(bytes.len());
             self.replay_chunks.push_back(ReplayChunk {

@@ -15,9 +15,7 @@
 
 use crate::audio_mixer::AudioMixerEngine;
 use crate::audio_runtime::AudioRuntime;
-use crate::auth_twitch::{
-    validate_stream_key, TokenVault, TwitchApi, TwitchDeviceLoginManager,
-};
+use crate::auth_twitch::{validate_stream_key, TokenVault, TwitchApi, TwitchDeviceLoginManager};
 use crate::capture::{self, CaptureManager, DirtyRect};
 use crate::compositor::Compositor;
 use crate::discovery::{AnnounceState, DiscoveryEngine};
@@ -145,7 +143,8 @@ struct StoreTokenVault {
 
 impl TokenVault for StoreTokenVault {
     fn get_refresh_token(&self, destination_id: &str) -> Option<String> {
-        self.store.get_secret(&twitch_refresh_secret(destination_id))
+        self.store
+            .get_secret(&twitch_refresh_secret(destination_id))
     }
 
     fn set_refresh_token(&self, destination_id: &str, token: Option<&str>) {
@@ -432,7 +431,7 @@ impl AppEngine {
                 eng.emit_serializable("audio:levels", &levels);
 
                 counter = counter.wrapping_add(1);
-                if counter % 25 == 0 {
+                if counter.is_multiple_of(25) {
                     let stats = eng.collect_telemetry().await;
                     eng.emit_serializable("telemetry:stats", &stats);
                     let abr = eng.multistream.lock().await.abr_telemetry();
@@ -784,14 +783,12 @@ impl AppEngine {
                     let mut rec = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
                     rec.push_media_chunk(payload);
                 }
-                4 => {
-                    // [width_le32, height_le32, ...bgra]
-                    if payload.len() >= 8 {
-                        let w = u32::from_le_bytes(payload[0..4].try_into().unwrap());
-                        let h = u32::from_le_bytes(payload[4..8].try_into().unwrap());
-                        let mut vcam = self.virtual_cam.lock().unwrap_or_else(|e| e.into_inner());
-                        let _ = vcam.push_frame_bgra(w, h, &payload[8..]);
-                    }
+                // [width_le32, height_le32, ...bgra]
+                4 if payload.len() >= 8 => {
+                    let w = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                    let h = u32::from_le_bytes(payload[4..8].try_into().unwrap());
+                    let mut vcam = self.virtual_cam.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = vcam.push_frame_bgra(w, h, &payload[8..]);
                 }
                 _ => {}
             }
@@ -868,8 +865,13 @@ impl AppEngine {
                     "ffmpegFound": ffmpeg_found,
                 })
             }
-            "app_minimize" | "app_toggle_maximize" | "app_close" | "app_always_on_top"
-            | "app_open_external" | "app_show_in_folder" | "chat_open_popout"
+            "app_minimize"
+            | "app_toggle_maximize"
+            | "app_close"
+            | "app_always_on_top"
+            | "app_open_external"
+            | "app_show_in_folder"
+            | "chat_open_popout"
             | "chat_close_popout" => json!({ "ok": true }),
             "chat_is_popout_open" => Value::Bool(false),
 
@@ -990,7 +992,10 @@ impl AppEngine {
 
             // ------------------------------------------------ Kit de Widgets (sem JS/vm)
             "kit.load" | "kit_load" => {
-                let path = params.get("path").and_then(|v| v.as_str()).map(str::to_string);
+                let path = params
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
                 let res = tokio::task::spawn_blocking(move || kit::load_kit(path.as_deref()))
                     .await
                     .ok()
@@ -1050,7 +1055,8 @@ impl AppEngine {
                 let Ok(cfg) = serde_json::from_value::<KitConfig>(cfg_val) else {
                     return json!({ "ok": false, "error": "Configuração do kit inválida." });
                 };
-                match tokio::task::spawn_blocking(move || kit::write_kit_config(&path, &cfg)).await {
+                match tokio::task::spawn_blocking(move || kit::write_kit_config(&path, &cfg)).await
+                {
                     Ok(Ok(())) => json!({ "ok": true }),
                     Ok(Err(e)) => json!({ "ok": false, "error": e }),
                     Err(e) => json!({ "ok": false, "error": e.to_string() }),
@@ -1077,7 +1083,9 @@ impl AppEngine {
                         json!({ "ok": true })
                     }
                     Ok(Some(clean_key)) => {
-                        if let Err(e) = self.store.set_secret(&stream_key_secret(id), Some(&clean_key))
+                        if let Err(e) = self
+                            .store
+                            .set_secret(&stream_key_secret(id), Some(&clean_key))
                         {
                             return json!({ "ok": false, "error": e });
                         }
@@ -1123,9 +1131,7 @@ impl AppEngine {
                             .store
                             .set_secret(&stream_key_secret(&id), Some(&outcome.stream_key));
                         if let Some(ref rt) = outcome.refresh_token {
-                            let _ = eng
-                                .store
-                                .set_secret(&twitch_refresh_secret(&id), Some(rt));
+                            let _ = eng.store.set_secret(&twitch_refresh_secret(&id), Some(rt));
                         }
                         eng.twitch_api
                             .remember_access_token(&id, &outcome.access_token, outcome.expires_in)
@@ -1201,10 +1207,7 @@ impl AppEngine {
             }
             "twitch.sendChat" | "twitch_send_chat" => {
                 let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                let target_channel = params
-                    .get("channel")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let target_channel = params.get("channel").and_then(|v| v.as_str()).unwrap_or("");
                 let settings = self.store.snapshot();
                 let Some(dest) = self.linked_twitch(&settings) else {
                     return json!({ "ok": false, "error": "Entre com a Twitch em Destinos.", "needsRelogin": true });
@@ -1337,27 +1340,52 @@ impl AppEngine {
                 json!({ "ok": true })
             }
             "audio.setChannelMute" | "audio_set_channel_mute" => {
-                let id = params.get("channelId").or_else(|| params.get("id")).and_then(|v| v.as_str()).unwrap_or("");
-                let muted = params.get("muted").and_then(|v| v.as_bool()).unwrap_or(false);
+                let id = params
+                    .get("channelId")
+                    .or_else(|| params.get("id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let muted = params
+                    .get("muted")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let mut channels = self.store.snapshot().audio_mixer.channels;
-                if let Some(ch) = channels.iter_mut().find(|c| c.id == id || c.name.eq_ignore_ascii_case(id)) {
+                if let Some(ch) = channels
+                    .iter_mut()
+                    .find(|c| c.id == id || c.name.eq_ignore_ascii_case(id))
+                {
                     ch.muted = muted;
-                    let _ = self.apply_settings_patch_internal(json!({ "audioMixer": { "channels": channels } })).await;
+                    let _ = self
+                        .apply_settings_patch_internal(
+                            json!({ "audioMixer": { "channels": channels } }),
+                        )
+                        .await;
                     json!({ "ok": true })
                 } else {
                     json!({ "ok": false, "error": format!("Canal de áudio '{id}' não encontrado.") })
                 }
             }
             "audio.setChannelVolume" | "audio_set_channel_volume" => {
-                let id = params.get("channelId").or_else(|| params.get("id")).and_then(|v| v.as_str()).unwrap_or("");
+                let id = params
+                    .get("channelId")
+                    .or_else(|| params.get("id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 let volume_db = params
                     .get("volumeDb")
                     .and_then(|v| v.as_f64())
                     .unwrap_or(0.0) as f32;
                 let mut channels = self.store.snapshot().audio_mixer.channels;
-                if let Some(ch) = channels.iter_mut().find(|c| c.id == id || c.name.eq_ignore_ascii_case(id)) {
+                if let Some(ch) = channels
+                    .iter_mut()
+                    .find(|c| c.id == id || c.name.eq_ignore_ascii_case(id))
+                {
                     ch.volume_db = volume_db.clamp(MIN_DB, MAX_DB);
-                    let _ = self.apply_settings_patch_internal(json!({ "audioMixer": { "channels": channels } })).await;
+                    let _ = self
+                        .apply_settings_patch_internal(
+                            json!({ "audioMixer": { "channels": channels } }),
+                        )
+                        .await;
                     json!({ "ok": true })
                 } else {
                     json!({ "ok": false, "error": format!("Canal de áudio '{id}' não encontrado.") })
@@ -1442,13 +1470,14 @@ impl AppEngine {
                 serde_json::to_value(list).unwrap_or(json!([]))
             }
             "virtualCam.start" | "virtual_cam_start" => {
-                let orientation = params
-                    .get("orientation")
-                    .and_then(|v| v.as_str())
-                    .map(|s| match s {
-                        "vertical" => CanvasOrientation::Vertical,
-                        _ => CanvasOrientation::Horizontal,
-                    });
+                let orientation =
+                    params
+                        .get("orientation")
+                        .and_then(|v| v.as_str())
+                        .map(|s| match s {
+                            "vertical" => CanvasOrientation::Vertical,
+                            _ => CanvasOrientation::Horizontal,
+                        });
                 let st = {
                     let mut vcam = self.virtual_cam.lock().unwrap_or_else(|e| e.into_inner());
                     vcam.start(orientation)
@@ -1557,9 +1586,11 @@ impl AppEngine {
                     .await
                     .unwrap_or(SIGNALING_PORT);
                 let pref = settings.preferred_interface.clone();
-                let ip = tokio::task::spawn_blocking(move || net::resolve_local_address(pref.as_deref()))
-                    .await
-                    .unwrap_or_else(|_| "127.0.0.1".to_string());
+                let ip = tokio::task::spawn_blocking(move || {
+                    net::resolve_local_address(pref.as_deref())
+                })
+                .await
+                .unwrap_or_else(|_| "127.0.0.1".to_string());
                 let session_id = Uuid::new_v4().to_string();
 
                 let eng_viewers = self.clone();
@@ -1581,11 +1612,11 @@ impl AppEngine {
                             let count = viewers.len();
                             let eng_patch = eng_viewers.clone();
                             tokio::spawn(async move {
-                                eng_patch
-                                    .discovery
-                                    .lock()
-                                    .await
-                                    .patch_announce(Some(count), None, None);
+                                eng_patch.discovery.lock().await.patch_announce(
+                                    Some(count),
+                                    None,
+                                    None,
+                                );
                             });
                             eng_viewers.emit_serializable("host:viewers", &viewers);
                             eng_viewers.emit_serializable("lan:viewers", &viewers);
@@ -1649,7 +1680,10 @@ impl AppEngine {
                     let remaining = self.signaling.lock().await.kick(vid);
                     if let Some(list) = remaining {
                         let count = list.len();
-                        self.discovery.lock().await.patch_announce(Some(count), None, None);
+                        self.discovery
+                            .lock()
+                            .await
+                            .patch_announce(Some(count), None, None);
                         self.emit_serializable("host:viewers", &list);
                         self.emit_serializable("lan:viewers", &list);
                     }
@@ -1689,10 +1723,11 @@ impl AppEngine {
                     .lock()
                     .await
                     .update_source(source_name.clone(), source_kind);
-                self.discovery
-                    .lock()
-                    .await
-                    .patch_announce(None, Some(source_name), Some(source_kind));
+                self.discovery.lock().await.patch_announce(
+                    None,
+                    Some(source_name),
+                    Some(source_kind),
+                );
                 json!({ "ok": true })
             }
             "host.setViewerCount" | "host_set_viewer_count" => {
@@ -1744,10 +1779,7 @@ impl AppEngine {
                     .and_then(|v| v.as_str())
                     .unwrap_or("Espectador")
                     .to_string();
-                let pin = opts
-                    .get("pin")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
+                let pin = opts.get("pin").and_then(|v| v.as_str()).map(str::to_string);
 
                 let eng_msg = self.clone();
                 let eng_closed = self.clone();
@@ -1936,10 +1968,7 @@ impl AppEngine {
                     .get("enabled")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
-                let seconds = params
-                    .get("seconds")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(30) as u32;
+                let seconds = params.get("seconds").and_then(|v| v.as_u64()).unwrap_or(30) as u32;
                 let status = self
                     .recorder
                     .lock()
@@ -2003,8 +2032,14 @@ impl AppEngine {
             "bs_sync" | "bs_reload" | "bs_ack" => json!({ "ok": true }),
             "capture.pushBrowserDirtyRect" | "capture_push_browser_dirty_rect" => {
                 let id = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                let full_w = params.get("fullWidth").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                let full_h = params.get("fullHeight").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                let full_w = params
+                    .get("fullWidth")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as u32;
+                let full_h = params
+                    .get("fullHeight")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as u32;
                 let x = params.get("x").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
                 let y = params.get("y").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
                 let width = params.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
@@ -2069,8 +2104,18 @@ impl AppEngine {
                     .unwrap_or(settings.scenes.transition_duration_ms as u64)
                     as u32;
 
-                let prog = settings.scenes.scenes.iter().find(|s| s.id == prog_id).cloned();
-                let prev = settings.scenes.scenes.iter().find(|s| s.id == prev_id).cloned();
+                let prog = settings
+                    .scenes
+                    .scenes
+                    .iter()
+                    .find(|s| s.id == prog_id)
+                    .cloned();
+                let prev = settings
+                    .scenes
+                    .scenes
+                    .iter()
+                    .find(|s| s.id == prev_id)
+                    .cloned();
                 self.compositor
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -2096,17 +2141,25 @@ impl AppEngine {
                     .unwrap_or(true);
                 let mut scenes = self.store.snapshot().scenes.scenes;
                 let target_scene = match scene_id {
-                    Some(sid) => scenes.iter_mut().find(|s| s.id == sid || s.name.eq_ignore_ascii_case(&sid)),
+                    Some(sid) => scenes
+                        .iter_mut()
+                        .find(|s| s.id == sid || s.name.eq_ignore_ascii_case(&sid)),
                     None => {
                         let active = self.store.snapshot().scenes.active_scene_id;
                         scenes.iter_mut().find(|s| s.id == active)
                     }
                 };
                 if let Some(sc) = target_scene {
-                    if let Some(item) = sc.items.iter_mut().find(|i| i.id == item_id || i.name.eq_ignore_ascii_case(item_id)) {
+                    if let Some(item) = sc
+                        .items
+                        .iter_mut()
+                        .find(|i| i.id == item_id || i.name.eq_ignore_ascii_case(item_id))
+                    {
                         item.visible = enabled;
                         let _ = self
-                            .apply_settings_patch_internal(json!({ "scenes": { "scenes": scenes } }))
+                            .apply_settings_patch_internal(
+                                json!({ "scenes": { "scenes": scenes } }),
+                            )
                             .await;
                         json!({ "ok": true })
                     } else {
@@ -2118,7 +2171,8 @@ impl AppEngine {
             }
             "studio.triggerTransition" | "studio_trigger_transition" => {
                 let snap = self.store.snapshot().scenes;
-                if snap.preview_scene_id.is_empty() || snap.preview_scene_id == snap.active_scene_id {
+                if snap.preview_scene_id.is_empty() || snap.preview_scene_id == snap.active_scene_id
+                {
                     json!({ "ok": true })
                 } else {
                     let _ = self
@@ -2146,11 +2200,17 @@ impl AppEngine {
             }
             "rtc.applyCodecPreference" | "rtc_apply_codec_preference" => {
                 let sdp = params.get("sdp").and_then(|v| v.as_str()).unwrap_or("");
-                let codec = params.get("codec").and_then(|v| v.as_str()).unwrap_or("auto");
+                let codec = params
+                    .get("codec")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("auto");
                 json!({ "sdp": apply_codec_preference(sdp, codec) })
             }
             "rtc.addPeer" | "rtc_add_peer" => {
-                let vid = params.get("viewerId").and_then(|v| v.as_str()).unwrap_or("");
+                let vid = params
+                    .get("viewerId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 if !vid.is_empty() {
                     self.rtc_host
                         .lock()
@@ -2160,7 +2220,10 @@ impl AppEngine {
                 json!({ "ok": true })
             }
             "rtc.removePeer" | "rtc_remove_peer" => {
-                let vid = params.get("viewerId").and_then(|v| v.as_str()).unwrap_or("");
+                let vid = params
+                    .get("viewerId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 self.rtc_host
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -2168,7 +2231,10 @@ impl AppEngine {
                 json!({ "ok": true })
             }
             "rtc.onVoiceOffer" | "rtc_on_voice_offer" => {
-                let vid = params.get("viewerId").and_then(|v| v.as_str()).unwrap_or("");
+                let vid = params
+                    .get("viewerId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 let drained = self
                     .rtc_host
                     .lock()
@@ -2313,7 +2379,10 @@ impl ObsControlHost for AppEngine {
                     "Unknown hotkey: {hotkey_name}"
                 )));
             };
-            self.emit("hotkey:triggered", Value::String(action.as_str().to_string()));
+            self.emit(
+                "hotkey:triggered",
+                Value::String(action.as_str().to_string()),
+            );
             Ok(())
         })
     }
@@ -2558,7 +2627,10 @@ impl ObsControlHost for AppEngine {
         })
     }
 
-    fn set_current_scene_transition_duration(&self, duration_ms: u32) -> ObsFuture<'_, ObsResult<()>> {
+    fn set_current_scene_transition_duration(
+        &self,
+        duration_ms: u32,
+    ) -> ObsFuture<'_, ObsResult<()>> {
         Box::pin(async move {
             if !(50..=20_000).contains(&duration_ms) {
                 return Err(ObsRequestError::out_of_range(
@@ -2826,7 +2898,9 @@ impl ObsControlHost for AppEngine {
                 rec.stop_recording_with_path()
             };
             self.emit_serializable("recorder:status", &status);
-            let out_path = finished_path.as_ref().map(|p| p.to_string_lossy().into_owned());
+            let out_path = finished_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned());
             if let Some(webm) = finished_path {
                 let ffmpeg = self.store.snapshot().ffmpeg_path;
                 let rec_ref = self.recorder.clone();
@@ -2963,10 +3037,9 @@ impl ObsControlHost for AppEngine {
             if st.active {
                 Ok(())
             } else {
-                Err(ObsRequestError::action_failed(
-                    st.error
-                        .unwrap_or_else(|| "Failed to start virtual camera".to_string()),
-                ))
+                Err(ObsRequestError::action_failed(st.error.unwrap_or_else(
+                    || "Failed to start virtual camera".to_string(),
+                )))
             }
         })
     }
@@ -3022,7 +3095,10 @@ pub fn validate_ws_handshake_with_origins(
         .headers()
         .get("authorization")
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
+        .and_then(|s| {
+            s.strip_prefix("Bearer ")
+                .or_else(|| s.strip_prefix("bearer "))
+        })
         .map(str::trim);
 
     let query_token: Option<String> = req.uri().query().and_then(|q| {
@@ -3275,7 +3351,9 @@ mod tests {
             .body(())
             .unwrap();
         assert_eq!(
-            validate_ws_handshake(&evil_origin_req, &token).unwrap_err().0,
+            validate_ws_handshake(&evil_origin_req, &token)
+                .unwrap_err()
+                .0,
             http::StatusCode::FORBIDDEN
         );
     }
@@ -3325,7 +3403,10 @@ mod tests {
             )
             .await;
 
-        assert_eq!(next.pointer("/quality/fps").and_then(|v| v.as_u64()), Some(60));
+        assert_eq!(
+            next.pointer("/quality/fps").and_then(|v| v.as_u64()),
+            Some(60)
+        );
         assert_eq!(
             next.pointer("/quality/maxHeight").and_then(|v| v.as_u64()),
             Some(1080)
@@ -3443,10 +3524,7 @@ mod tests {
             .set_current_scene_transition_duration(650)
             .await
             .unwrap();
-        assert_eq!(
-            engine.store.snapshot().scenes.transition_duration_ms,
-            650
-        );
+        assert_eq!(engine.store.snapshot().scenes.transition_duration_ms, 650);
 
         // Toggle mute no canal de áudio padrão via ObsControlHost
         let inputs = engine.get_input_list(None).await.unwrap();
