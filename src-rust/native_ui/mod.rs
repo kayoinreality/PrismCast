@@ -1152,6 +1152,26 @@ impl PrismCastNativeApp {
                         self.twitch_login = st;
                     }
                 }
+                "multistream:status" => {
+                    if let Ok(st) = serde_json::from_value::<MultistreamEngineStatus>(ev.payload) {
+                        self.multistream = st;
+                    }
+                }
+                "virtual-cam:status" => {
+                    if let Ok(st) = serde_json::from_value::<VirtualCameraStatus>(ev.payload) {
+                        self.virtual_cam = st;
+                    }
+                }
+                "external-control:status" => {
+                    if let Ok(st) = serde_json::from_value::<ExternalControlStatus>(ev.payload) {
+                        self.external_ctrl = st;
+                    }
+                }
+                "gpu:status" => {
+                    if let Ok(st) = serde_json::from_value::<GpuPipelineStatus>(ev.payload) {
+                        self.gpu_status = st;
+                    }
+                }
                 "recorder:status" => {
                     if let Ok(st) = serde_json::from_value::<RecorderStatus>(ev.payload) {
                         self.recorder = st;
@@ -1387,7 +1407,9 @@ impl eframe::App for PrismCastNativeApp {
         self.upload_live_previews(&ctx);
         self.handle_global_shortcuts(&ctx);
 
-        if self.last_status_poll.elapsed() >= Duration::from_secs(2) {
+        // Os status chegam por eventos do AppEngine (multistream/recorder/vcam/controle externo/GPU);
+        // a consulta completa fica só como rede de segurança.
+        if self.last_status_poll.elapsed() >= STATUS_SAFETY_POLL {
             self.last_status_poll = Instant::now();
             self.refresh_async_statuses();
         }
@@ -1452,6 +1474,9 @@ impl eframe::App for PrismCastNativeApp {
         ctx.request_repaint_after(Duration::from_millis(16));
     }
 }
+
+/// Intervalo da consulta de segurança de status (o caminho normal é por eventos).
+const STATUS_SAFETY_POLL: Duration = Duration::from_secs(15);
 
 /// Teclas de troca rápida de cena (1–9).
 pub const SCENE_KEYS: [egui::Key; 9] = [

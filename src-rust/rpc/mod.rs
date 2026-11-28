@@ -434,9 +434,26 @@ impl AppEngine {
                 if counter.is_multiple_of(25) {
                     let stats = eng.collect_telemetry().await;
                     eng.emit_serializable("telemetry:stats", &stats);
-                    let abr = eng.multistream.lock().await.abr_telemetry();
+                    let (abr, live_status) = {
+                        let ms = eng.multistream.lock().await;
+                        let st = ms.engine_status();
+                        (ms.abr_telemetry(), st.active.then_some(st))
+                    };
                     if !abr.is_empty() {
                         eng.emit_serializable("abr:telemetry", &abr);
+                    }
+                    // Push de status a 1 Hz enquanto há live/gravação: a UI nativa não precisa
+                    // mais consultar o motor a cada 2 s para cronômetros e bitrate.
+                    if let Some(st) = live_status {
+                        eng.emit_serializable("multistream:status", &st);
+                    }
+                    let rec = eng
+                        .recorder
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .status();
+                    if rec.recording || rec.replayBufferActive {
+                        eng.emit_serializable("recorder:status", &rec);
                     }
                 }
             }
