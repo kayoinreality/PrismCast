@@ -850,7 +850,7 @@ impl LoudnessMeter {
         }
         let mut energy = 0.0f64;
         let mut peak = 0.0f32;
-        for f in samples.chunks_exact(2) {
+        for f in samples.as_chunks::<2>().0 {
             for (ch, &s) in f.iter().enumerate() {
                 peak = peak.max(s.abs());
                 let [a, b] = &mut self.stages[ch];
@@ -1380,7 +1380,7 @@ mod tests {
         let mut t = 0usize;
         for _ in 0..350 {
             let mut block = vec![0.0f32; QUANTUM_SAMPLES];
-            for f in block.chunks_exact_mut(2) {
+            for f in block.as_chunks_mut::<2>().0 {
                 let v = amp * (2.0 * std::f32::consts::PI * 997.0 * t as f32 / SAMPLE_RATE).sin();
                 f[0] = v;
                 f[1] = v;
@@ -1555,7 +1555,7 @@ mod tests {
             if q == 0 {
                 // Garante priming inicial do ring buffer (40 ms)
                 let mut prime = vec![0.0_f32; TARGET_RING_FRAMES * 2];
-                for s in prime.chunks_exact_mut(2) {
+                for s in prime.as_chunks_mut::<2>().0 {
                     let v = (2.0 * PI * 200.0 * (sample_idx as f32) / SAMPLE_RATE).sin() * 0.3;
                     s[0] = v;
                     s[1] = v;

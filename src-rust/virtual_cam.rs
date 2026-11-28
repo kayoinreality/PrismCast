@@ -149,7 +149,12 @@ pub fn bgra_to_yuyv(bgra: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
         let src_row = &bgra[y * src_stride..y * src_stride + src_used_row];
         let dst_row = &mut out[y * dst_row_bytes..(y + 1) * dst_row_bytes];
 
-        for (src_pair, dst_quad) in src_row.chunks_exact(8).zip(dst_row.chunks_exact_mut(4)) {
+        for (src_pair, dst_quad) in src_row
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(dst_row.as_chunks_mut::<4>().0)
+        {
             let b0 = src_pair[0] as i32;
             let g0 = src_pair[1] as i32;
             let r0 = src_pair[2] as i32;
@@ -215,14 +220,18 @@ pub fn bgra_to_nv12(bgra: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
         let dst_uv = &mut uv_plane[row_pair * w_even..(row_pair + 1) * w_even];
 
         for (((top_pair, bot_pair), (yt_out, yb_out)), uv_out) in src_top
-            .chunks_exact(8)
-            .zip(src_bot.chunks_exact(8))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(src_bot.as_chunks::<8>().0)
             .zip(
                 dst_y_top
-                    .chunks_exact_mut(2)
-                    .zip(dst_y_bot.chunks_exact_mut(2)),
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(dst_y_bot.as_chunks_mut::<2>().0),
             )
-            .zip(dst_uv.chunks_exact_mut(2))
+            .zip(dst_uv.as_chunks_mut::<2>().0)
         {
             let b00 = top_pair[0] as i32;
             let g00 = top_pair[1] as i32;
@@ -1086,7 +1095,7 @@ mod tests {
             "scratch buffer must not reallocate"
         );
         assert_eq!(out.capacity(), initial_cap);
-        for chunk in out.chunks_exact(4) {
+        for chunk in out.as_chunks::<4>().0 {
             assert_eq!(chunk, &[235, 128, 235, 128]);
         }
 
@@ -1094,7 +1103,7 @@ mod tests {
         let black = solid_bgra(w, h, 0, 0, 0);
         bgra_to_yuyv(&black, w, h, &mut out);
         assert_eq!(out.len(), expected_len);
-        for chunk in out.chunks_exact(4) {
+        for chunk in out.as_chunks::<4>().0 {
             assert_eq!(chunk, &[16, 128, 16, 128]);
         }
 
@@ -1149,7 +1158,7 @@ mod tests {
         let red = solid_bgra(w, h, 255, 0, 0);
         bgra_to_nv12(&red, w, h, &mut out);
         assert!(out[..y_len].iter().all(|&y| (81..=82).contains(&y)));
-        for uv in out[y_len..].chunks_exact(2) {
+        for uv in out[y_len..].as_chunks::<2>().0 {
             assert!((89..=91).contains(&uv[0]), "red NV12 U={}", uv[0]);
             assert!((239..=240).contains(&uv[1]), "red NV12 V={}", uv[1]);
         }
@@ -1158,7 +1167,7 @@ mod tests {
         let green = solid_bgra(w, h, 0, 255, 0);
         bgra_to_nv12(&green, w, h, &mut out);
         assert!(out[..y_len].iter().all(|&y| (144..=145).contains(&y)));
-        for uv in out[y_len..].chunks_exact(2) {
+        for uv in out[y_len..].as_chunks::<2>().0 {
             assert!((53..=55).contains(&uv[0]), "green NV12 U={}", uv[0]);
             assert!((33..=35).contains(&uv[1]), "green NV12 V={}", uv[1]);
         }
@@ -1167,7 +1176,7 @@ mod tests {
         let blue = solid_bgra(w, h, 0, 0, 255);
         bgra_to_nv12(&blue, w, h, &mut out);
         assert!(out[..y_len].iter().all(|&y| (40..=42).contains(&y)));
-        for uv in out[y_len..].chunks_exact(2) {
+        for uv in out[y_len..].as_chunks::<2>().0 {
             assert!((239..=240).contains(&uv[0]), "blue NV12 U={}", uv[0]);
             assert!((109..=111).contains(&uv[1]), "blue NV12 V={}", uv[1]);
         }

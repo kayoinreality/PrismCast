@@ -383,7 +383,7 @@ impl CompositorBackend for SoftwareBackend {
 }
 
 fn clear_bgra(buf: &mut [u8], px: [u8; 4]) {
-    for chunk in buf.chunks_exact_mut(4) {
+    for chunk in buf.as_chunks_mut::<4>().0 {
         chunk.copy_from_slice(&px);
     }
 }
@@ -589,7 +589,13 @@ fn draw_item_bgra(
 
 fn fade_to_black_buffer(dst: &mut FrameBuffer, src: &FrameBuffer, brightness: f32) {
     let k = brightness.clamp(0.0, 1.0);
-    for (d, s) in dst.bgra.chunks_exact_mut(4).zip(src.bgra.chunks_exact(4)) {
+    for (d, s) in dst
+        .bgra
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.bgra.as_chunks::<4>().0)
+    {
         d[0] = (s[0] as f32 * k).round().clamp(0.0, 255.0) as u8;
         d[1] = (s[1] as f32 * k).round().clamp(0.0, 255.0) as u8;
         d[2] = (s[2] as f32 * k).round().clamp(0.0, 255.0) as u8;
@@ -699,9 +705,11 @@ pub fn apply_transition_software(
             let inv = 1.0 - t;
             for ((d, s_out), s_in) in target
                 .bgra
-                .chunks_exact_mut(4)
-                .zip(outgoing.bgra.chunks_exact(4))
-                .zip(incoming.bgra.chunks_exact(4))
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(outgoing.bgra.as_chunks::<4>().0)
+                .zip(incoming.bgra.as_chunks::<4>().0)
             {
                 d[0] = (s_out[0] as f32 * inv + s_in[0] as f32 * t)
                     .round()
@@ -1940,7 +1948,13 @@ mod tests {
             );
             comp.tick(&captures, 600, Some(1.0));
             // Todos os pixels devem ser opacos (alpha=255)
-            assert!(comp.program.bgra.chunks_exact(4).all(|px| px[3] == 255));
+            assert!(comp
+                .program
+                .bgra
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[3] == 255));
         }
 
         // Compara curvas de Easing em t=0.25 (Fade preto -> branco)

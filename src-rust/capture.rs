@@ -430,7 +430,7 @@ pub struct NativeSourceEntry {
 /// Converte pixels BGRA para RGBA em um novo `Vec<u8>`.
 pub fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
     let mut rgba = Vec::with_capacity(bgra.len());
-    for px in bgra.chunks_exact(4) {
+    for px in bgra.as_chunks::<4>().0 {
         rgba.push(px[2]);
         rgba.push(px[1]);
         rgba.push(px[0]);
@@ -466,7 +466,7 @@ pub fn decode_image_file_bgra(path: &str, now_ms: u64) -> Result<FrameBuffer, St
     }
     let raw = rgba.into_raw();
     let mut bgra = Vec::with_capacity(raw.len());
-    for px in raw.chunks_exact(4) {
+    for px in raw.as_chunks::<4>().0 {
         bgra.push(px[2]);
         bgra.push(px[1]);
         bgra.push(px[0]);
