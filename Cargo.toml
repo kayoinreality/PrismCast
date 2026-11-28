@@ -103,3 +103,6 @@ windows = { version = "0.62", features = [
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }
