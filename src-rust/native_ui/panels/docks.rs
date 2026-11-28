@@ -155,7 +155,7 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut app.new_scene_name)
                             .desired_width(ui.available_width() - 64.0)
-                            .hint_text("Nome da cena"),
+                            .hint_text(tr("Nome da cena")),
                     );
                     r.request_focus();
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -243,7 +243,7 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         .speed(25)
                         .suffix(" ms"),
                 )
-                .on_hover_text("Duração da transição")
+                .on_hover_text(tr("Duração da transição"))
                 .changed()
             {
                 app.persist_scenes();
@@ -556,7 +556,7 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             tr("Canal de app"),
             BtnOpts::new(Btn::Ghost).icon(Icon::Plus).small(),
         )
-        .on_hover_text("Isola o áudio de um único programa (WASAPI / PipeWire)")
+        .on_hover_text(tr("Isola o áudio de um único programa (WASAPI / PipeWire)"))
         .clicked()
         {
             add_channel = true;
@@ -593,11 +593,11 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             let mom = program.as_ref().and_then(|l| l.lufs_momentary);
             ui.label(theme::text(ui, "LUFS", 10.5, FontWeight::Regular, prism.palette.text_muted));
             ui.label(theme::num_text(ui, theme::format_lufs(short), 12.0, FontWeight::Semibold, prism.palette.text_primary))
-                .on_hover_text("Loudness de curto prazo (3 s, ITU-R BS.1770). Alvo típico de live: −14 a −16 LUFS.");
+                .on_hover_text(tr("Loudness de curto prazo (3 s, ITU-R BS.1770). Alvo típico de live: −14 a −16 LUFS."));
             ui.label(theme::text(ui, "S", 10.5, FontWeight::Medium, prism.palette.text_muted));
             ui.add_space(6.0);
             ui.label(theme::num_text(ui, theme::format_lufs(mom), 11.0, FontWeight::Medium, prism.palette.text_secondary))
-                .on_hover_text("Loudness momentânea (400 ms)");
+                .on_hover_text(tr("Loudness momentânea (400 ms)"));
             ui.label(theme::text(ui, "M", 10.5, FontWeight::Medium, prism.palette.text_muted));
         });
     });
@@ -789,7 +789,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                 .iter_mut()
                 .find(|c| c.id == ch_id)
             else {
-                ui.label("Canal não encontrado.");
+                ui.label(tr("Canal não encontrado."));
                 return;
             };
 
@@ -805,9 +805,9 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                         ui.add(GlassBadge::new("48 kHz DSP").variant(BadgeVariant::Accent));
                     });
                     ui.label(
-                        RichText::new(tr(
+                        RichText::new(tr(tr(
                             "Filtros em tempo real · Passa-alta, Gate, Compressor e EQ 3 bandas",
-                        ))
+                        )))
                         .size(11.0)
                         .color(prism.palette.text_muted),
                     );
@@ -843,7 +843,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                             if ch.kind == AudioChannelKind::App {
                                 let mut exe = ch.app_exe.clone().unwrap_or_default();
                                 ui.horizontal(|ui| {
-                                    ui.label("Executável:");
+                                    ui.label(tr("Executável:"));
                                     if ui.text_edit_singleline(&mut exe).changed() {
                                         ch.app_exe = Some(exe);
                                         dirty = true;
@@ -853,7 +853,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                             }
 
                             ui.horizontal(|ui| {
-                                ui.label("Monitoramento:");
+                                ui.label(tr("Monitoramento:"));
                                 egui::ComboBox::from_id_salt("audio_monitor_cb")
                                     .selected_text(match ch.monitor {
                                         AudioMonitorMode::Off => tr("Desligado"),
@@ -880,7 +880,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                             if ui
                                 .add(
                                     GlassSlider::new(&mut ch.filters.highpass_hz, 0.0..=300.0)
-                                        .label("Passa-alta")
+                                        .label(tr("Passa-alta"))
                                         .suffix(" Hz")
                                         .decimals(0),
                                 )
@@ -891,7 +891,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                             if ui
                                 .add(
                                     GlassSlider::new(&mut ch.filters.gain_db, -24.0..=24.0)
-                                        .label("Ganho")
+                                        .label(tr("Ganho"))
                                         .suffix(" dB")
                                         .decimals(1),
                                 )
@@ -903,7 +903,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                             if ui
                                 .add(
                                     GlassSlider::new(&mut sync_f, -500.0..=500.0)
-                                        .label("Atraso de sincronia")
+                                        .label(tr("Atraso de sincronia"))
                                         .suffix(" ms")
                                         .decimals(0),
                                 )
@@ -928,7 +928,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                             if ui
                                 .add(
                                     GlassToggle::new(&mut ch.filters.gate.enabled)
-                                        .label("Noise Gate"),
+                                        .label(tr("Noise Gate")),
                                 )
                                 .changed()
                             {
@@ -941,7 +941,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                                             &mut ch.filters.gate.threshold_db,
                                             -80.0..=0.0,
                                         )
-                                        .label("Limiar Gate")
+                                        .label(tr("Limiar Gate"))
                                         .suffix(" dB")
                                         .decimals(1),
                                     )
@@ -954,7 +954,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                             if ui
                                 .add(
                                     GlassToggle::new(&mut ch.filters.compressor.enabled)
-                                        .label("Compressor"),
+                                        .label(tr("Compressor")),
                                 )
                                 .changed()
                             {
@@ -967,7 +967,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                                             &mut ch.filters.compressor.threshold_db,
                                             -60.0..=0.0,
                                         )
-                                        .label("Threshold")
+                                        .label(tr("Threshold"))
                                         .suffix(" dB")
                                         .decimals(1),
                                     )
@@ -981,7 +981,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                                             &mut ch.filters.compressor.ratio,
                                             1.0..=16.0,
                                         )
-                                        .label("Ratio")
+                                        .label(tr("Ratio"))
                                         .suffix(":1")
                                         .decimals(1),
                                     )
@@ -995,7 +995,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                             if ui
                                 .add(
                                     GlassToggle::new(&mut ch.filters.limiter.enabled)
-                                        .label("Limitador de pico"),
+                                        .label(tr("Limitador de pico")),
                                 )
                                 .changed()
                             {
@@ -1016,7 +1016,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                             if ui
                                 .add(
                                     GlassToggle::new(&mut ch.filters.eq_enabled)
-                                        .label("Ativar EQ paramétrico"),
+                                        .label(tr("Ativar EQ paramétrico")),
                                 )
                                 .changed()
                             {
@@ -1027,7 +1027,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                                 if ui
                                     .add(
                                         GlassSlider::new(&mut ch.filters.eq_low_db, -12.0..=12.0)
-                                            .label("Graves")
+                                            .label(tr("Graves"))
                                             .suffix(" dB")
                                             .decimals(1),
                                     )
@@ -1038,7 +1038,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                                 if ui
                                     .add(
                                         GlassSlider::new(&mut ch.filters.eq_mid_db, -12.0..=12.0)
-                                            .label("Médios")
+                                            .label(tr("Médios"))
                                             .suffix(" dB")
                                             .decimals(1),
                                     )
@@ -1049,7 +1049,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                                 if ui
                                     .add(
                                         GlassSlider::new(&mut ch.filters.eq_high_db, -12.0..=12.0)
-                                            .label("Agudos")
+                                            .label(tr("Agudos"))
                                             .suffix(" dB")
                                             .decimals(1),
                                     )

@@ -166,7 +166,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             ),
                             BtnOpts::new(Btn::Tally).icon(Icon::Swap).small(),
                         )
-                        .on_hover_text("Leva a prévia para o programa")
+                        .on_hover_text(tr("Leva a prévia para o programa"))
                         .clicked()
                         && !app.settings.scenes.preview_scene_id.is_empty()
                     {

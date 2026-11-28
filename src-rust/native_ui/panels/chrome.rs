@@ -65,9 +65,9 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         );
                         theme::kbd(ui, "Ctrl K");
                         if search
-                            .on_hover_text(tr(
+                            .on_hover_text(tr(tr(
                                 "Paleta de comandos: cenas, fontes, abas e ações ao vivo",
-                            ))
+                            )))
                             .clicked()
                         {
                             let cmds = app.palette_commands();
@@ -112,7 +112,7 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     .selected(app.recorder.recording)
                                     .height(32.0),
                             )
-                            .on_hover_text("Gravação local MP4")
+                            .on_hover_text(tr("Gravação local MP4"))
                             .clicked()
                             {
                                 app.toggle_recording();
@@ -123,7 +123,7 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 tr("Replay"),
                                 BtnOpts::new(Btn::Ghost).icon(Icon::Replay).height(32.0),
                             )
-                            .on_hover_text("Salvar os últimos segundos do Replay Buffer")
+                            .on_hover_text(tr("Salvar os últimos segundos do Replay Buffer"))
                             .clicked()
                             {
                                 app.save_replay();
@@ -498,7 +498,10 @@ pub(crate) fn show_nav_rail(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             ui.allocate_exact_size(Vec2::new(30.0, 26.0), egui::Sense::click());
                         theme::paint_prism_logo(ui.painter(), logo_rect, &prism);
                         if compact {
-                            if logo_resp.on_hover_text("Expandir barra lateral").clicked() {
+                            if logo_resp
+                                .on_hover_text(tr("Expandir barra lateral"))
+                                .clicked()
+                            {
                                 app.settings.ui_appearance.sidebar_collapsed = false;
                                 app.persist_appearance();
                             }
@@ -705,7 +708,7 @@ pub(crate) fn show_confirm_quit_modal(app: &mut PrismCastNativeApp, ctx: &Contex
             let modal_bg = ui.painter().add(egui::Shape::Noop);
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("Encerrar PrismCast Studio?")
+                    RichText::new(tr("Encerrar PrismCast Studio?"))
                         .size(16.5)
                         .semibold()
                         .color(prism.palette.text_primary),
@@ -719,7 +722,7 @@ pub(crate) fn show_confirm_quit_modal(app: &mut PrismCastNativeApp, ctx: &Contex
             });
             ui.add_space(6.0);
             ui.add(
-                GlassBadge::new("TRANSMISSÃO / GRAVAÇÃO ATIVA")
+                GlassBadge::new(tr("TRANSMISSÃO / GRAVAÇÃO ATIVA"))
                     .variant(BadgeVariant::Warning)
                     .dot(true),
             );
@@ -734,7 +737,7 @@ pub(crate) fn show_confirm_quit_modal(app: &mut PrismCastNativeApp, ctx: &Contex
             ui.horizontal(|ui| {
                 if ui
                     .add(
-                        GlassButton::secondary("Continuar no ar")
+                        GlassButton::secondary(tr("Continuar no ar"))
                             .pill(true)
                             .min_size(Vec2::new(0.0, 32.0)),
                     )

@@ -1,20 +1,22 @@
-# PrismCast Studio v3.2.0 — Nova interface Prism (Windows & Linux)
+# PrismCast Studio v3.3.0 — Produtividade, loudness e GPU unificada (Windows & Linux)
 
-A **v3.2.0** leva a interface nativa para a linguagem **Prism** do [`egui-prismglass` 0.3](https://crates.io/crates/egui-prismglass) e redesenha a experiência do estúdio.
+### Novidades no estúdio
+- **Paleta de comandos (`Ctrl+K`)**: busque e execute qualquer ação, como trocar de cena, adicionar fontes, entrar ao vivo, gravar, alternar modos ou abrir abas. A busca ignora acentos ("transicao" encontra "Transição").
+- **Atalhos 1–9** trocam de cena na hora. A tecla aparece em cada linha da lista de cenas.
+- **Loudness ITU-R BS.1770** no bus de saída: leitura momentânea (400 ms) e de curto prazo (3 s) em LUFS, na nova faixa **Saída** do mixer e na barra de status.
+- **Pico retido** nos medidores (segura 1,5 s e depois cai).
+- **Arraste para reordenar** cenas e fontes, com linha de inserção e desfazer.
+- **Assistente de primeiro uso** em 3 passos: tela → microfone → destino. Dá para pular.
+- **Idioma: Português ou English**, com troca em tempo real em Ajustes › Aparência.
+- **Desfoque real na GPU** nas superfícies de vidro (Dual-Kawase do `egui-prismglass`). Pode ser desligado em Ajustes.
 
-### Visual
-- **Tipografia Inter** embutida (3 pesos + algarismos tabulares para FPS, dB e cronômetros), rampa neutra calibrada, uma cor de destaque e bordas hairline.
-- **Material Layered**: conteúdo sólido e legível, vidro fosco só no que flutua (trilho lateral, menus, toasts).
-- **Prism Carbon** reconstruído na nova linguagem (neutros carbono quentes + Aurora espectral) e novos temas **Prism Dark/Light** e **Prism Glass Dark/Light**. Os 5 temas clássicos continuam disponíveis.
-- **9 cores de destaque** (padrão: turquesa *Sinal* da marca) e galeria de temas com miniaturas renderizadas ao vivo.
-- **46 ícones vetoriais nativos** no lugar de emojis.
+### Motor
+- Motor e interface agora usam o mesmo **`wgpu` 30**, então só uma versão vai no binário.
+- Status de live e de gravação chegam por **eventos do motor** a 1 Hz. A consulta a cada 2 s virou uma verificação de segurança a cada 15 s.
+- O código da interface foi dividido em módulos (`panels/` e `rpc/`), passou por `cargo fmt` e `clippy` (agora obrigatórios no CI) e ganhou **testes de snapshot** com `egui_kittest`.
 
-### Experiência
-- Barra superior com contexto (aba › cena), **Tally com cronômetro** da live/gravação e ações agrupadas.
-- **Barra de status** com telemetria: FPS, render p95, quadros perdidos, bitrate, encoder, GPU e zero-copy.
-- Docks de Cenas/Fontes/Mixer redesenhados: **renomear cena com duplo clique**, menu "Adicionar fonte", estados vazios explicativos.
-- Inspetor com abas segmentadas (Propriedades · Chat), Multichat com chips por plataforma.
-- Atalho claro/escuro no trilho lateral; telas de Destinos, Widgets, Rede local e Ajustes centralizadas numa coluna legível.
+### Correções
+- Os modais de saída, de filtros DSP e o assistente agora pintam o fundo de vidro na altura certa. Antes, ele cobria só a primeira linha.
 
 ### Compatibilidade
-- Preferências antigas são migradas automaticamente (novos campos `accent` e `showStatusBar` com valores padrão).
+- Preferências antigas continuam válidas. Os campos novos (`language`, `realBlur`, `onboardingCompleted`) entram com valores padrão.

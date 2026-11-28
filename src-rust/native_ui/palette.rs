@@ -201,7 +201,7 @@ impl CommandPalette {
                             let edit = egui::TextEdit::singleline(&mut self.query)
                                 .frame(egui::Frame::NONE)
                                 .font(theme::font(ui, 15.0, FontWeight::Regular))
-                                .hint_text("Buscar comandos, cenas e abas…")
+                                .hint_text(tr("Buscar comandos, cenas e abas…"))
                                 .desired_width(ui.available_width() - 40.0);
                             let resp = ui.add(edit);
                             if !self.focus_requested {

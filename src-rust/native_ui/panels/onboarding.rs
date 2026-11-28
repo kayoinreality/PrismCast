@@ -226,7 +226,7 @@ fn step_mic(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     if ui
         .add(
             GlassSlider::new(&mut mic.volume_db, -30.0..=12.0)
-                .label("Volume")
+                .label(tr("Volume"))
                 .suffix(" dB")
                 .decimals(1),
         )
@@ -238,20 +238,20 @@ fn step_mic(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 18.0;
         if ui
-            .add(GlassToggle::new(&mut mic.filters.gate.enabled).label("Noise gate"))
+            .add(GlassToggle::new(&mut mic.filters.gate.enabled).label(tr("Noise gate")))
             .changed()
         {
             dirty = true;
         }
         if ui
-            .add(GlassToggle::new(&mut mic.filters.compressor.enabled).label("Compressor"))
+            .add(GlassToggle::new(&mut mic.filters.compressor.enabled).label(tr("Compressor")))
             .changed()
         {
             dirty = true;
         }
         let mut live = !mic.muted;
         if ui
-            .add(GlassToggle::new(&mut live).label("Microfone ativo"))
+            .add(GlassToggle::new(&mut live).label(tr("Microfone ativo")))
             .changed()
         {
             mic.muted = !live;
@@ -372,7 +372,7 @@ fn step_destination(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 } else {
                     res.get("error")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("Chave inválida.")
+                        .unwrap_or(tr("Chave inválida."))
                         .to_string()
                 },
                 is_error: !ok,

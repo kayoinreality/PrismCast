@@ -304,7 +304,7 @@ impl PrismCastNativeApp {
         if let Some(prev) = self.undo_stack.pop() {
             self.settings.scenes = prev;
             self.persist_scenes();
-            self.notify("Alteração desfeita (Ctrl+Z)", false);
+            self.notify(tr("Alteração desfeita (Ctrl+Z)"), false);
         }
     }
 
@@ -961,7 +961,7 @@ impl PrismCastNativeApp {
             ),
             SourceType::ImageSource => {
                 let picked = rfd::FileDialog::new()
-                    .add_filter("Imagens", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
+                    .add_filter(tr("Imagens"), &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
                     .pick_file();
                 let Some(path) = picked else {
                     return;

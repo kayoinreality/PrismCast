@@ -1,6 +1,6 @@
 [package]
 name = "prismcast"
-version = "3.2.0"
+version = "3.3.0"
 edition = "2021"
 authors = ["kayor"]
 description = "PrismCast Studio — Estúdio de transmissão 100% nativo em Rust (egui + wgpu) com captura nativa sem WebView, Dual Output (16:9 + 9:16), Multistreaming, Mixer DSP e LAN P2P"

@@ -2,13 +2,25 @@
   <img src="build/icon.svg" alt="PrismCast Studio" width="64" height="64" />
 </p>
 
-# PrismCast Studio (`v3.2.0`)
+# PrismCast Studio (`v3.3.0`)
 
 Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 30`)** para **Windows e Linux** — **sem Tauri, sem WebView2, sem Electron e sem popups de navegador**. Monta cenas com captura nativa direta de telas, janelas e imagens em saída dupla (**16:9 + 9:16**), transmite simultaneamente para **Twitch, YouTube, Kick, TikTok e RTMP/RTMPS próprio** com controle dinâmico de bitrate (ABR), compartilha a tela em **LAN P2P de baixíssima latência** e entrega recursos de produção profissional — GPU zero-copy, isolamento de áudio por aplicativo, plugins VST3/CLAP, câmera virtual nativa, transições personalizadas e servidor `obs-websocket` v5 para Stream Deck.
 
 ---
 
 ![PrismCast Studio v3.2 — tema Prism Carbon](docs/screenshots/studio-prism-carbon.png)
+
+## O que mudou na `v3.3.0`
+
+- **Paleta de comandos `Ctrl+K`** com busca sem acentos, e **atalhos 1–9** para trocar de cena.
+- **Loudness ITU-R BS.1770** (LUFS momentâneo e de curto prazo) na faixa **Saída** do mixer e na barra de status, mais **pico retido** nos medidores.
+- **Arrastar para reordenar** cenas e fontes; **assistente de primeiro uso** (tela → microfone → destino).
+- **Idioma pt-BR / English** em tempo real e **desfoque real na GPU** do `egui-prismglass`.
+- Motor: **`wgpu` 30 unificado**, status ao vivo por **eventos**, módulos `panels/` e `rpc/`, `fmt`/`clippy` no CI e **snapshots de UI** com `egui_kittest`.
+
+| Paleta `Ctrl+K` | Assistente de primeiro uso | English · Prism Glass Dark |
+| :---: | :---: | :---: |
+| ![Paleta de comandos](docs/screenshots/command-palette.png) | ![Assistente](docs/screenshots/onboarding.png) | ![English UI](docs/screenshots/studio-english-glass.png) |
 
 ## O que mudou na `v3.2.0` (UI Prism · `egui-prismglass` 0.3)
 
@@ -106,7 +118,9 @@ src-rust/
 ├── native_ui/
 │   ├── mod.rs           # App nativo eframe + egui 0.37 + wgpu, atalhos, undo e eventos
 │   ├── theme.rs         # Temas Prism (egui-prismglass 0.3), Inter, cores de destaque e kit broadcast
-│   ├── icons.rs         # 46 ícones vetoriais nativos desenhados no Painter
+│   ├── icons.rs         # 48 ícones vetoriais nativos desenhados no Painter
+│   ├── palette.rs       # Paleta de comandos Ctrl+K (busca fuzzy sem acentos)
+│   ├── i18n.rs          # Catálogo pt-BR → en e troca de idioma em tempo real
 │   ├── stage.rs         # Palco GPU interativo (16:9, 9:16, Modo Estúdio, snap e recorte)
 │   ├── picker.rs        # Seletor nativo de telas e janelas com miniaturas reais ao vivo
 │   └── panels/          # chrome (barras e trilho) · studio · docks · inspector · screens

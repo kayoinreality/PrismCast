@@ -316,7 +316,7 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                             } else {
                                 res.get("error")
                                     .and_then(|v| v.as_str())
-                                    .unwrap_or("Chave inválida.")
+                                    .unwrap_or(tr("Chave inválida."))
                                     .to_string()
                             },
                             is_error: !ok,
@@ -801,7 +801,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 && cols[0]
                                     .add(
                                         GlassSlider::new(&mut app.settings.ui_appearance.glass_opacity, 0.55..=1.45)
-                                            .label("Densidade do vidro")
+                                            .label(tr("Densidade do vidro"))
                                             .suffix("×")
                                             .decimals(2),
                                     )
@@ -813,7 +813,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 && cols[0]
                                     .add(
                                         GlassSlider::new(&mut app.settings.ui_appearance.specular_intensity, 0.0..=1.8)
-                                            .label("Brilho especular")
+                                            .label(tr("Brilho especular"))
                                             .suffix("×")
                                             .decimals(2),
                                     )
@@ -824,7 +824,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             if cols[1]
                                 .add(
                                     GlassSlider::new(&mut app.settings.ui_appearance.radius_scale, 0.5..=1.4)
-                                        .label("Arredondamento")
+                                        .label(tr("Arredondamento"))
                                         .suffix("×")
                                         .decimals(2),
                                 )
@@ -836,7 +836,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 && cols[1]
                                     .add(
                                         GlassSlider::new(&mut app.settings.ui_appearance.backdrop_intensity, 0.0..=1.4)
-                                            .label("Luz do fundo")
+                                            .label(tr("Luz do fundo"))
                                             .suffix("×")
                                             .decimals(2),
                                     )
@@ -850,13 +850,13 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             ui.spacing_mut().item_spacing.x = 18.0;
                             if is_glass
                                 && ui
-                                    .add(GlassToggle::new(&mut app.settings.ui_appearance.animate_backdrop).label("Animar a luz do fundo"))
+                                    .add(GlassToggle::new(&mut app.settings.ui_appearance.animate_backdrop).label(tr("Animar a luz do fundo")))
                                     .changed()
                             {
                                 app_dirty = true;
                             }
                             if ui
-                                .add(GlassToggle::new(&mut app.settings.ui_appearance.show_status_bar).label("Barra de status com telemetria"))
+                                .add(GlassToggle::new(&mut app.settings.ui_appearance.show_status_bar).label(tr("Barra de status com telemetria")))
                                 .changed()
                             {
                                 app_dirty = true;
@@ -872,7 +872,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 app_dirty = true;
                             }
                             let mut collapsed = app.settings.ui_appearance.sidebar_collapsed;
-                            if ui.add(GlassToggle::new(&mut collapsed).label("Barra lateral compacta")).changed() {
+                            if ui.add(GlassToggle::new(&mut collapsed).label(tr("Barra lateral compacta"))).changed() {
                                 app.settings.ui_appearance.sidebar_collapsed = collapsed;
                                 app_dirty = true;
                             }

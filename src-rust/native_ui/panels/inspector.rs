@@ -102,13 +102,15 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     .show(ui, |ui| {
                         let (badge_txt, badge_var) = match status {
                             Some(CaptureStatus::Ok) => {
-                                ("Capturando nativamente", BadgeVariant::Success)
+                                (tr("Capturando nativamente"), BadgeVariant::Success)
                             }
                             Some(CaptureStatus::Missing) => {
-                                ("Janela fechada", BadgeVariant::Warning)
+                                (tr("Janela fechada"), BadgeVariant::Warning)
                             }
-                            Some(CaptureStatus::Error) => ("Erro na captura", BadgeVariant::Warm),
-                            _ => ("Conectando captura…", BadgeVariant::Neutral),
+                            Some(CaptureStatus::Error) => {
+                                (tr("Erro na captura"), BadgeVariant::Warm)
+                            }
+                            _ => (tr("Conectando captura…"), BadgeVariant::Neutral),
                         };
                         ui.add(GlassBadge::new(badge_txt).variant(badge_var).dot(true));
                         ui.add_space(8.0);
@@ -157,7 +159,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             .settings
                             .path
                             .as_deref()
-                            .unwrap_or("Nenhuma imagem");
+                            .unwrap_or(tr("Nenhuma imagem"));
                         ui.label(
                             RichText::new(cur)
                                 .size(11.0)
@@ -192,7 +194,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     .clone()
                                     .unwrap_or_else(|| "#1c1c19".to_string());
                                 ui.horizontal(|ui| {
-                                    ui.label("Cor HEX:");
+                                    ui.label(tr("Cor HEX:"));
                                     if ui.text_edit_singleline(&mut hex).changed() {
                                         it.settings.color = Some(hex);
                                         dirty = true;
@@ -209,7 +211,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             .fill_width(true)
                             .show(ui, |ui| {
                                 let mut url = it.settings.url.clone().unwrap_or_default();
-                                ui.label("URL do Widget:");
+                                ui.label(tr("URL do Widget:"));
                                 if ui.text_edit_singleline(&mut url).changed() {
                                     it.settings.url = Some(url);
                                     dirty = true;
@@ -341,7 +343,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 .num_columns(4)
                                 .spacing(Vec2::new(6.0, 4.0))
                                 .show(ui, |ui| {
-                                    ui.label("Topo");
+                                    ui.label(tr("Topo"));
                                     if ui
                                         .add(
                                             egui::DragValue::new(&mut ct)
@@ -353,7 +355,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                         tf.crop_top = Some(ct / 100.0);
                                         dirty = true;
                                     }
-                                    ui.label("Base");
+                                    ui.label(tr("Base"));
                                     if ui
                                         .add(
                                             egui::DragValue::new(&mut cb)
@@ -366,7 +368,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                         dirty = true;
                                     }
                                     ui.end_row();
-                                    ui.label("Esq");
+                                    ui.label(tr("Esq"));
                                     if ui
                                         .add(
                                             egui::DragValue::new(&mut cl)
@@ -378,7 +380,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                         tf.crop_left = Some(cl / 100.0);
                                         dirty = true;
                                     }
-                                    ui.label("Dir");
+                                    ui.label(tr("Dir"));
                                     if ui
                                         .add(
                                             egui::DragValue::new(&mut cr)
@@ -408,7 +410,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             if ui
                                 .add(
                                     GlassSlider::new(&mut op_pct, 0.0..=100.0)
-                                        .label("Opacidade")
+                                        .label(tr("Opacidade"))
                                         .suffix("%")
                                         .decimals(0),
                                 )
@@ -419,7 +421,10 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             }
                             ui.add_space(4.0);
                             if ui
-                                .add(GlassToggle::new(&mut tf.flip_x).label("Espelhar horizontal"))
+                                .add(
+                                    GlassToggle::new(&mut tf.flip_x)
+                                        .label(tr("Espelhar horizontal")),
+                                )
                                 .changed()
                             {
                                 dirty = true;
@@ -427,7 +432,9 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             ui.add_space(4.0);
                             let mut rounded = it.settings.rounded.unwrap_or(false);
                             if ui
-                                .add(GlassToggle::new(&mut rounded).label("Cantos arredondados"))
+                                .add(
+                                    GlassToggle::new(&mut rounded).label(tr("Cantos arredondados")),
+                                )
                                 .changed()
                             {
                                 it.settings.rounded = Some(rounded);
@@ -443,7 +450,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     }
     if pick_image {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Imagens", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
+            .add_filter(tr("Imagens"), &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
             .pick_file()
         {
             if let Some(sc) = app.editing_scene_mut() {
@@ -463,7 +470,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         }
         app.persist_audio();
         dirty = true;
-        app.notify("Canal de áudio isolado criado para esta janela.", false);
+        app.notify(tr("Canal de áudio isolado criado para esta janela."), false);
     }
     if dirty {
         app.persist_scenes();
@@ -558,7 +565,7 @@ para acompanhar o chat unificado."),
             egui::TextEdit::singleline(&mut app.chat_input)
                 .desired_width((ui.available_width() - 40.0).max(80.0))
                 .margin(Margin::symmetric(10, 7))
-                .hint_text("Enviar no chat da Twitch…"),
+                .hint_text(tr("Enviar no chat da Twitch…")),
         );
         let send = (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
             || theme::button(
@@ -566,7 +573,7 @@ para acompanhar o chat unificado."),
                 "",
                 BtnOpts::new(Btn::Accent).icon(Icon::Send).height(32.0),
             )
-            .on_hover_text("Enviar (Enter)")
+            .on_hover_text(tr("Enviar (Enter)"))
             .clicked();
         if send && !app.chat_input.trim().is_empty() {
             let text = app.chat_input.trim().to_string();
@@ -581,7 +588,7 @@ para acompanhar o chat unificado."),
                     let err = res
                         .get("error")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("Conecte a Twitch em Destinos para enviar mensagens.");
+                        .unwrap_or(tr("Conecte a Twitch em Destinos para enviar mensagens."));
                     let _ = tx.send(BgUiMsg::Toast {
                         message: err.to_string(),
                         is_error: true,
