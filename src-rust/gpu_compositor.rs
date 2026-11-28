@@ -23,7 +23,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU64;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
@@ -598,7 +598,9 @@ pub struct WgpuBackend {
 /// - No Windows, tenta `DX12` primeiro (evitando carregar o ICD OpenGL `atio6axx.dll` que causa
 ///   `0xC0000005` em GPUs AMD/híbridas e evitando layers implícitos do Vulkan como OBS/RTSS) e faz
 ///   fallback para `VULKAN` caso DX12 não esteja disponível.
-/// - Em outros sistemas (Linux/macOS), usa `PRIMARY | GL`.
+/// - Em outros sistemas (Linux/macOS), tenta `PRIMARY` (Vulkan/Metal) primeiro e só recorre a
+///   `GL` (EGL/GLX) se nenhum adaptador primário funcionar (evitando inicializar Mesa EGL sem
+///   display em ambientes headless).
 pub fn preferred_wgpu_backend_candidates() -> Vec<wgpu::Backends> {
     if let Some(env_backends) = wgpu::Backends::from_env().filter(|b| !b.is_empty()) {
         return vec![env_backends];
@@ -610,7 +612,7 @@ pub fn preferred_wgpu_backend_candidates() -> Vec<wgpu::Backends> {
     }
     #[cfg(not(windows))]
     {
-        vec![wgpu::Backends::PRIMARY | wgpu::Backends::GL]
+        vec![wgpu::Backends::PRIMARY, wgpu::Backends::GL]
     }
 }
 
@@ -638,7 +640,7 @@ pub fn safe_wgpu_backend_options() -> wgpu::BackendOptions {
 pub fn build_wgpu_instance_descriptor(backends: wgpu::Backends) -> wgpu::InstanceDescriptor {
     wgpu::InstanceDescriptor {
         backends,
-        flags: wgpu::InstanceFlags::from_build_config().with_env(),
+        flags: wgpu::InstanceFlags::default().with_env(),
         backend_options: safe_wgpu_backend_options(),
         memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
         display: None,
@@ -662,6 +664,13 @@ impl WgpuBackend {
     /// Inicializa o dispositivo `wgpu 30`, preferindo GPU de alto desempenho com fallback automático
     /// entre backends seguros e adaptador software se necessário. Retorna `Err` limpo (sem pânico).
     pub fn try_new() -> Result<Self, String> {
+        // Serializa a criação de instâncias/dispositivos wgpu entre threads para evitar corridas
+        // em drivers software (Mesa lavapipe/WARP) durante testes paralelos e bootstrap.
+        static WGPU_INIT_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = WGPU_INIT_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
         let mut errors = Vec::new();
         for backends in preferred_wgpu_backend_candidates() {
             match Self::try_new_for_backends(backends) {
