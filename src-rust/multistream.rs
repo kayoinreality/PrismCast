@@ -5,8 +5,7 @@ use crate::protocol::{
     MultistreamTargetStatus,
 };
 use crate::rtmp_publisher::{
-    FlvDemuxer, FlvTag, PersistentRtmpSession, TimestampRebaser, FLV_TAG_SCRIPT_DATA,
-    FLV_TAG_VIDEO,
+    FlvDemuxer, FlvTag, PersistentRtmpSession, TimestampRebaser, FLV_TAG_SCRIPT_DATA, FLV_TAG_VIDEO,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
@@ -167,25 +166,70 @@ pub async fn probe_encoder(ffmpeg_path: Option<&str>) -> ProbeResult {
         (
             "h264_nvenc",
             &[
-                "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-                "color=c=black:s=320x240:r=30", "-frames:v", "1", "-c:v", "h264_nvenc",
-                "-preset", "p5", "-tune", "ll", "-rc", "cbr", "-f", "null", "-",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x240:r=30",
+                "-frames:v",
+                "1",
+                "-c:v",
+                "h264_nvenc",
+                "-preset",
+                "p5",
+                "-tune",
+                "ll",
+                "-rc",
+                "cbr",
+                "-f",
+                "null",
+                "-",
             ],
         ),
         (
             "h264_qsv",
             &[
-                "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-                "color=c=black:s=320x240:r=30", "-frames:v", "1", "-c:v", "h264_qsv",
-                "-preset", "veryfast", "-f", "null", "-",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x240:r=30",
+                "-frames:v",
+                "1",
+                "-c:v",
+                "h264_qsv",
+                "-preset",
+                "veryfast",
+                "-f",
+                "null",
+                "-",
             ],
         ),
         (
             "h264_vaapi",
             &[
-                "-hide_banner", "-loglevel", "error", "-vaapi_device", "/dev/dri/renderD128",
-                "-f", "lavfi", "-i", "color=c=black:s=320x240:r=30", "-vf",
-                "format=nv12,hwupload", "-frames:v", "1", "-c:v", "h264_vaapi", "-f", "null", "-",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-vaapi_device",
+                "/dev/dri/renderD128",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x240:r=30",
+                "-vf",
+                "format=nv12,hwupload",
+                "-frames:v",
+                "1",
+                "-c:v",
+                "h264_vaapi",
+                "-f",
+                "null",
+                "-",
             ],
         ),
     ];
@@ -195,25 +239,70 @@ pub async fn probe_encoder(ffmpeg_path: Option<&str>) -> ProbeResult {
         (
             "h264_nvenc",
             &[
-                "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-                "color=c=black:s=320x240:r=30", "-frames:v", "1", "-c:v", "h264_nvenc",
-                "-preset", "p5", "-tune", "ll", "-rc", "cbr", "-f", "null", "-",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x240:r=30",
+                "-frames:v",
+                "1",
+                "-c:v",
+                "h264_nvenc",
+                "-preset",
+                "p5",
+                "-tune",
+                "ll",
+                "-rc",
+                "cbr",
+                "-f",
+                "null",
+                "-",
             ],
         ),
         (
             "h264_amf",
             &[
-                "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-                "color=c=black:s=320x240:r=30", "-frames:v", "1", "-c:v", "h264_amf",
-                "-quality", "balanced", "-rc", "cbr", "-f", "null", "-",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x240:r=30",
+                "-frames:v",
+                "1",
+                "-c:v",
+                "h264_amf",
+                "-quality",
+                "balanced",
+                "-rc",
+                "cbr",
+                "-f",
+                "null",
+                "-",
             ],
         ),
         (
             "h264_qsv",
             &[
-                "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-                "color=c=black:s=320x240:r=30", "-frames:v", "1", "-c:v", "h264_qsv",
-                "-preset", "veryfast", "-f", "null", "-",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x240:r=30",
+                "-frames:v",
+                "1",
+                "-c:v",
+                "h264_qsv",
+                "-preset",
+                "veryfast",
+                "-f",
+                "null",
+                "-",
             ],
         ),
     ];
@@ -404,7 +493,10 @@ pub fn build_ffmpeg_args(
     ];
 
     if encoder == "h264_vaapi" {
-        args.extend(["-vaapi_device".to_string(), "/dev/dri/renderD128".to_string()]);
+        args.extend([
+            "-vaapi_device".to_string(),
+            "/dev/dri/renderD128".to_string(),
+        ]);
     }
 
     args.extend([
@@ -443,7 +535,10 @@ pub fn build_ffmpeg_flv_pipe_args(encoder: &str, fps: u32, bitrate_kbps: u32) ->
     ];
 
     if encoder == "h264_vaapi" {
-        args.extend(["-vaapi_device".to_string(), "/dev/dri/renderD128".to_string()]);
+        args.extend([
+            "-vaapi_device".to_string(),
+            "/dev/dri/renderD128".to_string(),
+        ]);
     }
 
     args.extend([
@@ -490,7 +585,10 @@ pub fn build_ffmpeg_native_args(
     ];
 
     if encoder == "h264_vaapi" {
-        args.extend(["-vaapi_device".to_string(), "/dev/dri/renderD128".to_string()]);
+        args.extend([
+            "-vaapi_device".to_string(),
+            "/dev/dri/renderD128".to_string(),
+        ]);
     }
 
     // Entrada 0: vídeo BGRA cru vindo do compositor Rust em pipe:0
@@ -803,7 +901,11 @@ impl MultistreamEngine {
                 }
             }
         }
-        (any_running && self.dynamic_bitrate.enabled, target_kbps, max_congestion)
+        (
+            any_running && self.dynamic_bitrate.enabled,
+            target_kbps,
+            max_congestion,
+        )
     }
 
     /// Executa probe real do FFmpeg e encoders HW. Seguro para chamar a cada `start`.
@@ -992,8 +1094,7 @@ impl MultistreamEngine {
             } else {
                 (None, None)
             };
-            let (abr_settings_tx, abr_settings_rx) =
-                watch::channel(self.dynamic_bitrate.clone());
+            let (abr_settings_tx, abr_settings_rx) = watch::channel(self.dynamic_bitrate.clone());
             let (stop_tx, stop_rx) = watch::channel(false);
 
             let task = tokio::spawn(run_pipeline_supervisor(
@@ -1044,7 +1145,8 @@ impl MultistreamEngine {
         }
 
         for group in &self.groups {
-            if group.orientation != orientation || group.input_mode != MultistreamInputMode::WebmChunks
+            if group.orientation != orientation
+                || group.input_mode != MultistreamInputMode::WebmChunks
             {
                 continue;
             }
@@ -1073,7 +1175,8 @@ impl MultistreamEngine {
             return;
         }
         for group in &self.groups {
-            if group.orientation != orientation || group.input_mode != MultistreamInputMode::NativeRaw
+            if group.orientation != orientation
+                || group.input_mode != MultistreamInputMode::NativeRaw
             {
                 continue;
             }
@@ -1173,10 +1276,7 @@ impl MultistreamEngine {
 
         for group in &self.groups {
             if let Ok(rt) = group.runtime.lock() {
-                let running = matches!(
-                    rt.state.as_str(),
-                    "connecting" | "live" | "reconnecting"
-                );
+                let running = matches!(rt.state.as_str(), "connecting" | "live" | "reconnecting");
                 if running {
                     any_running = true;
                     match rt.orientation {
@@ -1206,14 +1306,16 @@ impl MultistreamEngine {
         }
 
         for (id, err) in &self.failed {
-            by_dest.entry(id.clone()).or_insert_with(|| DestinationStatus {
-                id: id.clone(),
-                state: "error".to_string(),
-                uptime_sec: 0,
-                bytes_sent: 0,
-                bitrate_kbps: 0,
-                error: Some(err.clone()),
-            });
+            by_dest
+                .entry(id.clone())
+                .or_insert_with(|| DestinationStatus {
+                    id: id.clone(),
+                    state: "error".to_string(),
+                    uptime_sec: 0,
+                    bytes_sent: 0,
+                    bitrate_kbps: 0,
+                    error: Some(err.clone()),
+                });
         }
 
         MultistreamEngineStatus {
@@ -1259,7 +1361,9 @@ impl MultistreamEngine {
                 provider: t.provider,
                 name: t.name.clone(),
                 orientation: t.orientation,
-                state: ds.map(|d| d.state.clone()).unwrap_or_else(|| "idle".to_string()),
+                state: ds
+                    .map(|d| d.state.clone())
+                    .unwrap_or_else(|| "idle".to_string()),
                 uptimeSec: ds.map(|d| d.uptime_sec).unwrap_or(0),
                 bytesSent: ds.map(|d| d.bytes_sent).unwrap_or(0),
                 lastError: ds.and_then(|d| d.error.clone()),
@@ -1557,21 +1661,27 @@ async fn run_persistent_rtmp_group(
         let child_stdin = child.stdin.take();
         let child_stdout = child.stdout.take();
         let child_stderr = child.stderr.take();
-        let log_ring = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(STDERR_RING_CAP)));
+        let log_ring = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(
+            STDERR_RING_CAP,
+        )));
 
         let stderr_task = child_stderr.map(|err_pipe| {
-            spawn_stderr_reader(err_pipe, log_ring.clone(), runtime.clone(), cfg.secrets.clone())
+            spawn_stderr_reader(
+                err_pipe,
+                log_ring.clone(),
+                runtime.clone(),
+                cfg.secrets.clone(),
+            )
         });
 
         // Writer dedicado para stdin do FFmpeg local (desacoplado da rede RTMP para evitar deadlock).
         let (enc_in_tx, mut enc_in_rx) = mpsc::channel::<Vec<u8>>(ENCODER_STDIN_QUEUE_CAP);
-        let init_for_encoder = if cfg.input_mode == MultistreamInputMode::WebmChunks
-            && rebaser.segment_count() > 0
-        {
-            cached_init.clone()
-        } else {
-            None
-        };
+        let init_for_encoder =
+            if cfg.input_mode == MultistreamInputMode::WebmChunks && rebaser.segment_count() > 0 {
+                cached_init.clone()
+            } else {
+                None
+            };
         let stdin_task = tokio::spawn(async move {
             let Some(mut w) = child_stdin else {
                 return;
@@ -1624,7 +1734,11 @@ async fn run_persistent_rtmp_group(
         let mut interval_local_drops: u64 = 0;
         let mut last_runtime_drops: u64 = runtime
             .lock()
-            .map(|rt| rt.progress.dropped_frames.saturating_add(rt.dropped_input_chunks))
+            .map(|rt| {
+                rt.progress
+                    .dropped_frames
+                    .saturating_add(rt.dropped_input_chunks)
+            })
             .unwrap_or(0);
         let mut interval_started = Instant::now();
 
@@ -1885,9 +1999,16 @@ async fn run_classic_ffmpeg_cycle(
 
     let mut stdin = child.stdin.take();
     let stderr = child.stderr.take();
-    let log_ring = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(STDERR_RING_CAP)));
+    let log_ring = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(
+        STDERR_RING_CAP,
+    )));
     let stderr_task = stderr.map(|err_pipe| {
-        spawn_stderr_reader(err_pipe, log_ring.clone(), runtime.clone(), cfg.secrets.clone())
+        spawn_stderr_reader(
+            err_pipe,
+            log_ring.clone(),
+            runtime.clone(),
+            cfg.secrets.clone(),
+        )
     });
 
     if replay_init && cfg.input_mode == MultistreamInputMode::WebmChunks {
@@ -1907,7 +2028,11 @@ async fn run_classic_ffmpeg_cycle(
     let mut interval_write_lat_max_ms: f32 = 0.0;
     let mut last_runtime_drops: u64 = runtime
         .lock()
-        .map(|rt| rt.progress.dropped_frames.saturating_add(rt.dropped_input_chunks))
+        .map(|rt| {
+            rt.progress
+                .dropped_frames
+                .saturating_add(rt.dropped_input_chunks)
+        })
         .unwrap_or(0);
 
     let outcome = loop {
@@ -2070,8 +2195,7 @@ async fn run_pipeline_supervisor(
         primary_dest_id,
     };
 
-    let mut abr =
-        DynamicBitrateController::new(configured_bitrate_kbps, abr_rx.borrow().clone());
+    let mut abr = DynamicBitrateController::new(configured_bitrate_kbps, abr_rx.borrow().clone());
     sync_abr_runtime(&runtime, &abr, &cfg.primary_dest_id, None);
 
     let mut current_bitrate_kbps = configured_bitrate_kbps;
@@ -2104,10 +2228,7 @@ async fn run_pipeline_supervisor(
         let settings_now = abr_rx.borrow().clone();
         abr.update_settings(settings_now.clone());
 
-        if settings_now.enabled
-            && settings_now.use_persistent_rtmp
-            && !persistent_rtmp_disabled
-        {
+        if settings_now.enabled && settings_now.use_persistent_rtmp && !persistent_rtmp_disabled {
             match run_persistent_rtmp_group(
                 &cfg,
                 &mut current_bitrate_kbps,
@@ -2418,7 +2539,10 @@ mod tests {
         assert!(parse_progress_line("drop_frames=3", &mut prog));
         assert!(parse_progress_line("total_size=1048576", &mut prog));
         assert!(parse_progress_line("progress=continue", &mut prog));
-        assert!(!parse_progress_line("[flv @ 0x1] Connection reset", &mut prog));
+        assert!(!parse_progress_line(
+            "[flv @ 0x1] Connection reset",
+            &mut prog
+        ));
 
         assert!((prog.fps - 59.94).abs() < 0.01);
         assert_eq!(prog.bitrate_kbps, 6121);

@@ -11,6 +11,7 @@
 //! - Expõe o kit de componentes broadcast usado pelos painéis: botões com ícone vetorial,
 //!   linhas de lista, Tally, medidores VU, cabeçalhos de seção/página e estados vazios.
 
+use crate::native_ui::i18n::tr;
 use crate::native_ui::icons::{paint_icon, Icon};
 use crate::protocol::{UiAccent, UiAppearanceSettings, UiThemePreset};
 use egui::text::LayoutJob;
@@ -211,6 +212,7 @@ pub fn build_prism_theme(appearance: &UiAppearanceSettings) -> PrismTheme {
     theme.glass_opacity_scale = appearance.glass_opacity.clamp(0.45, 1.55);
     theme.specular_scale = appearance.specular_intensity.clamp(0.0, 1.8);
     theme.radius_scale = appearance.radius_scale.clamp(0.5, 1.4);
+    theme.real_blur_enabled = appearance.real_blur;
     theme
 }
 
@@ -218,6 +220,7 @@ pub fn build_prism_theme(appearance: &UiAppearanceSettings) -> PrismTheme {
 pub fn apply_prismcast_theme(ctx: &Context, appearance: &UiAppearanceSettings) -> PrismTheme {
     // Idempotente: registra Inter (3 pesos + algarismos tabulares) apenas na primeira chamada.
     egui_prismglass::install_fonts(ctx);
+    crate::native_ui::i18n::set_language(appearance.language);
 
     let theme = build_prism_theme(appearance);
     ctx.set_prism_theme(theme.clone());
@@ -253,7 +256,7 @@ pub fn apply_prismcast_theme(ctx: &Context, appearance: &UiAppearanceSettings) -
 
 /// Pinta o backdrop do tema (Aurora nos presets Prism) e a assinatura espectral de 2 px no topo.
 pub fn paint_studio_backdrop(
-    painter: &Painter,
+    ui: &Ui,
     rect: Rect,
     theme: &PrismTheme,
     appearance: &UiAppearanceSettings,
@@ -269,7 +272,10 @@ pub fn paint_studio_backdrop(
     if theme.surface_style == SurfaceStyle::Layered {
         intensity *= 0.62;
     }
-    paint_prism_backdrop(painter, rect, theme, anim_t, intensity);
+    // Com o provedor `blur-wgpu` instalado, o backdrop é renderizado na GPU e serve de fonte
+    // para o desfoque real das superfícies de vidro; sem ele, cai no caminho puro-egui.
+    egui_prismglass::paint_prism_backdrop_ui(ui, rect, theme, anim_t, intensity);
+    let painter = ui.painter();
 
     let bar_alpha = match theme.surface_style {
         SurfaceStyle::Minimal => 110,
@@ -903,7 +909,9 @@ pub fn list_row(
     add_contents: impl FnOnce(&mut Ui),
 ) -> Response {
     let theme = ui.ctx().prism_theme();
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    // click_and_drag: as linhas também servem de alça para arrastar e reordenar.
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
     if ui.is_rect_visible(rect) {
         let cr = CornerRadius::same((theme.radius.md * theme.radius_scale).clamp(4.0, 12.0) as u8);
         if selected {
@@ -930,6 +938,80 @@ pub fn list_row(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
+}
+
+/// Arrasto em andamento numa lista reordenável (`list` identifica a lista).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReorderDrag {
+    pub list: &'static str,
+    pub from: usize,
+}
+
+/// Coleta as linhas de uma lista reordenável durante o desenho.
+#[derive(Debug, Default)]
+pub struct ReorderList {
+    rects: Vec<Rect>,
+    started: Option<usize>,
+}
+
+impl ReorderList {
+    /// Registra a linha `idx` (chame para cada `list_row`, na ordem exibida).
+    pub fn track(&mut self, idx: usize, resp: &Response) {
+        self.rects.push(resp.rect);
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            self.started = Some(idx);
+        }
+    }
+
+    /// Desenha a linha de inserção e, ao soltar, devolve `(de, para)` já ajustado.
+    pub fn finish(
+        self,
+        ui: &Ui,
+        drag: &mut Option<ReorderDrag>,
+        list: &'static str,
+    ) -> Option<(usize, usize)> {
+        if let Some(from) = self.started {
+            *drag = Some(ReorderDrag { list, from });
+        }
+        let active = (*drag).filter(|d| d.list == list)?;
+        let theme = ui.ctx().prism_theme();
+        let pointer_y = ui.input(|i| i.pointer.interact_pos().map(|p| p.y));
+        let released = ui.input(|i| i.pointer.primary_released() || !i.pointer.primary_down());
+        let target = pointer_y.map(|y| self.rects.iter().filter(|r| r.center().y < y).count());
+        if let (Some(t), Some(first)) = (target, self.rects.first()) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            if t != active.from && t != active.from + 1 {
+                let y = if t == 0 {
+                    first.top() - 1.0
+                } else {
+                    self.rects[t - 1].bottom() + 1.0
+                };
+                let x = first.x_range();
+                let p = ui.painter();
+                p.hline(x, y, Stroke::new(2.0, theme.palette.accent));
+                p.circle_filled(pos2(first.left() + 2.0, y), 3.5, theme.palette.accent);
+            }
+        }
+        if !released {
+            return None;
+        }
+        *drag = None;
+        let t = target?;
+        let from = active.from;
+        if t == from || t == from + 1 || from >= self.rects.len() {
+            return None;
+        }
+        Some((from, if t > from { t - 1 } else { t }))
+    }
+}
+
+/// Move o elemento `from` para a posição `to` (índices após a remoção).
+pub fn move_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
+    if from < v.len() {
+        let item = v.remove(from);
+        let to = to.min(v.len());
+        v.insert(to, item);
+    }
 }
 
 /// Pastilha compacta com texto em caixa-alta (tipo de fonte, plataforma, resolução).
@@ -1062,13 +1144,13 @@ pub fn dock_header(
 pub fn paint_tally_pill(ui: &mut Ui, live: bool, recording: bool, elapsed_sec: Option<u64>) {
     let theme = ui.ctx().prism_theme();
     let label = if live && recording {
-        "AO VIVO · REC"
+        tr("AO VIVO · REC")
     } else if live {
-        "AO VIVO"
+        tr("AO VIVO")
     } else if recording {
-        "GRAVANDO"
+        tr("GRAVANDO")
     } else {
-        "FORA DO AR"
+        tr("FORA DO AR")
     };
     let timer = elapsed_sec.filter(|_| live || recording).map(format_hms);
 
@@ -1167,8 +1249,19 @@ pub fn db_to_frac(db: f32) -> f32 {
 
 /// Medidor VU broadcast segmentado (verde → âmbar → vermelho) com marcas de −18 e −6 dBFS.
 pub fn paint_vu_meter(ui: &mut Ui, peak_db: f32, muted: bool, width: f32) {
+    paint_vu_meter_ex(ui, peak_db, None, muted, width, 6.0);
+}
+
+/// Medidor VU com marcador de pico retido (`hold_db`) e altura configurável.
+pub fn paint_vu_meter_ex(
+    ui: &mut Ui,
+    peak_db: f32,
+    hold_db: Option<f32>,
+    muted: bool,
+    width: f32,
+    height: f32,
+) {
     let theme = ui.ctx().prism_theme();
-    let height = 6.0;
     let (rect, _) = ui.allocate_exact_size(vec2(width.max(48.0), height), Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
@@ -1211,6 +1304,23 @@ pub fn paint_vu_meter(ui: &mut Ui, peak_db: f32, muted: bool, width: f32) {
         };
         p.rect_filled(r, 1.0, col);
     }
+    // Pico retido: barra de 2 px na cor da zona atingida.
+    if let Some(h) = hold_db.filter(|h| *h > -59.0 && !muted) {
+        let frac = db_to_frac(h);
+        let x = rect.left() + rect.width() * frac;
+        let col = if frac >= 0.9 {
+            METER_CLIP
+        } else if frac >= 0.7 {
+            METER_WARN
+        } else {
+            METER_OK
+        };
+        p.rect_filled(
+            Rect::from_min_size(pos2(x - 1.0, rect.top()), vec2(2.0, rect.height())),
+            1.0,
+            col,
+        );
+    }
     // Marcas de referência −18 dBFS (nível de diálogo) e −6 dBFS (headroom).
     for db in [-18.0, -6.0] {
         let x = rect.left() + rect.width() * db_to_frac(db);
@@ -1219,6 +1329,49 @@ pub fn paint_vu_meter(ui: &mut Ui, peak_db: f32, muted: bool, width: f32) {
             (rect.top() - 2.0)..=(rect.bottom() + 2.0),
             Stroke::new(1.0, with_alpha(theme.palette.text_muted, 90)),
         );
+    }
+}
+
+/// Estado de pico retido de um medidor (segura 1,5 s e depois cai 20 dB/s).
+#[derive(Debug, Clone, Copy)]
+pub struct PeakHold {
+    pub db: f32,
+    pub at: std::time::Instant,
+}
+
+/// Atualiza o pico retido de `id` com a leitura atual e devolve o valor a desenhar.
+pub fn update_peak_hold(
+    holds: &mut std::collections::HashMap<String, PeakHold>,
+    id: &str,
+    current_db: f32,
+) -> f32 {
+    let now = std::time::Instant::now();
+    let entry = holds.entry(id.to_owned()).or_insert(PeakHold {
+        db: current_db,
+        at: now,
+    });
+    let held_for = now.duration_since(entry.at).as_secs_f32();
+    let decayed = if held_for > 1.5 {
+        entry.db - (held_for - 1.5) * 20.0
+    } else {
+        entry.db
+    };
+    if current_db >= decayed {
+        *entry = PeakHold {
+            db: current_db,
+            at: now,
+        };
+        current_db
+    } else {
+        decayed.max(-60.0)
+    }
+}
+
+/// Formata LUFS com um decimal (ou "—" sem leitura).
+pub fn format_lufs(v: Option<f32>) -> String {
+    match v {
+        Some(x) if x > -69.5 => format!("{x:.1}"),
+        _ => "—".to_string(),
     }
 }
 
@@ -1408,6 +1561,31 @@ mod tests {
         assert_eq!(read_back.name, "Prism Carbon");
         assert!(egui_prismglass::fonts_installed(&ctx));
         assert!((read_back.radius_scale - 1.1).abs() < 1e-4);
+    }
+
+    #[test]
+    fn move_item_reorders_both_directions() {
+        let mut v = vec!['a', 'b', 'c', 'd'];
+        move_item(&mut v, 0, 2);
+        assert_eq!(v, ['b', 'c', 'a', 'd']);
+        move_item(&mut v, 3, 0);
+        assert_eq!(v, ['d', 'b', 'c', 'a']);
+        move_item(&mut v, 9, 0);
+        assert_eq!(v.len(), 4);
+    }
+
+    #[test]
+    fn peak_hold_holds_then_decays() {
+        let mut holds = std::collections::HashMap::new();
+        assert_eq!(update_peak_hold(&mut holds, "a", -6.0), -6.0);
+        // Leitura menor logo em seguida: mantém o pico.
+        assert_eq!(update_peak_hold(&mut holds, "a", -30.0), -6.0);
+        // Simula 2,5 s depois: 1 s de queda a 20 dB/s.
+        holds.get_mut("a").unwrap().at -= std::time::Duration::from_millis(2_500);
+        let v = update_peak_hold(&mut holds, "a", -50.0);
+        assert!((v + 26.0).abs() < 0.2, "{v}");
+        assert_eq!(format_lufs(Some(-14.04)), "-14.0");
+        assert_eq!(format_lufs(None), "—");
     }
 
     #[test]

@@ -1,0 +1,400 @@
+//! Internacionalização da interface nativa (pt-BR → en).
+//!
+//! As strings de interface são escritas em português no código e passam por [`tr`], que as
+//! traduz pelo catálogo [`EN`] quando o idioma ativo é inglês. Se uma chave não existir no
+//! catálogo, o texto original é usado (nunca há tela vazia). O teste
+//! `every_tr_call_has_an_english_entry` varre o código-fonte e falha se algum `tr("…")`
+//! não tiver tradução.
+
+use crate::protocol::UiLanguage;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::OnceLock;
+
+static LANG: AtomicU8 = AtomicU8::new(0);
+
+/// Define o idioma ativo da interface.
+pub fn set_language(lang: UiLanguage) {
+    LANG.store(
+        match lang {
+            UiLanguage::PtBr => 0,
+            UiLanguage::En => 1,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+/// Idioma ativo da interface.
+pub fn language() -> UiLanguage {
+    match LANG.load(Ordering::Relaxed) {
+        1 => UiLanguage::En,
+        _ => UiLanguage::PtBr,
+    }
+}
+
+fn catalog() -> &'static HashMap<&'static str, &'static str> {
+    static MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    MAP.get_or_init(|| EN.iter().copied().collect())
+}
+
+/// Traduz um texto de interface escrito em pt-BR para o idioma ativo.
+pub fn tr(pt: &'static str) -> &'static str {
+    match language() {
+        UiLanguage::PtBr => pt,
+        UiLanguage::En => catalog().get(pt).copied().unwrap_or(pt),
+    }
+}
+
+/// `true` quando a interface está em inglês (para textos montados com `format!`).
+pub fn is_en() -> bool {
+    language() == UiLanguage::En
+}
+
+/// Escolhe entre duas variantes já formatadas conforme o idioma ativo.
+pub fn pick(pt: String, en: String) -> String {
+    if is_en() {
+        en
+    } else {
+        pt
+    }
+}
+
+/// Catálogo pt-BR → inglês.
+pub const EN: &[(&str, &str)] = &[
+    // Navegação e moldura
+    ("Estúdio", "Studio"),
+    ("Widgets", "Widgets"),
+    ("Destinos", "Destinations"),
+    ("Rede local", "Local network"),
+    ("Ajustes", "Settings"),
+    ("Produção", "Production"),
+    ("Sistema", "System"),
+    ("Tema", "Theme"),
+    ("claro", "light"),
+    ("escuro", "dark"),
+    ("Recolher barra lateral", "Collapse sidebar"),
+    ("Expandir barra lateral", "Expand sidebar"),
+    ("Atualização disponível", "Update available"),
+    ("Buscar", "Search"),
+    ("Paleta de comandos: cenas, fontes, abas e ações ao vivo", "Command palette: scenes, sources, tabs and live actions"),
+    ("Entrar ao vivo", "Go live"),
+    ("Encerrar live", "End stream"),
+    ("Gravar", "Record"),
+    ("Gravação local MP4", "Local MP4 recording"),
+    ("Replay", "Replay"),
+    ("Salvar os últimos segundos do Replay Buffer", "Save the last seconds of the replay buffer"),
+    ("Tela de pausa (Volto já)", "Pause screen (Be right back)"),
+    ("Saída dupla vertical 9:16 (TikTok / Shorts)", "Vertical 9:16 dual output (TikTok / Shorts)"),
+    ("Modo estúdio: prévia editável + programa", "Studio mode: editable preview + program"),
+    ("AO VIVO · REC", "LIVE · REC"),
+    ("AO VIVO", "LIVE"),
+    ("GRAVANDO", "RECORDING"),
+    ("FORA DO AR", "OFF AIR"),
+    ("Render", "Render"),
+    ("Perdidos", "Dropped"),
+    ("Bitrate", "Bitrate"),
+    ("Encoder", "Encoder"),
+    ("Áudio", "Audio"),
+    ("Saída", "Output"),
+    ("Cena principal", "Main scene"),
+    // Palco
+    ("Cena", "Scene"),
+    ("Prévia", "Preview"),
+    ("fontes", "sources"),
+    ("Editar 16:9", "Edit 16:9"),
+    ("Editar 9:16", "Edit 9:16"),
+    ("Leva a prévia para o programa", "Sends the preview to program"),
+    ("Desfazer", "Undo"),
+    ("PRÉVIA · EDITÁVEL", "PREVIEW · EDITABLE"),
+    ("PROGRAMA · NO AR", "PROGRAM · ON AIR"),
+    ("PROGRAMA", "PROGRAM"),
+    ("NO AR · 16:9", "ON AIR · 16:9"),
+    ("16:9 · HORIZONTAL", "16:9 · HORIZONTAL"),
+    ("9:16 · VERTICAL", "9:16 · VERTICAL"),
+    ("PALCO · 16:9", "STAGE · 16:9"),
+    ("Arraste para mover ·", "Drag to move ·"),
+    ("solta proporção ·", "free aspect ·"),
+    ("recorta ·", "crop ·"),
+    ("ajuste fino ·", "nudge ·"),
+    ("remove ·", "remove ·"),
+    ("desfaz", "undo"),
+    // Docks
+    ("Cenas", "Scenes"),
+    ("Nova cena", "New scene"),
+    ("Remover cena", "Remove scene"),
+    ("No ar", "On air"),
+    ("Nome da cena", "Scene name"),
+    ("Criar", "Create"),
+    ("Cancelar", "Cancel"),
+    ("Duração da transição", "Transition duration"),
+    (" · arraste para reordenar", " · drag to reorder"),
+    ("Clique para selecionar · duplo clique para renomear", "Click to select · double-click to rename"),
+    ("Fontes", "Sources"),
+    ("Adicionar fonte", "Add source"),
+    ("Nenhuma fonte nesta cena", "No sources in this scene"),
+    ("Adicione uma tela, janela, imagem ou texto.", "Add a screen, window, image or text."),
+    ("Capturando", "Capturing"),
+    ("Janela fechada", "Window closed"),
+    ("Erro de captura", "Capture error"),
+    ("Conectando…", "Connecting…"),
+    ("Remover fonte", "Remove source"),
+    ("Travar / destravar", "Lock / unlock"),
+    ("Mostrar / ocultar", "Show / hide"),
+    ("Descer camada", "Move layer down"),
+    ("Subir camada", "Move layer up"),
+    ("Tela", "Screen"),
+    ("Janela", "Window"),
+    ("Mais", "More"),
+    ("Captura de tela", "Screen capture"),
+    ("Captura de janela", "Window capture"),
+    ("Imagem (PNG / JPG / WebP)", "Image (PNG / JPG / WebP)"),
+    ("Cor sólida", "Solid color"),
+    ("Texto", "Text"),
+    ("Widget HTML / URL", "HTML widget / URL"),
+    ("Câmera", "Camera"),
+    ("Mixer", "Mixer"),
+    ("Canal de app", "App channel"),
+    ("Isola o áudio de um único programa (WASAPI / PipeWire)", "Isolates a single program's audio (WASAPI / PipeWire)"),
+    ("Aplicativo", "Application"),
+    ("Sem canais de áudio", "No audio channels"),
+    ("Adicione um canal de aplicativo.", "Add an application channel."),
+    ("Remover canal", "Remove channel"),
+    ("Filtros DSP, EQ 3 bandas, compressor e VST3/CLAP", "DSP filters, 3-band EQ, compressor and VST3/CLAP"),
+    ("Ativar canal", "Unmute channel"),
+    ("Silenciar canal", "Mute channel"),
+    ("Loudness de curto prazo (3 s, ITU-R BS.1770). Alvo típico de live: −14 a −16 LUFS.", "Short-term loudness (3 s, ITU-R BS.1770). Typical live target: −14 to −16 LUFS."),
+    ("Loudness momentânea (400 ms)", "Momentary loudness (400 ms)"),
+    // Filtros DSP
+    ("Canal não encontrado.", "Channel not found."),
+    ("Filtros em tempo real · Passa-alta, Gate, Compressor e EQ 3 bandas", "Real-time filters · High-pass, Gate, Compressor and 3-band EQ"),
+    ("ROTEAMENTO & GANHO", "ROUTING & GAIN"),
+    ("Executável:", "Executable:"),
+    ("Monitoramento:", "Monitoring:"),
+    ("Desligado", "Off"),
+    ("Monitorar e enviar", "Monitor and output"),
+    ("Apenas monitorar", "Monitor only"),
+    ("Passa-alta", "High-pass"),
+    ("Ganho", "Gain"),
+    ("Atraso de sincronia", "Sync offset"),
+    ("DINÂMICA", "DYNAMICS"),
+    ("Noise Gate", "Noise gate"),
+    ("Limiar Gate", "Gate threshold"),
+    ("Compressor", "Compressor"),
+    ("Threshold", "Threshold"),
+    ("Ratio", "Ratio"),
+    ("Limitador de pico", "Peak limiter"),
+    ("EQUALIZADOR 3 BANDAS", "3-BAND EQUALIZER"),
+    ("Ativar EQ paramétrico", "Enable parametric EQ"),
+    ("Graves", "Low"),
+    ("Médios", "Mid"),
+    ("Agudos", "High"),
+    ("Fechar (Esc)", "Close (Esc)"),
+    // Inspetor
+    ("Propriedades", "Properties"),
+    ("Chat", "Chat"),
+    ("Nenhuma fonte selecionada", "No source selected"),
+    ("Capturando nativamente", "Capturing natively"),
+    ("Erro na captura", "Capture failed"),
+    ("Conectando captura…", "Connecting capture…"),
+    ("Trocar tela ou janela", "Change screen or window"),
+    ("Áudio desta janela vinculado", "This window's audio is linked"),
+    ("Capturar o áudio desta janela", "Capture this window's audio"),
+    ("Nenhuma imagem", "No image"),
+    ("Trocar arquivo de imagem…", "Change image file…"),
+    ("Imagens", "Images"),
+    ("Cor HEX:", "HEX color:"),
+    ("URL do Widget:", "Widget URL:"),
+    ("POSIÇÃO NO 16:9", "POSITION IN 16:9"),
+    ("POSIÇÃO NO 9:16", "POSITION IN 9:16"),
+    ("Tela cheia", "Fill screen"),
+    ("Centralizar", "Center"),
+    ("RECORTE (%) · ALT + ARRASTAR", "CROP (%) · ALT + DRAG"),
+    ("Topo", "Top"),
+    ("Base", "Bottom"),
+    ("Esq", "Left"),
+    ("Dir", "Right"),
+    ("ESTILO DA CAMADA", "LAYER STYLE"),
+    ("Opacidade", "Opacity"),
+    ("Espelhar horizontal", "Flip horizontally"),
+    ("Cantos arredondados", "Rounded corners"),
+    ("Canal de áudio isolado criado para esta janela.", "Isolated audio channel created for this window."),
+    ("Multichat ao vivo", "Live multichat"),
+    ("Reconectar Twitch, YouTube e Kick", "Reconnect Twitch, YouTube and Kick"),
+    ("O chat aparece aqui", "Chat shows up here"),
+    ("Conecte Twitch, YouTube ou Kick em Destinos\npara acompanhar o chat unificado.", "Connect Twitch, YouTube or Kick in Destinations\nto follow the unified chat."),
+    ("Abrir Destinos", "Open Destinations"),
+    ("Enviar no chat da Twitch…", "Send to Twitch chat…"),
+    ("Enviar (Enter)", "Send (Enter)"),
+    ("Conecte a Twitch em Destinos para enviar mensagens.", "Connect Twitch in Destinations to send messages."),
+    // Modais
+    ("Encerrar PrismCast Studio?", "Quit PrismCast Studio?"),
+    ("TRANSMISSÃO / GRAVAÇÃO ATIVA", "STREAM / RECORDING ACTIVE"),
+    ("Você está transmitindo ou gravando no momento. Deseja realmente encerrar o estúdio?", "You are streaming or recording right now. Do you really want to quit the studio?"),
+    ("Continuar no ar", "Stay live"),
+    ("Encerrar agora", "Quit now"),
+    // Assistente de primeiro uso
+    ("Boas-vindas ao PrismCast", "Welcome to PrismCast"),
+    ("Três passos e você está pronto para entrar ao vivo.", "Three steps and you're ready to go live."),
+    ("Microfone", "Microphone"),
+    ("Destino", "Destination"),
+    ("O que você vai transmitir", "What you'll stream"),
+    ("Como sua voz vai soar", "How your voice will sound"),
+    ("Para onde vai a live", "Where the stream goes"),
+    ("Escolha uma tela inteira ou só a janela do jogo. A captura é nativa: sem popup de navegador e sem tirar o foco do que você está fazendo.", "Pick a whole screen or just the game window. Capture is native: no browser popup and no focus stealing."),
+    ("Capturar uma tela", "Capture a screen"),
+    ("Capturar uma janela", "Capture a window"),
+    ("Nenhuma captura ainda — você pode adicionar depois", "No capture yet — you can add one later"),
+    ("Fale normalmente: o medidor deve ficar perto da marca de −18 dB. O noise gate corta o ruído de fundo quando você não está falando.", "Speak normally: the meter should sit near the −18 dB mark. The noise gate cuts background noise when you're not talking."),
+    ("Nenhum microfone no mixer", "No microphone in the mixer"),
+    ("Você pode configurar um canal de microfone no Mixer depois.", "You can set up a microphone channel in the Mixer later."),
+    ("Volume", "Volume"),
+    ("Noise gate", "Noise gate"),
+    ("Microfone ativo", "Microphone on"),
+    ("Escolha a plataforma e cole a chave de transmissão. Ela fica no cofre do sistema (DPAPI / Secret Service), nunca em texto puro.", "Pick the platform and paste your stream key. It is kept in the OS vault (DPAPI / Secret Service), never in plain text."),
+    ("CHAVE NO COFRE", "KEY IN VAULT"),
+    ("•••••••••• (substituir chave)", "•••••••••• (replace key)"),
+    ("Cole sua stream key", "Paste your stream key"),
+    ("Salvar e ativar", "Save and enable"),
+    ("Prefere não copiar a chave? Entre com a Twitch em Destinos depois.", "Rather not copy the key? Sign in with Twitch in Destinations later."),
+    ("Destino ativado — chave salva no cofre.", "Destination enabled — key saved to the vault."),
+    ("Chave inválida.", "Invalid key."),
+    ("Pular configuração", "Skip setup"),
+    ("Concluir", "Finish"),
+    ("Próximo", "Next"),
+    ("Voltar", "Back"),
+    ("Tudo pronto! Use Ctrl+K para achar qualquer comando.", "All set! Press Ctrl+K to find any command."),
+    // Paleta de comandos
+    ("Buscar comandos, cenas e abas…", "Search commands, scenes and tabs…"),
+    ("Nada encontrado", "Nothing found"),
+    ("Tente outro termo — ex.: \"cena\", \"gravar\", \"ajustes\".", "Try another term — e.g. \"scene\", \"record\", \"settings\"."),
+    ("navegar", "navigate"),
+    ("executar", "run"),
+    ("comandos", "commands"),
+    ("Ao vivo", "Live"),
+    ("Parar gravação", "Stop recording"),
+    ("Iniciar gravação", "Start recording"),
+    ("Salvar replay", "Save replay"),
+    ("Transição: prévia → programa", "Transition: preview → program"),
+    ("Adicionar captura de tela", "Add screen capture"),
+    ("Adicionar captura de janela", "Add window capture"),
+    ("Adicionar imagem", "Add image"),
+    ("Adicionar texto", "Add text"),
+    ("Adicionar cor sólida", "Add solid color"),
+    ("Adicionar widget HTML / URL", "Add HTML widget / URL"),
+    ("Adicionar câmera", "Add camera"),
+    ("Desativar", "Disable"),
+    ("Ativar", "Enable"),
+    ("Modo Estúdio", "Studio Mode"),
+    ("saída dupla 9:16", "9:16 dual output"),
+    ("tela de pausa", "pause screen"),
+    ("Alternar tema claro / escuro", "Toggle light / dark theme"),
+    ("Visualização", "View"),
+    ("Edição", "Editing"),
+    ("Navegação", "Navigation"),
+    ("Ir para Estúdio", "Go to Studio"),
+    ("Ir para Widgets", "Go to Widgets"),
+    ("Ir para Destinos", "Go to Destinations"),
+    ("Ir para Rede local", "Go to Local network"),
+    ("Ir para Ajustes", "Go to Settings"),
+    // Notificações
+    ("Alteração desfeita (Ctrl+Z)", "Change undone (Ctrl+Z)"),
+    ("Transmissão encerrada.", "Stream ended."),
+    ("Você está AO VIVO!", "You are LIVE!"),
+    ("Gravação salva.", "Recording saved."),
+    ("Gravação iniciada.", "Recording started."),
+    // Transições
+    ("Corte", "Cut"),
+    ("Esmaecer", "Fade"),
+    ("Deslizar", "Slide"),
+    // Ajustes · Aparência
+    ("Idioma", "Language"),
+    ("Aparência", "Appearance"),
+    ("Restaurar padrão", "Restore defaults"),
+    ("Linguagem Prism: tipografia Inter, neutros calibrados e vidro reservado ao que flutua.", "Prism language: Inter typography, calibrated neutrals and glass reserved for what floats."),
+    ("Temas Prism", "Prism themes"),
+    ("Clássicos (v0.2)", "Classics (v0.2)"),
+    ("Cor de destaque", "Accent color"),
+    ("Material & fundo", "Material & backdrop"),
+    ("Densidade do vidro", "Glass density"),
+    ("Brilho especular", "Specular highlight"),
+    ("Arredondamento", "Corner rounding"),
+    ("Luz do fundo", "Backdrop light"),
+    ("Animar a luz do fundo", "Animate backdrop light"),
+    ("Barra de status com telemetria", "Status bar with telemetry"),
+    ("Barra lateral compacta", "Compact sidebar"),
+    ("Desfoque real na GPU", "Real GPU blur"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tr_switches_language_and_falls_back() {
+        set_language(UiLanguage::En);
+        assert_eq!(tr("Gravar"), "Record");
+        assert_eq!(tr("texto sem tradução"), "texto sem tradução");
+        set_language(UiLanguage::PtBr);
+        assert_eq!(tr("Gravar"), "Gravar");
+    }
+
+    #[test]
+    fn catalog_has_no_duplicate_keys() {
+        let mut seen = std::collections::HashSet::new();
+        for (pt, _) in EN {
+            assert!(seen.insert(*pt), "chave duplicada no catálogo: {pt}");
+        }
+    }
+
+    #[test]
+    fn every_tr_call_has_an_english_entry() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src-rust/native_ui");
+        let mut missing = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from(dir)];
+        while let Some(p) = stack.pop() {
+            for entry in std::fs::read_dir(&p).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs")
+                    || path.file_name().and_then(|n| n.to_str()) == Some("i18n.rs")
+                {
+                    continue;
+                }
+                // Checkouts no Windows usam CRLF; o compilador normaliza literais para LF.
+                let src = std::fs::read_to_string(&path)
+                    .unwrap()
+                    .replace("\r\n", "\n");
+                let mut rest = src.as_str();
+                while let Some(i) = rest.find("tr(\"") {
+                    let after = &rest[i + 4..];
+                    let prev = rest[..i].chars().next_back();
+                    if prev.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                        rest = after;
+                        continue;
+                    }
+                    // Fim da string literal (ignora aspas escapadas).
+                    let mut end = 0;
+                    let bytes = after.as_bytes();
+                    while end < bytes.len()
+                        && !(bytes[end] == b'"' && (end == 0 || bytes[end - 1] != b'\\'))
+                    {
+                        end += 1;
+                    }
+                    let lit = after[..end].replace("\\\"", "\"").replace("\\n", "\n");
+                    if !EN.iter().any(|(pt, _)| *pt == lit) {
+                        missing.push(format!("{}: {lit}", path.display()));
+                    }
+                    rest = &after[end..];
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "strings sem tradução:\n{}",
+            missing.join("\n")
+        );
+    }
+}

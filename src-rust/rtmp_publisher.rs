@@ -119,7 +119,8 @@ pub fn parse_rtmp_server_and_key(server: &str, stream_key: &str) -> Result<RtmpE
         return Err("Chave de transmissão RTMP vazia.".to_string());
     }
 
-    let parsed = Url::parse(server_clean).map_err(|e| format!("URL do servidor RTMP inválida: {e}"))?;
+    let parsed =
+        Url::parse(server_clean).map_err(|e| format!("URL do servidor RTMP inválida: {e}"))?;
     let scheme = parsed.scheme().to_ascii_lowercase();
     let (use_tls, default_port) = match scheme.as_str() {
         "rtmp" => (false, 1935u16),
@@ -217,12 +218,9 @@ impl FlvDemuxer {
                     if &self.buf[0..3] != b"FLV" {
                         return Err("Assinatura FLV inválida no fluxo do encoder.".to_string());
                     }
-                    let data_offset = u32::from_be_bytes([
-                        self.buf[5],
-                        self.buf[6],
-                        self.buf[7],
-                        self.buf[8],
-                    ]) as usize;
+                    let data_offset =
+                        u32::from_be_bytes([self.buf[5], self.buf[6], self.buf[7], self.buf[8]])
+                            as usize;
                     if !(FLV_HEADER_MIN_LEN..=MAX_FLV_HEADER_OFFSET).contains(&data_offset) {
                         return Err(format!("DataOffset FLV inválido: {data_offset}"));
                     }
@@ -247,7 +245,9 @@ impl FlvDemuxer {
                 | (self.buf[3] as usize);
 
             if data_size > MAX_FLV_TAG_DATA_LEN {
-                return Err(format!("Tamanho de tag FLV excede o limite: {data_size} bytes"));
+                return Err(format!(
+                    "Tamanho de tag FLV excede o limite: {data_size} bytes"
+                ));
             }
 
             let total_tag_len = FLV_TAG_HEADER_LEN + data_size + FLV_PREV_TAG_SIZE_LEN;
@@ -414,7 +414,9 @@ impl RtmpTransport {
             let mut read_buf = ReadBuf::new(buf);
             let poll = match self {
                 RtmpTransport::Tcp(stream) => Pin::new(stream).poll_read(cx, &mut read_buf),
-                RtmpTransport::Tls(stream) => Pin::new(stream.as_mut()).poll_read(cx, &mut read_buf),
+                RtmpTransport::Tls(stream) => {
+                    Pin::new(stream.as_mut()).poll_read(cx, &mut read_buf)
+                }
             };
             match poll {
                 Poll::Pending => Poll::Ready(Ok(None)),
@@ -490,8 +492,18 @@ impl PersistentRtmpSession {
         let addr = format!("{}:{}", endpoint.host, endpoint.port);
         let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&addr))
             .await
-            .map_err(|_| format!("Timeout ao conectar TCP em {}:{}", endpoint.host, endpoint.port))?
-            .map_err(|e| format!("Falha TCP ao conectar em {}:{}: {e}", endpoint.host, endpoint.port))?;
+            .map_err(|_| {
+                format!(
+                    "Timeout ao conectar TCP em {}:{}",
+                    endpoint.host, endpoint.port
+                )
+            })?
+            .map_err(|e| {
+                format!(
+                    "Falha TCP ao conectar em {}:{}: {e}",
+                    endpoint.host, endpoint.port
+                )
+            })?;
 
         let _ = tcp.set_nodelay(true);
 
@@ -504,10 +516,11 @@ impl PersistentRtmpSession {
                 .to_string();
             let server_name = rustls::pki_types::ServerName::try_from(sni_host)
                 .map_err(|_| format!("Nome de host TLS inválido: {}", endpoint.host))?;
-            let tls_stream = tokio::time::timeout(CONNECT_TIMEOUT, connector.connect(server_name, tcp))
-                .await
-                .map_err(|_| format!("Timeout no handshake TLS com {}", endpoint.host))?
-                .map_err(|e| format!("Falha no handshake TLS com {}: {e}", endpoint.host))?;
+            let tls_stream =
+                tokio::time::timeout(CONNECT_TIMEOUT, connector.connect(server_name, tcp))
+                    .await
+                    .map_err(|_| format!("Timeout no handshake TLS com {}", endpoint.host))?
+                    .map_err(|e| format!("Falha no handshake TLS com {}: {e}", endpoint.host))?;
             RtmpTransport::Tls(Box::new(tls_stream))
         } else {
             RtmpTransport::Tcp(tcp)
@@ -561,8 +574,8 @@ impl PersistentRtmpSession {
         config.chunk_size = 4096;
         config.tc_url = Some(endpoint.tc_url.clone());
 
-        let (mut session, initial_results) =
-            ClientSession::new(config).map_err(|e| format!("Falha ao iniciar ClientSession: {e:?}"))?;
+        let (mut session, initial_results) = ClientSession::new(config)
+            .map_err(|e| format!("Falha ao iniciar ClientSession: {e:?}"))?;
         write_outbound_results(&mut transport, &initial_results).await?;
 
         if !remaining_after_handshake.is_empty() {
@@ -595,9 +608,13 @@ impl PersistentRtmpSession {
                         transport
                             .write_all_and_flush(&packet.bytes)
                             .await
-                            .map_err(|e| format!("Falha ao enviar resposta de connect RTMP: {e}"))?;
+                            .map_err(|e| {
+                                format!("Falha ao enviar resposta de connect RTMP: {e}")
+                            })?;
                     }
-                    ClientSessionResult::RaisedEvent(ClientSessionEvent::ConnectionRequestAccepted) => {
+                    ClientSessionResult::RaisedEvent(
+                        ClientSessionEvent::ConnectionRequestAccepted,
+                    ) => {
                         connected = true;
                     }
                     ClientSessionResult::RaisedEvent(
@@ -642,7 +659,9 @@ impl PersistentRtmpSession {
                             .await
                             .map_err(|e| format!("Falha ao enviar comando publish RTMP: {e}"))?;
                     }
-                    ClientSessionResult::RaisedEvent(ClientSessionEvent::PublishRequestAccepted) => {
+                    ClientSessionResult::RaisedEvent(
+                        ClientSessionEvent::PublishRequestAccepted,
+                    ) => {
                         publishing = true;
                     }
                     ClientSessionResult::RaisedEvent(
@@ -706,7 +725,9 @@ impl PersistentRtmpSession {
                     let results = self
                         .session
                         .handle_input(&self.read_buf[..n])
-                        .map_err(|e| format!("Erro ao processar mensagem RTMP do servidor: {e:?}"))?;
+                        .map_err(|e| {
+                            format!("Erro ao processar mensagem RTMP do servidor: {e:?}")
+                        })?;
                     for res in results {
                         if let ClientSessionResult::OutboundResponse(packet) = res {
                             tokio::time::timeout(
@@ -727,7 +748,7 @@ impl PersistentRtmpSession {
     /// Envia um `FlvTag` (vídeo, áudio ou metadados `onMetaData`) sobre a sessão RTMP persistente
     /// e retorna a **duração exata medida** da escrita TCP/TLS como sinal real de congestionamento.
     pub async fn send_flv_tag(&mut self, tag: &FlvTag) -> Result<Duration, String> {
-        if self.tags_sent % INBOUND_POLL_INTERVAL_TAGS == 0 {
+        if self.tags_sent.is_multiple_of(INBOUND_POLL_INTERVAL_TAGS) {
             self.poll_server_messages().await?;
         }
 
@@ -774,10 +795,13 @@ impl PersistentRtmpSession {
         };
 
         let start = Instant::now();
-        tokio::time::timeout(WRITE_TIMEOUT, self.transport.write_all_and_flush(&packet.bytes))
-            .await
-            .map_err(|_| "Timeout ao enviar dados no socket RTMP.".to_string())?
-            .map_err(|e| format!("Falha ao escrever no socket RTMP: {e}"))?;
+        tokio::time::timeout(
+            WRITE_TIMEOUT,
+            self.transport.write_all_and_flush(&packet.bytes),
+        )
+        .await
+        .map_err(|_| "Timeout ao enviar dados no socket RTMP.".to_string())?
+        .map_err(|e| format!("Falha ao escrever no socket RTMP: {e}"))?;
         let elapsed = start.elapsed();
 
         self.bytes_sent = self.bytes_sent.saturating_add(packet.bytes.len() as u64);
@@ -884,7 +908,9 @@ mod tests {
         stream.extend(build_flv_tag_bytes(FLV_TAG_AUDIO, 0, &aac_seq));
 
         // 3. AVC IDR Keyframe (0x17, AVCPacketType=1 NALU)
-        let avc_idr = vec![0x17, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x65, 0x88];
+        let avc_idr = vec![
+            0x17, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x65, 0x88,
+        ];
         stream.extend(build_flv_tag_bytes(FLV_TAG_VIDEO, 33, &avc_idr));
 
         // 4. AVC Inter-frame (FrameType=2 -> 0x27, AVCPacketType=1) com timestamp estendido > 24 bits!
@@ -1034,7 +1060,9 @@ mod tests {
         };
         use tokio::net::TcpListener;
 
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
         let port = listener.local_addr().unwrap().port();
 
         let server_task = tokio::spawn(async move {

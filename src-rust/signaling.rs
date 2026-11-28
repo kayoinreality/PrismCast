@@ -192,7 +192,9 @@ impl SignalingServer {
                     let mut map = viewers_hb.lock().unwrap();
                     let stale: Vec<String> = map
                         .iter()
-                        .filter(|(_, slot)| now.saturating_sub(slot.last_pong) > HEARTBEAT_TIMEOUT_MS)
+                        .filter(|(_, slot)| {
+                            now.saturating_sub(slot.last_pong) > HEARTBEAT_TIMEOUT_MS
+                        })
                         .map(|(id, _)| id.clone())
                         .collect();
                     for id in stale {
@@ -386,11 +388,8 @@ impl SignalingServer {
                                     }
 
                                     let vid = Uuid::new_v4().to_string();
-                                    let clean_name: String = name
-                                        .chars()
-                                        .filter(|c| !c.is_control())
-                                        .take(40)
-                                        .collect();
+                                    let clean_name: String =
+                                        name.chars().filter(|c| !c.is_control()).take(40).collect();
                                     let viewer_name = if clean_name.trim().is_empty() {
                                         "Espectador".to_string()
                                     } else {
@@ -559,7 +558,10 @@ impl SignalingServer {
                     // handshake do peer brevemente para evitar TCP RST no Winsock (Windows) antes
                     // do cliente ler o frame final.
                     conn_cancel.cancel();
-                    if tokio::time::timeout(FLUSH_TIMEOUT, write_task).await.is_ok() {
+                    if tokio::time::timeout(FLUSH_TIMEOUT, write_task)
+                        .await
+                        .is_ok()
+                    {
                         let _ = tokio::time::timeout(Duration::from_millis(150), async {
                             while let Some(Ok(frame)) = ws_read.next().await {
                                 if matches!(frame, Message::Close(_)) {
@@ -995,17 +997,27 @@ mod tests {
         let attempts = Arc::new(Mutex::new(HashMap::new()));
         let mut t = 1000u64;
         for _ in 0..(PIN_MAX_ATTEMPTS - 1) {
-            let res = check_pin_attempt(&attempts, "192.168.1.9", Some("654321"), Some("000000"), t);
+            let res =
+                check_pin_attempt(&attempts, "192.168.1.9", Some("654321"), Some("000000"), t);
             assert_eq!(res, Some((RejectReason::PinInvalido, None)));
             t += 10;
         }
-        let blocked = check_pin_attempt(&attempts, "192.168.1.9", Some("654321"), Some("000000"), t);
+        let blocked =
+            check_pin_attempt(&attempts, "192.168.1.9", Some("654321"), Some("000000"), t);
         assert_eq!(blocked, Some((RejectReason::Bloqueado, Some(PIN_BLOCK_MS))));
 
         // Mesmo acertando o PIN durante bloqueio, continua bloqueado
-        let still_blocked =
-            check_pin_attempt(&attempts, "192.168.1.9", Some("654321"), Some("654321"), t + 1000);
-        assert!(matches!(still_blocked, Some((RejectReason::Bloqueado, Some(_)))));
+        let still_blocked = check_pin_attempt(
+            &attempts,
+            "192.168.1.9",
+            Some("654321"),
+            Some("654321"),
+            t + 1000,
+        );
+        assert!(matches!(
+            still_blocked,
+            Some((RejectReason::Bloqueado, Some(_)))
+        ));
 
         // Apos expirar o bloqueio, PIN correto limpa entrada
         let ok = check_pin_attempt(
@@ -1026,7 +1038,11 @@ mod tests {
             assert!(bucket.allow(now, CHAT_RATE_WINDOW_MS, CHAT_RATE_MAX));
         }
         assert!(!bucket.allow(now + 100, CHAT_RATE_WINDOW_MS, CHAT_RATE_MAX));
-        assert!(bucket.allow(now + CHAT_RATE_WINDOW_MS + 1, CHAT_RATE_WINDOW_MS, CHAT_RATE_MAX));
+        assert!(bucket.allow(
+            now + CHAT_RATE_WINDOW_MS + 1,
+            CHAT_RATE_WINDOW_MS,
+            CHAT_RATE_MAX
+        ));
     }
 
     #[test]

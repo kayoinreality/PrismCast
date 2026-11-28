@@ -70,12 +70,7 @@ async fn main() {
         let eng_rpc = engine.clone();
         let shutdown_rpc = shutdown.clone();
         tokio::spawn(async move {
-            let _ = run_rpc_server(
-                eng_rpc,
-                RpcServerConfig { port, token },
-                shutdown_rpc,
-            )
-            .await;
+            let _ = run_rpc_server(eng_rpc, RpcServerConfig { port, token }, shutdown_rpc).await;
         });
 
         let rt_handle = tokio::runtime::Handle::current();

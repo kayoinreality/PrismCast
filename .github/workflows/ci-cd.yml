@@ -29,13 +29,33 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libssl-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb-shape0-dev libxcb-xfixes0-dev libdbus-1-dev
+          sudo apt-get install -y pkg-config libssl-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb-shape0-dev libxcb-xfixes0-dev libdbus-1-dev mesa-vulkan-drivers
 
       - name: Instalar Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Cache de dependências do Rust
         uses: Swatinem/rust-cache@v2
+
+      # Toolchain fixo para lint: uma nova versão estável do Rust traz lints novos e não deve
+      # quebrar PRs sem aviso. Atualize LINT_TOOLCHAIN de propósito (e corrija os avisos).
+      - name: Instalar toolchain de lint
+        if: runner.os == 'Linux'
+        run: rustup toolchain install "$LINT_TOOLCHAIN" --profile minimal -c rustfmt -c clippy
+        env:
+          LINT_TOOLCHAIN: 1.100.1
+
+      - name: Verificar formatação (cargo fmt)
+        if: runner.os == 'Linux'
+        run: cargo +1.100.1 fmt --all --check
+
+      - name: Lint (cargo clippy, avisos como erro)
+        if: runner.os == 'Linux'
+        run: |
+          cargo +1.100.1 clippy --all-targets -- -D warnings
+          cargo +1.100.1 clippy --all-targets --no-default-features -- -D warnings
 
       - name: Rodar testes unitários em Rust (headless)
         run: cargo test --no-default-features --verbose

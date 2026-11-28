@@ -109,7 +109,11 @@ fn collect_interfaces() -> Vec<NetInterface> {
         }
     }
 
-    out.sort_by(|a, b| b.is_preferred.cmp(&a.is_preferred).then(a.name.cmp(&b.name)));
+    out.sort_by(|a, b| {
+        b.is_preferred
+            .cmp(&a.is_preferred)
+            .then(a.name.cmp(&b.name))
+    });
     out
 }
 

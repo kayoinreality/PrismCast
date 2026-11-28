@@ -1,4 +1,4 @@
-//! Motor de composição GPU em tempo real baseado em `wgpu 24`.
+//! Motor de composição GPU em tempo real baseado em `wgpu 30`.
 //!
 //! Recursos principais:
 //! - Inicialização segura com fallback automático para adaptador software (`WgpuBackend::try_new`).
@@ -511,7 +511,9 @@ pub fn validate_custom_wgsl(src: &str) -> Result<(), String> {
         return Err("Compute shaders não são permitidos em transições customizadas.".to_string());
     }
     if contains_wgsl_keyword(&cleaned, "read_write") {
-        return Err("Buffers de escrita (read_write) não são permitidos em transições.".to_string());
+        return Err(
+            "Buffers de escrita (read_write) não são permitidos em transições.".to_string(),
+        );
     }
 
     // Bloqueio de padrões de loop infinito (evita GPU TDR / Device Lost)
@@ -557,7 +559,7 @@ struct GpuRenderTarget {
     height: u32,
 }
 
-/// Backend GPU nativo (`wgpu 24`: DX12 / Vulkan / Metal / fallback software) implementando [`CompositorBackend`].
+/// Backend GPU nativo (`wgpu 30`: DX12 / Vulkan / Metal / fallback software) implementando [`CompositorBackend`].
 pub struct WgpuBackend {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -590,24 +592,26 @@ pub struct WgpuBackend {
 }
 
 impl WgpuBackend {
-    /// Inicializa o dispositivo `wgpu 24`, preferindo GPU de alto desempenho com fallback automático
+    /// Inicializa o dispositivo `wgpu 30`, preferindo GPU de alto desempenho com fallback automático
     /// para adaptador software se necessário. Retorna `Err` limpo (sem pânico) em ambientes sem GPU.
     pub fn try_new() -> Result<Self, String> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             compatible_surface: None,
+            apply_limit_buckets: false,
         }))
-        .or_else(|| {
+        .or_else(|_| {
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::LowPower,
                 force_fallback_adapter: true,
                 compatible_surface: None,
+                apply_limit_buckets: false,
             }))
         })
-        .ok_or_else(|| "Nenhum adaptador GPU/wgpu disponível neste ambiente.".to_string())?;
+        .map_err(|e| format!("Nenhum adaptador GPU/wgpu disponível neste ambiente: {e}"))?;
 
         let info = adapter.get_info();
         let adapter_name = if info.name.trim().is_empty() {
@@ -633,15 +637,14 @@ impl WgpuBackend {
             adapter_limits
         };
 
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("prismcast-wgpu-compositor"),
-                required_features: wgpu::Features::empty(),
-                required_limits,
-                memory_hints: wgpu::MemoryHints::Performance,
-            },
-            None,
-        ))
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("prismcast-wgpu-compositor"),
+            required_features: wgpu::Features::empty(),
+            required_limits,
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        }))
         .map_err(|e| format!("Falha ao criar wgpu::Device: {e}"))?;
 
         let uniform_align = (device.limits().min_uniform_buffer_offset_alignment as usize).max(256);
@@ -689,7 +692,7 @@ impl WgpuBackend {
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             lod_min_clamp: 0.0,
             lod_max_clamp: 32.0,
             compare: None,
@@ -714,7 +717,7 @@ impl WgpuBackend {
                             ty: wgpu::BufferBindingType::Uniform,
                             has_dynamic_offset: true,
                             min_binding_size: NonZeroU64::new(
-                                std::mem::size_of::<LayerUniforms>() as u64,
+                                std::mem::size_of::<LayerUniforms>() as u64
                             ),
                         },
                         count: None,
@@ -741,8 +744,8 @@ impl WgpuBackend {
         let layer_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("prismcast-layer-pl"),
-                bind_group_layouts: &[&layer_bind_group_layout],
-                push_constant_ranges: &[],
+                bind_group_layouts: &[Some(&layer_bind_group_layout)],
+                immediate_size: 0,
             });
 
         let layer_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -775,7 +778,7 @@ impl WgpuBackend {
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
 
@@ -851,8 +854,8 @@ impl WgpuBackend {
         let transition_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("prismcast-transition-pl"),
-                bind_group_layouts: &[&transition_bind_group_layout],
-                push_constant_ranges: &[],
+                bind_group_layouts: &[Some(&transition_bind_group_layout)],
+                immediate_size: 0,
             });
 
         let transition_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -885,7 +888,7 @@ impl WgpuBackend {
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
 
@@ -1110,7 +1113,7 @@ impl WgpuBackend {
             wgsl_src.to_string()
         };
 
-        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let error_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = self
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1154,11 +1157,11 @@ impl WgpuBackend {
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
-                multiview: None,
+                multiview_mask: None,
                 cache: None,
             });
 
-        let validation_err = pollster::block_on(self.device.pop_error_scope());
+        let validation_err = pollster::block_on(error_scope.pop());
         if validation_err.is_none() {
             self.custom_shader_hash = h;
             self.custom_transition_pipeline = Some(pipeline);
@@ -1278,6 +1281,7 @@ impl WgpuBackend {
                 label: Some("prismcast-layer-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &rt.view,
+                    depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -1292,6 +1296,7 @@ impl WgpuBackend {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
 
             if !bind_groups.is_empty() {
@@ -1489,6 +1494,7 @@ impl WgpuBackend {
                 label: Some("prismcast-transition-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &rt.view,
+                    depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -1498,6 +1504,7 @@ impl WgpuBackend {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
             rpass.set_pipeline(pipeline);
             rpass.set_bind_group(0, &bg, &[]);
@@ -1568,7 +1575,7 @@ impl WgpuBackend {
         slice.map_async(wgpu::MapMode::Read, move |res| {
             let _ = tx.send(res);
         });
-        self.device.poll(wgpu::Maintain::Wait);
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
 
         match rx.recv() {
             Ok(Ok(())) => {}
@@ -1584,7 +1591,9 @@ impl WgpuBackend {
         target.height = height;
 
         {
-            let data = slice.get_mapped_range();
+            let data = slice
+                .get_mapped_range()
+                .map_err(|e| format!("Falha ao ler buffer mapeado: {e:?}"))?;
             let row_len = unpadded_bpr as usize;
             let stride = padded_bpr as usize;
             for row in 0..(height as usize) {
@@ -1654,7 +1663,7 @@ impl WgpuBackend {
         slice.map_async(wgpu::MapMode::Read, move |res| {
             let _ = tx.send(res);
         });
-        self.device.poll(wgpu::Maintain::Wait);
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
 
         match rx.recv() {
             Ok(Ok(())) => {}
@@ -1670,7 +1679,9 @@ impl WgpuBackend {
         target.height = height;
 
         {
-            let data = slice.get_mapped_range();
+            let data = slice
+                .get_mapped_range()
+                .map_err(|e| format!("Falha ao ler buffer mapeado: {e:?}"))?;
             let row_len = unpadded_bpr as usize;
             let stride = padded_bpr as usize;
             for row in 0..(height as usize) {
@@ -1792,10 +1803,15 @@ mod tests {
         assert!(validate_custom_wgsl("   ").is_err());
 
         // Sem @fragment -> rejeitado
-        assert!(validate_custom_wgsl("fn fs_main() -> vec4<f32> { return vec4<f32>(0.0); }").is_err());
+        assert!(
+            validate_custom_wgsl("fn fs_main() -> vec4<f32> { return vec4<f32>(0.0); }").is_err()
+        );
 
         // Sem fn fs_main -> rejeitado
-        assert!(validate_custom_wgsl("@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }").is_err());
+        assert!(validate_custom_wgsl(
+            "@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }"
+        )
+        .is_err());
 
         // Loop infinito via `loop` -> bloqueado
         let bad_loop = r#"
@@ -1837,7 +1853,8 @@ mod tests {
         assert!(validate_custom_wgsl(bad_compute).is_err());
 
         // Chaves desbalanceadas -> bloqueado
-        let bad_braces = "@fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0);";
+        let bad_braces =
+            "@fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0);";
         assert!(validate_custom_wgsl(bad_braces).is_err());
     }
 

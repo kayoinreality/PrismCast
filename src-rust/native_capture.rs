@@ -178,11 +178,7 @@ fn collect_active_scenes(engine: &AppEngine) -> (Vec<Scene>, u32, bool, bool) {
     (scenes, fps, dual, studio_mode)
 }
 
-fn run_pump_loop(
-    engine: Arc<AppEngine>,
-    previews: Arc<NativePreviewHub>,
-    stop: Arc<AtomicBool>,
-) {
+fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: Arc<AtomicBool>) {
     let mut loaded_images: HashMap<String, u64> = HashMap::new();
     let mut last_recovery_check = Instant::now();
     let mut frame_seq: u64 = 0;
@@ -195,13 +191,8 @@ fn run_pump_loop(
 
         // 1. Descobre todas as fontes necessárias nas cenas ativas/prévia
         let mut active_keys: HashSet<String> = HashSet::new();
-        let mut capture_tasks: Vec<(
-            String,
-            SourceType,
-            String,
-            Option<String>,
-            Option<String>,
-        )> = Vec::new();
+        let mut capture_tasks: Vec<(String, SourceType, String, Option<String>, Option<String>)> =
+            Vec::new();
 
         for scene in &scenes {
             for item in &scene.items {
@@ -232,13 +223,19 @@ fn run_pump_loop(
                         {
                             if let Some(key) = capture_key_for_item(item) {
                                 active_keys.insert(key.clone());
-                                if !loaded_images.contains_key(&key) {
+                                if let std::collections::hash_map::Entry::Vacant(slot) =
+                                    loaded_images.entry(key)
+                                {
                                     if let Ok(fb) = capture::decode_image_file_bgra(path, ts_ms) {
                                         if let Ok(mut cm) = engine.capture.lock() {
                                             let _ = cm.push_full_frame(
-                                                &key, fb.width, fb.height, fb.bgra, ts_ms,
+                                                slot.key(),
+                                                fb.width,
+                                                fb.height,
+                                                fb.bgra,
+                                                ts_ms,
                                             );
-                                            loaded_images.insert(key, ts_ms);
+                                            slot.insert(ts_ms);
                                         }
                                     }
                                 }
@@ -455,10 +452,7 @@ mod tests {
             parse_capture_target(SourceType::WindowCapture, Some("window:424242:0")),
             Some(ParsedCaptureTarget::Window(424242))
         );
-        assert_eq!(
-            parse_capture_target(SourceType::WindowCapture, None),
-            None
-        );
+        assert_eq!(parse_capture_target(SourceType::WindowCapture, None), None);
     }
 
     #[test]

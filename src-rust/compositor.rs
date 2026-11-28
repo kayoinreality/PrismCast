@@ -383,7 +383,7 @@ impl CompositorBackend for SoftwareBackend {
 }
 
 fn clear_bgra(buf: &mut [u8], px: [u8; 4]) {
-    for chunk in buf.chunks_exact_mut(4) {
+    for chunk in buf.as_chunks_mut::<4>().0 {
         chunk.copy_from_slice(&px);
     }
 }
@@ -401,9 +401,15 @@ fn blend_pixel(dst: &mut [u8], src: [u8; 4], alpha_mul: f32) {
         return;
     }
     let inv = 1.0 - sa;
-    dst[0] = (src[0] as f32 * sa + dst[0] as f32 * inv).round().clamp(0.0, 255.0) as u8;
-    dst[1] = (src[1] as f32 * sa + dst[1] as f32 * inv).round().clamp(0.0, 255.0) as u8;
-    dst[2] = (src[2] as f32 * sa + dst[2] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+    dst[0] = (src[0] as f32 * sa + dst[0] as f32 * inv)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    dst[1] = (src[1] as f32 * sa + dst[1] as f32 * inv)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    dst[2] = (src[2] as f32 * sa + dst[2] as f32 * inv)
+        .round()
+        .clamp(0.0, 255.0) as u8;
     dst[3] = 255;
 }
 
@@ -507,14 +513,7 @@ fn draw_item_bgra(
     // Mapeia retângulo de destino conforme fit_for (Contain / Cover / Stretch)
     let (draw_x, draw_y, draw_w, draw_h, sub_x, sub_y, sub_w, sub_h) = match fit_for(item) {
         FitMode::Stretch => (
-            x0 as f32,
-            y0 as f32,
-            dw as f32,
-            dh as f32,
-            crop_x0,
-            crop_y0,
-            crop_w,
-            crop_h,
+            x0 as f32, y0 as f32, dw as f32, dh as f32, crop_x0, crop_y0, crop_w, crop_h,
         ),
         FitMode::Cover => {
             let scale = (dw as f32 / crop_w).max(dh as f32 / crop_h);
@@ -590,7 +589,13 @@ fn draw_item_bgra(
 
 fn fade_to_black_buffer(dst: &mut FrameBuffer, src: &FrameBuffer, brightness: f32) {
     let k = brightness.clamp(0.0, 1.0);
-    for (d, s) in dst.bgra.chunks_exact_mut(4).zip(src.bgra.chunks_exact(4)) {
+    for (d, s) in dst
+        .bgra
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.bgra.as_chunks::<4>().0)
+    {
         d[0] = (s[0] as f32 * k).round().clamp(0.0, 255.0) as u8;
         d[1] = (s[1] as f32 * k).round().clamp(0.0, 255.0) as u8;
         d[2] = (s[2] as f32 * k).round().clamp(0.0, 255.0) as u8;
@@ -599,7 +604,12 @@ fn fade_to_black_buffer(dst: &mut FrameBuffer, src: &FrameBuffer, brightness: f3
 }
 
 /// Slide horizontal: `outgoing` desliza para a esquerda enquanto `incoming` entra pela direita.
-fn slide_buffers(dst: &mut FrameBuffer, outgoing: &FrameBuffer, incoming: &FrameBuffer, progress: f32) {
+fn slide_buffers(
+    dst: &mut FrameBuffer,
+    outgoing: &FrameBuffer,
+    incoming: &FrameBuffer,
+    progress: f32,
+) {
     let p = progress.clamp(0.0, 1.0);
     let w = dst.width as usize;
     let h = dst.height as usize;
@@ -657,9 +667,15 @@ fn lerp_bgra(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     let k = t.clamp(0.0, 1.0);
     let inv = 1.0 - k;
     [
-        (a[0] as f32 * inv + b[0] as f32 * k).round().clamp(0.0, 255.0) as u8,
-        (a[1] as f32 * inv + b[1] as f32 * k).round().clamp(0.0, 255.0) as u8,
-        (a[2] as f32 * inv + b[2] as f32 * k).round().clamp(0.0, 255.0) as u8,
+        (a[0] as f32 * inv + b[0] as f32 * k)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (a[1] as f32 * inv + b[1] as f32 * k)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (a[2] as f32 * inv + b[2] as f32 * k)
+            .round()
+            .clamp(0.0, 255.0) as u8,
         255,
     ]
 }
@@ -689,9 +705,11 @@ pub fn apply_transition_software(
             let inv = 1.0 - t;
             for ((d, s_out), s_in) in target
                 .bgra
-                .chunks_exact_mut(4)
-                .zip(outgoing.bgra.chunks_exact(4))
-                .zip(incoming.bgra.chunks_exact(4))
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(outgoing.bgra.as_chunks::<4>().0)
+                .zip(incoming.bgra.as_chunks::<4>().0)
             {
                 d[0] = (s_out[0] as f32 * inv + s_in[0] as f32 * t)
                     .round()
@@ -809,8 +827,13 @@ pub fn apply_transition_software(
                                 let frac = (i as f32) * 0.25;
                                 let s_out = 1.0 - strength * frac;
                                 let s_in = 1.0 + strength * (1.0 - frac);
-                                let po = sample_bgra_nearest(outgoing, 0.5 + dx * s_out, 0.5 + dy * s_out);
-                                let pi = sample_bgra_nearest(incoming, 0.5 + dx * s_in, 0.5 + dy * s_in);
+                                let po = sample_bgra_nearest(
+                                    outgoing,
+                                    0.5 + dx * s_out,
+                                    0.5 + dy * s_out,
+                                );
+                                let pi =
+                                    sample_bgra_nearest(incoming, 0.5 + dx * s_in, 0.5 + dy * s_in);
                                 for c in 0..3 {
                                     acc_out[c] += po[c] as f32;
                                     acc_in[c] += pi[c] as f32;
@@ -829,7 +852,8 @@ pub fn apply_transition_software(
                                 255,
                             ];
                             let off = (py * w + px) * 4;
-                            target.bgra[off..off + 4].copy_from_slice(&lerp_bgra(out_px, in_px, blend_k));
+                            target.bgra[off..off + 4]
+                                .copy_from_slice(&lerp_bgra(out_px, in_px, blend_k));
                         }
                     }
                 }
@@ -1207,12 +1231,7 @@ impl<B: CompositorBackend> Compositor<B> {
     }
 
     /// Define uma imagem de matte grayscale/BGRA customizada para transições `LumaWipe`.
-    pub fn set_luma_matte(
-        &mut self,
-        width: u32,
-        height: u32,
-        bgra: Vec<u8>,
-    ) -> Result<(), String> {
+    pub fn set_luma_matte(&mut self, width: u32, height: u32, bgra: Vec<u8>) -> Result<(), String> {
         let next_seq = self
             .luma_matte
             .as_ref()
@@ -1265,22 +1284,24 @@ impl<B: CompositorBackend> Compositor<B> {
         };
 
         // Resolve override por cena de destino (se configurado)
-        let (effective_type, effective_duration, mut effective_custom) =
-            if let Some(ref ov) = program.as_ref().and_then(|s| s.transition_override.as_ref()) {
-                (
-                    ov.transition_type,
-                    ov.duration_ms.clamp(50, 10_000),
-                    ov.custom
-                        .clone()
-                        .unwrap_or_else(|| self.custom_transition.clone()),
-                )
-            } else {
-                (
-                    transition_type,
-                    duration_ms.clamp(50, 10_000),
-                    self.custom_transition.clone(),
-                )
-            };
+        let (effective_type, effective_duration, mut effective_custom) = if let Some(ov) = program
+            .as_ref()
+            .and_then(|s| s.transition_override.as_ref())
+        {
+            (
+                ov.transition_type,
+                ov.duration_ms.clamp(50, 10_000),
+                ov.custom
+                    .clone()
+                    .unwrap_or_else(|| self.custom_transition.clone()),
+            )
+        } else {
+            (
+                transition_type,
+                duration_ms.clamp(50, 10_000),
+                self.custom_transition.clone(),
+            )
+        };
         effective_custom.normalize();
 
         if effective_type == TransitionType::Cut {
@@ -1418,8 +1439,8 @@ impl<B: CompositorBackend> Compositor<B> {
             self.preview.updated_at_ms = now_ms;
         }
 
-        let elapsed_render_ms = measured_render_ms
-            .unwrap_or_else(|| started.elapsed().as_secs_f32() * 1000.0);
+        let elapsed_render_ms =
+            measured_render_ms.unwrap_or_else(|| started.elapsed().as_secs_f32() * 1000.0);
         self.record_telemetry(now_ms, elapsed_render_ms);
     }
 
@@ -1570,7 +1591,8 @@ mod tests {
     fn test_live_vertical_never_freezes_after_apply_settings() {
         let mut studio = StudioCompositorSettings::default();
         studio.dual_output_enabled = false;
-        let mut comp = Compositor::with_dimensions(studio.clone(), (16, 9), (9, 16), SoftwareBackend);
+        let mut comp =
+            Compositor::with_dimensions(studio.clone(), (16, 9), (9, 16), SoftwareBackend);
         let captures = CaptureManager::new(60);
 
         let scene_a = Scene {
@@ -1624,7 +1646,9 @@ mod tests {
                 }
             }
         }
-        captures.push_full_frame("camera:default", 4, 4, bgra, 10).unwrap();
+        captures
+            .push_full_frame("camera:default", 4, 4, bgra, 10)
+            .unwrap();
 
         // Crop 50% esquerdo (fica só o lado azul) + flip_x + opacity 0.5 sobre fundo preto
         let cam = SceneItem {
@@ -1697,7 +1721,13 @@ mod tests {
 
         // 1. Inicia FadeToBlack de White -> Red (dur 1000ms). Em t=500ms deve estar preto!
         comp.set_scenes(Some(s_white.clone()), None, TransitionType::Cut, 1000, 0);
-        comp.set_scenes(Some(s_red.clone()), None, TransitionType::FadeToBlack, 1000, 100);
+        comp.set_scenes(
+            Some(s_red.clone()),
+            None,
+            TransitionType::FadeToBlack,
+            1000,
+            100,
+        );
         comp.tick(&captures, 600, Some(1.0)); // progress = 0.5 -> brilho 0
         assert_eq!(&comp.program.bgra[0..4], &[0, 0, 0, 255]);
 
@@ -1918,7 +1948,13 @@ mod tests {
             );
             comp.tick(&captures, 600, Some(1.0));
             // Todos os pixels devem ser opacos (alpha=255)
-            assert!(comp.program.bgra.chunks_exact(4).all(|px| px[3] == 255));
+            assert!(comp
+                .program
+                .bgra
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[3] == 255));
         }
 
         // Compara curvas de Easing em t=0.25 (Fade preto -> branco)
@@ -1997,8 +2033,7 @@ mod tests {
         assert_eq!(bname, "software");
         let gpu_status = comp.try_enable_gpu_backend();
         assert!(
-            gpu_status.compositor_backend == "wgpu"
-                || gpu_status.compositor_backend == "software"
+            gpu_status.compositor_backend == "wgpu" || gpu_status.compositor_backend == "software"
         );
     }
 }

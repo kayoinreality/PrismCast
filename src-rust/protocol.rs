@@ -1076,7 +1076,16 @@ pub struct AudioLevelSample {
     pub peak_db: f32,
     pub input_db: f32,
     pub muted_speech: bool,
+    /// Loudness momentânea (janela 400 ms, ITU-R BS.1770) — só no bus de programa.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lufs_momentary: Option<f32>,
+    /// Loudness de curto prazo (janela 3 s, ITU-R BS.1770) — só no bus de programa.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lufs_short_term: Option<f32>,
 }
+
+/// Id reservado do medidor do bus de programa (saída mixada) em `audio:levels`.
+pub const PROGRAM_BUS_LEVEL_ID: &str = "__program__";
 
 // ------------------------------------------------------------------ Estúdio, Hotkeys, Telemetria & Gravador
 
@@ -1496,16 +1505,9 @@ pub type MultiChatStatus = ChatSourceStatus;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum MultiChatEvent {
-    Messages {
-        messages: Vec<MultiChatMessage>,
-    },
-    Delete {
-        platform: ChatPlatform,
-        id: String,
-    },
-    Status {
-        status: Vec<ChatSourceStatus>,
-    },
+    Messages { messages: Vec<MultiChatMessage> },
+    Delete { platform: ChatPlatform, id: String },
+    Status { status: Vec<ChatSourceStatus> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1729,6 +1731,15 @@ impl UiThemePreset {
     }
 }
 
+/// Idioma da interface nativa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum UiLanguage {
+    #[default]
+    PtBr,
+    En,
+}
+
 /// Cor de destaque da interface (mapeada para `egui_prismglass::AccentPalette`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -1779,6 +1790,7 @@ impl UiAccent {
 pub struct UiAppearanceSettings {
     pub preset: UiThemePreset,
     pub accent: UiAccent,
+    pub language: UiLanguage,
     pub glass_opacity: f32,
     pub specular_intensity: f32,
     pub radius_scale: f32,
@@ -1787,6 +1799,8 @@ pub struct UiAppearanceSettings {
     pub sidebar_collapsed: bool,
     /// Barra de status inferior com telemetria (FPS, render p95, bitrate, áudio).
     pub show_status_bar: bool,
+    /// Desfoque real na GPU (Dual-Kawase do `egui-prismglass`) nas superfícies de vidro.
+    pub real_blur: bool,
 }
 
 impl Default for UiAppearanceSettings {
@@ -1794,6 +1808,7 @@ impl Default for UiAppearanceSettings {
         Self {
             preset: UiThemePreset::PrismCarbon,
             accent: UiAccent::Signal,
+            language: UiLanguage::PtBr,
             glass_opacity: 1.0,
             specular_intensity: 1.0,
             radius_scale: 1.0,
@@ -1801,6 +1816,7 @@ impl Default for UiAppearanceSettings {
             animate_backdrop: true,
             sidebar_collapsed: false,
             show_status_bar: true,
+            real_blur: true,
         }
     }
 }
@@ -1847,6 +1863,8 @@ pub struct AppSettings {
     pub external_control: ExternalControlSettings,
     pub updater: UpdaterSettings,
     pub ui_appearance: UiAppearanceSettings,
+    /// Assistente de primeiro uso (tela → microfone → destino) já concluído ou pulado.
+    pub onboarding_completed: bool,
 }
 
 impl Default for AppSettings {
@@ -1883,6 +1901,7 @@ impl Default for AppSettings {
             external_control: ExternalControlSettings::default(),
             updater: UpdaterSettings::default(),
             ui_appearance: UiAppearanceSettings::default(),
+            onboarding_completed: false,
         }
     }
 }
@@ -2010,8 +2029,12 @@ impl RejectReason {
         match self {
             RejectReason::PinInvalido => "Código incorreto.",
             RejectReason::SalaCheia => "A transmissão já está com o número máximo de espectadores.",
-            RejectReason::VersaoIncompativel => "As duas máquinas estão com versões diferentes do app.",
-            RejectReason::Bloqueado => "Muitas tentativas erradas. Espere um minuto e tente de novo.",
+            RejectReason::VersaoIncompativel => {
+                "As duas máquinas estão com versões diferentes do app."
+            }
+            RejectReason::Bloqueado => {
+                "Muitas tentativas erradas. Espere um minuto e tente de novo."
+            }
             RejectReason::SemTransmissao => "Este computador não está transmitindo no momento.",
         }
     }
@@ -2171,7 +2194,10 @@ mod tests {
 
         assert_eq!(settings.device_name, "Meu PC");
         assert_eq!(settings.live_info.title, "Ao Vivo");
-        assert_eq!(settings.audio_mixer.monitor_device_id.as_deref(), Some("headset-1"));
+        assert_eq!(
+            settings.audio_mixer.monitor_device_id.as_deref(),
+            Some("headset-1")
+        );
         let ch = &settings.audio_mixer.channels[0];
         assert_eq!(ch.kind, AudioChannelKind::PartyVoice);
         assert_eq!(ch.volume_db, MAX_DB);
@@ -2192,7 +2218,10 @@ mod tests {
 
         let serialized = serde_json::to_value(&settings).expect("serialize AppSettings");
         assert_eq!(
-            serialized.get("live").and_then(|v| v.get("title")).and_then(|v| v.as_str()),
+            serialized
+                .get("live")
+                .and_then(|v| v.get("title"))
+                .and_then(|v| v.as_str()),
             Some("Minha Live")
         );
         assert!(
@@ -2200,7 +2229,10 @@ mod tests {
             "AppSettings deve serializar como 'live' para o frontend"
         );
         assert_eq!(
-            serialized.get("updater").and_then(|v| v.get("autoCheck")).and_then(|v| v.as_bool()),
+            serialized
+                .get("updater")
+                .and_then(|v| v.get("autoCheck"))
+                .and_then(|v| v.as_bool()),
             Some(true)
         );
 
@@ -2233,4 +2265,3 @@ mod tests {
         assert_eq!(p, UiThemePreset::PrismCarbon);
     }
 }
-

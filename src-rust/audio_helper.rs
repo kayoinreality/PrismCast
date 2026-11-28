@@ -3,11 +3,13 @@
 //! - No Windows 10 2004+: usa o loopback por processo do WASAPI.
 //! - No Linux (PipeWire / PulseAudio): usa `pactl` + `parec --monitor-stream` e `/proc`.
 //!
-//!   prismcast-audio list
-//!       JSON com as janelas abertas (e programas tocando som) para o seletor.
-//!   prismcast-audio capture --exe jogo.exe | --pid 1234
-//!       Escreve no stdout PCM f32 little-endian, 48 kHz, estéreo intercalado.
-//!       Saída 2 = programa não está aberto; 3 = o programa fechou.
+//! ```text
+//! prismcast-audio list
+//!     JSON com as janelas abertas (e programas tocando som) para o seletor.
+//! prismcast-audio capture --exe jogo.exe | --pid 1234
+//!     Escreve no stdout PCM f32 little-endian, 48 kHz, estéreo intercalado.
+//!     Saída 2 = programa não está aberto; 3 = o programa fechou.
+//! ```
 
 use std::io::Write;
 
@@ -22,7 +24,10 @@ fn main() {
                     .and_then(|i| args.get(i + 1))
                     .cloned()
             };
-            match (get("--exe"), get("--pid").and_then(|p| p.parse::<u32>().ok())) {
+            match (
+                get("--exe"),
+                get("--pid").and_then(|p| p.parse::<u32>().ok()),
+            ) {
                 (_, Some(pid)) => win::capture(pid),
                 (Some(exe), None) => match win::find_root_pid(&exe) {
                     Some(pid) => win::capture(pid),
@@ -71,10 +76,8 @@ mod win {
             if output.status.success() {
                 if let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&output.stdout) {
                     for item in items {
-                        let Some(index) = item
-                            .get("index")
-                            .and_then(|v| v.as_u64())
-                            .map(|v| v as u32)
+                        let Some(index) =
+                            item.get("index").and_then(|v| v.as_u64()).map(|v| v as u32)
                         else {
                             continue;
                         };
@@ -143,7 +146,8 @@ mod win {
                         cur_name.clear();
                     } else if let Some(val) = trimmed.strip_prefix("application.process.id = ") {
                         cur_pid = val.trim_matches('"').parse::<u32>().unwrap_or(0);
-                    } else if let Some(val) = trimmed.strip_prefix("application.process.binary = ") {
+                    } else if let Some(val) = trimmed.strip_prefix("application.process.binary = ")
+                    {
                         cur_bin = val.trim_matches('"').to_string();
                     } else if let Some(val) = trimmed.strip_prefix("application.name = ") {
                         cur_name = val.trim_matches('"').to_string();
@@ -155,7 +159,11 @@ mod win {
                             index: idx,
                             pid: cur_pid,
                             binary: cur_bin.clone(),
-                            app_name: if cur_name.is_empty() { cur_bin } else { cur_name },
+                            app_name: if cur_name.is_empty() {
+                                cur_bin
+                            } else {
+                                cur_name
+                            },
                         });
                     }
                 }
@@ -267,7 +275,8 @@ mod win {
                     if parts.len() < 5 {
                         continue;
                     }
-                    let hwnd = isize::from_str_radix(parts[0].trim_start_matches("0x"), 16).unwrap_or(0);
+                    let hwnd =
+                        isize::from_str_radix(parts[0].trim_start_matches("0x"), 16).unwrap_or(0);
                     let Ok(pid) = parts[2].parse::<u32>() else {
                         continue;
                     };
@@ -308,7 +317,12 @@ mod win {
         let want = exe.trim_end_matches(".exe").to_lowercase();
         let sinks = parse_pactl_sink_inputs();
         for s in &sinks {
-            let bin = s.binary.rsplit('/').next().unwrap_or(&s.binary).to_lowercase();
+            let bin = s
+                .binary
+                .rsplit('/')
+                .next()
+                .unwrap_or(&s.binary)
+                .to_lowercase();
             let name = s.app_name.to_lowercase();
             if (bin == want || name == want) && s.pid > 0 {
                 return Some(s.pid);
@@ -321,7 +335,11 @@ mod win {
             .map(|(pid, _)| *pid)
     }
 
-    fn pid_in_tree(procs: &BTreeMap<u32, (String, u32, String)>, root: u32, mut candidate: u32) -> bool {
+    fn pid_in_tree(
+        procs: &BTreeMap<u32, (String, u32, String)>,
+        root: u32,
+        mut candidate: u32,
+    ) -> bool {
         for _ in 0..32 {
             if candidate == root {
                 return true;
@@ -378,7 +396,9 @@ mod win {
         {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("error falha ao iniciar parec (instale pulseaudio-utils / pipewire-pulse): {e}");
+                eprintln!(
+                    "error falha ao iniciar parec (instale pulseaudio-utils / pipewire-pulse): {e}"
+                );
                 return 1;
             }
         };
@@ -423,22 +443,23 @@ mod win {
 
     use serde_json::json;
     use wasapi::{
-        initialize_mta, AudioClient, DeviceEnumerator, Direction, SampleType, SessionState, StreamMode,
-        WaveFormat,
+        initialize_mta, AudioClient, DeviceEnumerator, Direction, SampleType, SessionState,
+        StreamMode, WaveFormat,
     };
     use windows::core::{BOOL, PWSTR};
     use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
     };
     use windows::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
-        GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW,
+        EnumWindows, GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId,
+        IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW,
     };
 
     const STILL_ACTIVE: u32 = 259;
@@ -454,7 +475,10 @@ mod win {
         if !IsWindowVisible(hwnd).as_bool() {
             return BOOL(1);
         }
-        if GetWindow(hwnd, GW_OWNER).map(|h| !h.is_invalid()).unwrap_or(false) {
+        if GetWindow(hwnd, GW_OWNER)
+            .map(|h| !h.is_invalid())
+            .unwrap_or(false)
+        {
             return BOOL(1);
         }
         if (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32) & WS_EX_TOOLWINDOW.0 != 0 {
@@ -491,7 +515,13 @@ mod win {
             let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
             let mut buf = [0u16; 1024];
             let mut size = buf.len() as u32;
-            let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size).is_ok();
+            let ok = QueryFullProcessImageNameW(
+                h,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut size,
+            )
+            .is_ok();
             let _ = CloseHandle(h);
             ok.then(|| String::from_utf16_lossy(&buf[..size as usize]))
         }
@@ -514,7 +544,11 @@ mod win {
             };
             let mut ok = Process32FirstW(snap, &mut e).is_ok();
             while ok {
-                let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+                let len = e
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(e.szExeFile.len());
                 let exe = String::from_utf16_lossy(&e.szExeFile[..len]);
                 out.insert(e.th32ProcessID, (exe, e.th32ParentProcessID));
                 ok = Process32NextW(snap, &mut e).is_ok();
@@ -535,10 +569,16 @@ mod win {
         };
         for device in &devices {
             let Ok(dev) = device else { continue };
-            let Ok(manager) = dev.get_iaudiosessionmanager() else { continue };
-            let Ok(sessions) = manager.get_audiosessionenumerator() else { continue };
+            let Ok(manager) = dev.get_iaudiosessionmanager() else {
+                continue;
+            };
+            let Ok(sessions) = manager.get_audiosessionenumerator() else {
+                continue;
+            };
             for i in 0..sessions.get_count().unwrap_or(0) {
-                let Ok(control) = sessions.get_session(i) else { continue };
+                let Ok(control) = sessions.get_session(i) else {
+                    continue;
+                };
                 if control.get_state().ok() != Some(SessionState::Active) {
                     continue;
                 }
@@ -584,7 +624,10 @@ mod win {
                 }
                 false
             };
-            if let Some(root) = roots.iter().find(|r| playing.iter().any(|p| in_tree(**r, *p))) {
+            if let Some(root) = roots
+                .iter()
+                .find(|r| playing.iter().any(|p| in_tree(**r, *p)))
+            {
                 return Some(*root);
             }
         }
@@ -612,7 +655,9 @@ mod win {
             if w.pid == me {
                 continue;
             }
-            let Some(path) = exe_path(w.pid) else { continue };
+            let Some(path) = exe_path(w.pid) else {
+                continue;
+            };
             let exe = file_name(&path);
             let lower = exe.to_lowercase();
             if seen_exe.contains(&lower)
@@ -635,9 +680,15 @@ mod win {
         }
         // Programas tocando som sem janela visível (ex.: player minimizado na bandeja).
         for pid in &audio {
-            let Some((exe, _)) = procs.get(pid) else { continue };
+            let Some((exe, _)) = procs.get(pid) else {
+                continue;
+            };
             let lower = exe.to_lowercase();
-            if seen_exe.contains(&lower) || lower == "audiodg.exe" || lower == "prismcast-audio.exe" || *pid == me {
+            if seen_exe.contains(&lower)
+                || lower == "audiodg.exe"
+                || lower == "prismcast-audio.exe"
+                || *pid == me
+            {
                 continue;
             }
             seen_exe.insert(lower);
@@ -680,12 +731,18 @@ mod win {
                 return 1;
             }
         };
-        let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 0 };
+        let mode = StreamMode::EventsShared {
+            autoconvert: true,
+            buffer_duration_hns: 0,
+        };
         if let Err(e) = client.initialize_client(&format, &Direction::Capture, &mode) {
             eprintln!("error {e}");
             return 1;
         }
-        let (Ok(event), Ok(capture)) = (client.set_get_eventhandle(), client.get_audiocaptureclient()) else {
+        let (Ok(event), Ok(capture)) = (
+            client.set_get_eventhandle(),
+            client.get_audiocaptureclient(),
+        ) else {
             eprintln!("error sem cliente de captura");
             return 1;
         };
@@ -734,7 +791,12 @@ mod win {
                 continue;
             }
             let (a, b) = queue.as_slices();
-            if out.write_all(a).and_then(|_| out.write_all(b)).and_then(|_| out.flush()).is_err() {
+            if out
+                .write_all(a)
+                .and_then(|_| out.write_all(b))
+                .and_then(|_| out.flush())
+                .is_err()
+            {
                 // O PrismCast fechou o pipe: fim normal.
                 let _ = client.stop_stream();
                 return 0;

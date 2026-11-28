@@ -123,7 +123,9 @@ impl DiscoveryEngine {
         disable_udp_connreset(&raw_sock);
 
         let bind_addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT);
-        raw_sock.bind(&bind_addr.into()).map_err(|e| e.to_string())?;
+        raw_sock
+            .bind(&bind_addr.into())
+            .map_err(|e| e.to_string())?;
 
         let std_sock: std::net::UdpSocket = raw_sock.into();
         let udp = Arc::new(UdpSocket::from_std(std_sock).map_err(|e| e.to_string())?);
@@ -146,8 +148,11 @@ impl DiscoveryEngine {
                         };
                         match msg {
                             DiscoveryMessage::Query { v } if v == PROTOCOL_VERSION => {
-                                let reply =
-                                    announcing_ref.lock().unwrap().as_ref().map(|s| s.to_message());
+                                let reply = announcing_ref
+                                    .lock()
+                                    .unwrap()
+                                    .as_ref()
+                                    .map(|s| s.to_message());
                                 if let Some(announce_msg) = reply {
                                     if let Ok(bytes) = serde_json::to_vec(&announce_msg) {
                                         let _ = udp_recv.send_to(&bytes, rinfo).await;
@@ -240,7 +245,11 @@ impl DiscoveryEngine {
             interval.tick().await;
             loop {
                 interval.tick().await;
-                let msg_opt = announcing_ref.lock().unwrap().as_ref().map(|s| s.to_message());
+                let msg_opt = announcing_ref
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|s| s.to_message());
                 let Some(msg) = msg_opt else { break };
                 let pref = pref_ref.lock().unwrap().clone();
                 send_broadcast(&sock, &msg, pref.as_deref()).await;
@@ -447,15 +456,11 @@ fn process_incoming_message(
             let mut map = hosts_ref.lock().unwrap();
             if !map.contains_key(&id) && map.len() >= MAX_DISCOVERED_HOSTS {
                 // Remove a entrada mais antiga se atingir o teto, evitando crescimento ilimitado.
-                if let Some(oldest_id) = map
+                let oldest_id = map
                     .iter()
                     .min_by_key(|(_, h)| h.last_seen)
-                    .map(|(k, _)| k.clone())
-                {
-                    map.remove(&oldest_id);
-                } else {
-                    return None;
-                }
+                    .map(|(k, _)| k.clone())?;
+                map.remove(&oldest_id);
             }
             map.insert(id, host);
             Some(snapshot_sorted(&map))

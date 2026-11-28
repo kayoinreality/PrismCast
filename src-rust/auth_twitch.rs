@@ -81,7 +81,9 @@ pub fn validate_stream_key(platform: PlatformId, raw_key: &str) -> Result<Option
                     .expect("valid youtube key regex")
             });
             if !re.is_match(key) {
-                return Err("A chave do YouTube tem o formato xxxx-xxxx-xxxx-xxxx-xxxx.".to_string());
+                return Err(
+                    "A chave do YouTube tem o formato xxxx-xxxx-xxxx-xxxx-xxxx.".to_string()
+                );
             }
         }
         PlatformId::Kick => {
@@ -299,7 +301,10 @@ impl TwitchDeviceLoginManager {
             .await;
 
         let mut guard = self.active_cancel.lock().await;
-        if guard.as_ref().is_some_and(|t| t.is_cancelled() || token.is_cancelled()) {
+        if guard
+            .as_ref()
+            .is_some_and(|t| t.is_cancelled() || token.is_cancelled())
+        {
             // Limpa apenas se for o token desta tentativa.
             *guard = None;
         } else {
@@ -375,7 +380,9 @@ impl TwitchDeviceLoginManager {
         let mut interval = Duration::from_secs(device.interval.max(1));
         let token_res: TokenResponse = loop {
             if Instant::now() >= deadline {
-                return Err(AuthError::Rejected("O código expirou. Tente de novo.".to_string()));
+                return Err(AuthError::Rejected(
+                    "O código expirou. Tente de novo.".to_string(),
+                ));
             }
             tokio::select! {
                 _ = cancel.cancelled() => return Err(AuthError::Cancelled),
@@ -415,7 +422,9 @@ impl TwitchDeviceLoginManager {
                     continue;
                 }
                 "access_denied" => {
-                    return Err(AuthError::Rejected("Você recusou o acesso na Twitch.".to_string()));
+                    return Err(AuthError::Rejected(
+                        "Você recusou o acesso na Twitch.".to_string(),
+                    ));
                 }
                 other => {
                     let detail = if other.is_empty() {
@@ -451,7 +460,9 @@ impl TwitchDeviceLoginManager {
             .data
             .into_iter()
             .next()
-            .ok_or_else(|| AuthError::Rejected("A Twitch não devolveu os dados da conta.".to_string()))?;
+            .ok_or_else(|| {
+                AuthError::Rejected("A Twitch não devolveu os dados da conta.".to_string())
+            })?;
 
         let key_res = tokio::select! {
             _ = cancel.cancelled() => return Err(AuthError::Cancelled),
@@ -596,9 +607,14 @@ impl TwitchApi {
             }
         }
 
-        let refresh = self.vault.get_refresh_token(destination_id).ok_or_else(|| {
-            AuthError::NeedsLogin("O login da Twitch expirou. Entre de novo em Destinos.".to_string())
-        })?;
+        let refresh = self
+            .vault
+            .get_refresh_token(destination_id)
+            .ok_or_else(|| {
+                AuthError::NeedsLogin(
+                    "O login da Twitch expirou. Entre de novo em Destinos.".to_string(),
+                )
+            })?;
 
         let cid = resolve_client_id(custom_client_id);
         let res = self
@@ -628,8 +644,12 @@ impl TwitchApi {
             self.vault
                 .set_refresh_token(destination_id, Some(next_refresh));
         }
-        self.remember_access_token(destination_id, &json.access_token, json.expires_in.unwrap_or(3600))
-            .await;
+        self.remember_access_token(
+            destination_id,
+            &json.access_token,
+            json.expires_in.unwrap_or(3600),
+        )
+        .await;
         Ok(json.access_token)
     }
 
@@ -660,7 +680,10 @@ impl TwitchApi {
             if let Some(json_body) = body {
                 req = req.json(json_body);
             }
-            let res = req.send().await.map_err(|e| AuthError::Network(e.to_string()))?;
+            let res = req
+                .send()
+                .await
+                .map_err(|e| AuthError::Network(e.to_string()))?;
             if res.status().as_u16() == 401 && attempt == 0 {
                 *self.cached.lock().await = None;
                 continue;
@@ -731,7 +754,13 @@ impl TwitchApi {
                 .own_broadcaster_id(destination_id, account, custom_client_id)
                 .await;
         }
-        if let Some(cached) = self.broadcaster_cache.lock().await.get(&normalized).cloned() {
+        if let Some(cached) = self
+            .broadcaster_cache
+            .lock()
+            .await
+            .get(&normalized)
+            .cloned()
+        {
             return Ok(cached);
         }
         let res = self
@@ -754,13 +783,14 @@ impl TwitchApi {
             .json()
             .await
             .map_err(|e| AuthError::Network(e.to_string()))?;
-        let id = users
-            .data
-            .into_iter()
-            .next()
-            .map(|u| u.id)
-            .ok_or_else(|| AuthError::Rejected(format!("Canal #{normalized} não encontrado.")))?;
-        self.broadcaster_cache.lock().await.insert(normalized, id.clone());
+        let id =
+            users.data.into_iter().next().map(|u| u.id).ok_or_else(|| {
+                AuthError::Rejected(format!("Canal #{normalized} não encontrado."))
+            })?;
+        self.broadcaster_cache
+            .lock()
+            .await
+            .insert(normalized, id.clone());
         Ok(id)
     }
 
@@ -1007,7 +1037,8 @@ fn parse_helix_chat_parts(
             .map(|s| s.iter().any(|x| x == SCOPE_CHAT))
             .unwrap_or(false);
         let lower = server_msg.to_lowercase();
-        let looks_like_scope = !has_scope || lower.contains("missing scope") || lower.contains("insufficient");
+        let looks_like_scope =
+            !has_scope || lower.contains("missing scope") || lower.contains("insufficient");
         if looks_like_scope {
             return TwitchActionResult {
                 ok: false,
@@ -1078,7 +1109,10 @@ mod tests {
 
     #[test]
     fn test_validate_stream_key_platforms() {
-        assert_eq!(validate_stream_key(PlatformId::Twitch, "   ").unwrap(), None);
+        assert_eq!(
+            validate_stream_key(PlatformId::Twitch, "   ").unwrap(),
+            None
+        );
         assert!(validate_stream_key(PlatformId::Twitch, "live_123456_AbCdEfGh12345678").is_ok());
         assert!(validate_stream_key(PlatformId::Twitch, "live_twitch_abc").is_err());
         assert!(validate_stream_key(PlatformId::Twitch, "live_123456_abc def1234567890").is_err());

@@ -65,7 +65,8 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_file_name(format!("{file_name}.tmp"));
 
     let mut file = File::create(&tmp).map_err(|e| format!("create tmp: {e}"))?;
-    file.write_all(bytes).map_err(|e| format!("write tmp: {e}"))?;
+    file.write_all(bytes)
+        .map_err(|e| format!("write tmp: {e}"))?;
     file.sync_all().map_err(|e| format!("sync tmp: {e}"))?;
     drop(file);
 
@@ -169,7 +170,10 @@ impl SecretVault {
                 #[cfg(windows)]
                 {
                     let encrypted = dpapi_protect(plain.as_bytes())?;
-                    guard.insert(name.to_string(), format!("dpapi:{}", BASE64.encode(encrypted)));
+                    guard.insert(
+                        name.to_string(),
+                        format!("dpapi:{}", BASE64.encode(encrypted)),
+                    );
                 }
                 #[cfg(any(
                     target_os = "linux",
@@ -466,10 +470,7 @@ fn migrate_v2_json(raw: &mut Map<String, Value>, vault: &SecretVault) -> bool {
                     if !key.is_empty() && !is_fake_v2_key(key) {
                         let _ = vault.set(&stream_key_secret(&dest.id), Some(key));
                         dest.has_key = true;
-                        dest.enabled = t
-                            .get("enabled")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false);
+                        dest.enabled = t.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
                     }
                     if let Some(url) = t.get("rtmpUrl").and_then(|v| v.as_str()) {
                         if !url.trim().is_empty() {
@@ -616,10 +617,16 @@ fn migrate_v2_json(raw: &mut Map<String, Value>, vault: &SecretVault) -> bool {
     // 4. Studio legado
     if let Some(studio_val) = raw.get("studio").cloned() {
         let mut studio = StudioCompositorSettings::default();
-        if let Some(b) = studio_val.get("dualOutputEnabled").and_then(|v| v.as_bool()) {
+        if let Some(b) = studio_val
+            .get("dualOutputEnabled")
+            .and_then(|v| v.as_bool())
+        {
             studio.dual_output_enabled = b;
         }
-        if let Some(sec) = studio_val.get("replayBufferSeconds").and_then(|v| v.as_u64()) {
+        if let Some(sec) = studio_val
+            .get("replayBufferSeconds")
+            .and_then(|v| v.as_u64())
+        {
             studio.replay_buffer_seconds = sec as u32;
         }
         if let Ok(val) = serde_json::to_value(studio) {
@@ -753,7 +760,10 @@ impl SettingsStore {
                 let migrated = migrate_v2_json(&mut map, &vault);
                 let parsed = serde_json::from_value::<AppSettings>(Value::Object(map))
                     .unwrap_or_else(|_| fresh_settings());
-                (validate_and_normalize(parsed, &vault), migrated || !path.exists())
+                (
+                    validate_and_normalize(parsed, &vault),
+                    migrated || !path.exists(),
+                )
             }
             _ => (fresh_settings(), false),
         };
@@ -1000,7 +1010,11 @@ mod tests {
         assert!(!yt.enabled);
 
         // Cena de demo removida, cena do usuário mantida
-        assert!(s.scenes.scenes.iter().all(|sc| sc.id != "scene-gameplay-cam"));
+        assert!(s
+            .scenes
+            .scenes
+            .iter()
+            .all(|sc| sc.id != "scene-gameplay-cam"));
         assert!(s.scenes.scenes.iter().any(|sc| sc.id == "user-scene-1"));
 
         // Garante que nenhuma streamKey foi gravada em texto plano no settings.json

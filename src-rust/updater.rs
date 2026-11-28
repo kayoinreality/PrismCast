@@ -271,8 +271,8 @@ fn select_asset_for_kind(
 
 pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
     use std::io::Read;
-    let mut file =
-        std::fs::File::open(path).map_err(|e| format!("Falha ao abrir arquivo para SHA-256: {e}"))?;
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("Falha ao abrir arquivo para SHA-256: {e}"))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -294,7 +294,10 @@ pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
 }
 
 fn sanitize_filename(name: &str) -> String {
-    let base = name.rsplit(['/', '\\']).next().unwrap_or("prismcast-update");
+    let base = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("prismcast-update");
     let clean: String = base
         .chars()
         .map(|c| {
@@ -450,7 +453,10 @@ impl UpdateManager {
         on_status(&checking);
 
         let url = if include_prereleases {
-            format!("https://api.github.com/repos/{}/releases?per_page=10", self.repo)
+            format!(
+                "https://api.github.com/repos/{}/releases?per_page=10",
+                self.repo
+            )
         } else {
             format!("https://api.github.com/repos/{}/releases/latest", self.repo)
         };
@@ -480,7 +486,9 @@ impl UpdateManager {
             let err_st = self.update_status(|st| {
                 st.state = UpdateState::Error;
                 st.last_checked_at = Some(now_ms());
-                st.error = Some(format!("GitHub retornou HTTP {code} ao verificar atualizações."));
+                st.error = Some(format!(
+                    "GitHub retornou HTTP {code} ao verificar atualizações."
+                ));
             });
             on_status(&err_st);
             return err_st;
@@ -488,7 +496,9 @@ impl UpdateManager {
 
         let release: Option<GithubRelease> = if include_prereleases {
             match resp.json::<Vec<GithubRelease>>().await {
-                Ok(list) => list.into_iter().find(|r| !r.draft && (include_prereleases || !r.prerelease)),
+                Ok(list) => list
+                    .into_iter()
+                    .find(|r| !r.draft && (include_prereleases || !r.prerelease)),
                 Err(e) => {
                     let err_st = self.update_status(|st| {
                         st.state = UpdateState::Error;
@@ -615,15 +625,14 @@ impl UpdateManager {
         if cur.state == UpdateState::Downloading || cur.state == UpdateState::Installing {
             return cur;
         }
-        if cur.state == UpdateState::Ready {
-            if cur
+        if cur.state == UpdateState::Ready
+            && cur
                 .downloaded_path
                 .as_deref()
                 .map(|p| Path::new(p).exists())
                 .unwrap_or(false)
-            {
-                return cur;
-            }
+        {
+            return cur;
         }
         let Some(asset) = cur.asset.clone() else {
             let err_st = self.update_status(|st| {
@@ -828,7 +837,9 @@ impl UpdateManager {
             let _ = tokio::fs::remove_file(&part_path).await;
             let err_st = self.update_status(|st| {
                 st.state = UpdateState::Error;
-                st.error = Some(format!("Não foi possível salvar arquivo de atualização: {e}"));
+                st.error = Some(format!(
+                    "Não foi possível salvar arquivo de atualização: {e}"
+                ));
             });
             on_status(&err_st);
             return err_st;
@@ -878,7 +889,8 @@ impl UpdateManager {
             let err_st = self.update_status(|st| {
                 st.state = UpdateState::Available;
                 st.downloaded_path = None;
-                st.error = Some("Arquivo de atualização foi removido antes da instalação.".to_string());
+                st.error =
+                    Some("Arquivo de atualização foi removido antes da instalação.".to_string());
             });
             on_status(&err_st);
             return InstallOutcome {
@@ -1021,12 +1033,14 @@ fn launch_update_handoff(kind: InstallKind, downloaded: &Path) -> Result<Install
         if kind == InstallKind::LinuxAppImage {
             if let Some(appimage_os) = std::env::var_os("APPIMAGE") {
                 let target = PathBuf::from(appimage_os);
-                let _ = std::fs::set_permissions(downloaded, std::fs::Permissions::from_mode(0o755));
+                let _ =
+                    std::fs::set_permissions(downloaded, std::fs::Permissions::from_mode(0o755));
                 if std::fs::rename(downloaded, &target).is_err() {
                     std::fs::copy(downloaded, &target)
                         .map_err(|e| format!("Falha ao substituir AppImage: {e}"))?;
                     let _ = std::fs::remove_file(downloaded);
-                    let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+                    let _ =
+                        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
                 }
                 std::process::Command::new(&target)
                     .spawn()
@@ -1040,7 +1054,9 @@ fn launch_update_handoff(kind: InstallKind, downloaded: &Path) -> Result<Install
         }
 
         let target_dir = downloaded.parent().unwrap_or_else(|| Path::new("/tmp"));
-        let _ = std::process::Command::new("xdg-open").arg(target_dir).spawn();
+        let _ = std::process::Command::new("xdg-open")
+            .arg(target_dir)
+            .spawn();
         return Ok(InstallOutcome {
             ok: true,
             should_exit: false,
@@ -1105,7 +1121,8 @@ mod tests {
         let sums = parse_sha256_sums(&manifest);
         assert_eq!(sums.len(), 2);
         assert_eq!(
-            sums.get("PrismCast-Studio_2.5.1_x64-setup.exe").map(String::as_str),
+            sums.get("PrismCast-Studio_2.5.1_x64-setup.exe")
+                .map(String::as_str),
             Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         );
 
@@ -1127,13 +1144,20 @@ mod tests {
             },
         ];
 
-        let win_inst = select_asset_for_kind(&assets, InstallKind::WindowsInstaller, &sums).unwrap();
+        let win_inst =
+            select_asset_for_kind(&assets, InstallKind::WindowsInstaller, &sums).unwrap();
         assert_eq!(win_inst.name, "PrismCast-Studio_2.5.1_x64-setup.exe");
         assert!(win_inst.sha256.is_some());
 
         let win_port = select_asset_for_kind(&assets, InstallKind::WindowsPortable, &sums).unwrap();
-        assert_eq!(win_port.name, "PrismCast-Studio-2.5.1-windows-x64-portable.exe");
-        assert_eq!(win_port.sha256.as_deref(), Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+        assert_eq!(
+            win_port.name,
+            "PrismCast-Studio-2.5.1-windows-x64-portable.exe"
+        );
+        assert_eq!(
+            win_port.sha256.as_deref(),
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        );
 
         let linux_app = select_asset_for_kind(&assets, InstallKind::LinuxAppImage, &sums).unwrap();
         assert_eq!(linux_app.name, "PrismCast-Studio_2.5.1_amd64.AppImage");
@@ -1141,10 +1165,8 @@ mod tests {
 
     #[test]
     fn test_compute_file_sha256() {
-        let path = std::env::temp_dir().join(format!(
-            "prismcast-sha-test-{}.bin",
-            uuid::Uuid::new_v4()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("prismcast-sha-test-{}.bin", uuid::Uuid::new_v4()));
         std::fs::write(&path, b"prismcast-update").unwrap();
         let hash = compute_file_sha256(&path).unwrap();
         let _ = std::fs::remove_file(&path);

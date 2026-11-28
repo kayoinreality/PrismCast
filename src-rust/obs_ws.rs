@@ -244,7 +244,12 @@ pub fn transition_type_metadata(
 ) -> (&'static str, &'static str, &'static str, bool) {
     match t {
         TransitionType::Cut => ("Cut", "cut_transition", "prismcast-transition-cut", true),
-        TransitionType::Fade => ("Fade", "fade_transition", "prismcast-transition-fade", false),
+        TransitionType::Fade => (
+            "Fade",
+            "fade_transition",
+            "prismcast-transition-fade",
+            false,
+        ),
         TransitionType::FadeToBlack => (
             "Fade to Black",
             "fade_to_color_transition",
@@ -285,10 +290,7 @@ pub fn transition_type_to_obs_name(t: TransitionType) -> &'static str {
 
 /// Parses an OBS transition name (display name, kebab-case, or snake_case) into [`TransitionType`].
 pub fn obs_name_to_transition_type(name: &str) -> Option<TransitionType> {
-    let norm = name
-        .trim()
-        .to_ascii_lowercase()
-        .replace(['_', ' '], "-");
+    let norm = name.trim().to_ascii_lowercase().replace(['_', ' '], "-");
     match norm.as_str() {
         "cut" | "cut-transition" => Some(TransitionType::Cut),
         "fade" | "fade-transition" => Some(TransitionType::Fade),
@@ -346,11 +348,16 @@ pub fn source_type_to_obs_input_kind(st: SourceType) -> &'static str {
 }
 
 /// Maps a PrismCast [`AudioChannelKind`] to `(inputKind, unversionedInputKind)`.
-pub fn audio_channel_kind_to_obs_input_kind(kind: AudioChannelKind) -> (&'static str, &'static str) {
+pub fn audio_channel_kind_to_obs_input_kind(
+    kind: AudioChannelKind,
+) -> (&'static str, &'static str) {
     match kind {
         AudioChannelKind::Desktop => ("wasapi_output_capture", "wasapi_output_capture"),
         AudioChannelKind::Mic => ("wasapi_input_capture", "wasapi_input_capture"),
-        AudioChannelKind::App => ("wasapi_process_output_capture", "wasapi_process_output_capture"),
+        AudioChannelKind::App => (
+            "wasapi_process_output_capture",
+            "wasapi_process_output_capture",
+        ),
         AudioChannelKind::PartyVoice => ("wasapi_input_capture", "wasapi_input_capture"),
     }
 }
@@ -981,7 +988,10 @@ pub trait ObsControlHost: Send + Sync + 'static {
         &self,
         transition_name: String,
     ) -> ObsFuture<'_, ObsResult<ObsCurrentTransition>>;
-    fn set_current_scene_transition_duration(&self, duration_ms: u32) -> ObsFuture<'_, ObsResult<()>>;
+    fn set_current_scene_transition_duration(
+        &self,
+        duration_ms: u32,
+    ) -> ObsFuture<'_, ObsResult<()>>;
 
     // -- Inputs (Audio Channels)
     fn get_input_list(
@@ -1345,12 +1355,13 @@ async fn dispatch_obs_request(
                 matches.get(search_offset as usize).copied()
             } else {
                 let back = search_offset.unsigned_abs() as usize;
-                matches.len().checked_sub(back).and_then(|idx| matches.get(idx).copied())
+                matches
+                    .len()
+                    .checked_sub(back)
+                    .and_then(|idx| matches.get(idx).copied())
             };
             let item = chosen.ok_or_else(|| {
-                ObsRequestError::resource_not_found(format!(
-                    "Scene item '{source_name}' not found"
-                ))
+                ObsRequestError::resource_not_found(format!("Scene item '{source_name}' not found"))
             })?;
             Ok(Some(json!({ "sceneItemId": item.scene_item_id })))
         }
@@ -1474,14 +1485,16 @@ async fn dispatch_obs_request(
                     .as_f64()
                     .ok_or_else(|| ObsRequestError::invalid_field_type("inputVolumeDb"))?;
                 if !db.is_finite() {
-                    return Err(ObsRequestError::out_of_range("inputVolumeDb must be finite"));
+                    return Err(ObsRequestError::out_of_range(
+                        "inputVolumeDb must be finite",
+                    ));
                 }
                 db.clamp(MIN_DB as f64, MAX_DB as f64)
             } else if let Some(v_mul) = data.get("inputVolumeMul") {
                 let mul = v_mul
                     .as_f64()
                     .ok_or_else(|| ObsRequestError::invalid_field_type("inputVolumeMul"))?;
-                if !mul.is_finite() || mul < 0.0 || mul > 20.0 {
+                if !mul.is_finite() || !(0.0..=20.0).contains(&mul) {
                     return Err(ObsRequestError::out_of_range(
                         "inputVolumeMul must be between 0.0 and 20.0",
                     ));
@@ -1627,11 +1640,7 @@ impl Drop for ClientCountGuard {
     }
 }
 
-async fn send_json(
-    tx: &mpsc::Sender<Message>,
-    counters: &SessionCounters,
-    value: &Value,
-) -> bool {
+async fn send_json(tx: &mpsc::Sender<Message>, counters: &SessionCounters, value: &Value) -> bool {
     let Ok(raw) = serde_json::to_string(value) else {
         return false;
     };
@@ -1768,8 +1777,12 @@ async fn handle_client_connection(
                     break false;
                 };
                 if op != OP_IDENTIFY {
-                    send_close_code(&tx, CLOSE_NOT_IDENTIFIED, "Must identify before sending messages")
-                        .await;
+                    send_close_code(
+                        &tx,
+                        CLOSE_NOT_IDENTIFIED,
+                        "Must identify before sending messages",
+                    )
+                    .await;
                     break false;
                 }
                 let Some(d) = val.get("d") else {
@@ -1794,12 +1807,8 @@ async fn handle_client_connection(
                     let provided = d.get("authentication").and_then(|v| v.as_str());
                     let expected = expected_auth.as_deref().unwrap_or("");
                     if !verify_obs_auth(expected, provided) {
-                        send_close_code(
-                            &tx,
-                            CLOSE_AUTHENTICATION_FAILED,
-                            "Authentication failed",
-                        )
-                        .await;
+                        send_close_code(&tx, CLOSE_AUTHENTICATION_FAILED, "Authentication failed")
+                            .await;
                         break false;
                     }
                 }
@@ -1989,9 +1998,7 @@ async fn handle_client_connection(
                                 dispatch_obs_request(&host, &counters, sub_type, sub_data).await
                             };
                             let failed = outcome.is_err();
-                            results.push(make_request_response_payload(
-                                sub_type, &sub_id, outcome,
-                            ));
+                            results.push(make_request_response_payload(sub_type, &sub_id, outcome));
                             if failed && halt_on_failure {
                                 break;
                             }
@@ -2135,7 +2142,9 @@ impl ObsWsServerHandle {
             Err(err) => {
                 self.running = false;
                 self.bound_port = config.port;
-                self.error = Some(format!("Falha ao abrir obs-websocket em {bind_addr}: {err}"));
+                self.error = Some(format!(
+                    "Falha ao abrir obs-websocket em {bind_addr}: {err}"
+                ));
                 return self.status();
             }
         };
@@ -2409,7 +2418,11 @@ mod tests {
 
         fn trigger_hotkey_by_name(&self, hotkey_name: String) -> ObsFuture<'_, ObsResult<()>> {
             Box::pin(async move {
-                self.state.lock().unwrap().triggered_hotkeys.push(hotkey_name);
+                self.state
+                    .lock()
+                    .unwrap()
+                    .triggered_hotkeys
+                    .push(hotkey_name);
                 Ok(())
             })
         }
@@ -2847,8 +2860,14 @@ mod tests {
         assert_eq!(format_obs_timecode(3_723_456), "01:02:03.456");
         assert!((db_to_mul(0.0) - 1.0).abs() < 1e-6);
         assert!((mul_to_db(1.0) - 0.0).abs() < 1e-6);
-        assert_eq!(obs_name_to_transition_type("Fade to Black"), Some(TransitionType::FadeToBlack));
-        assert_eq!(obs_name_to_transition_type("luma-wipe"), Some(TransitionType::LumaWipe));
+        assert_eq!(
+            obs_name_to_transition_type("Fade to Black"),
+            Some(TransitionType::FadeToBlack)
+        );
+        assert_eq!(
+            obs_name_to_transition_type("luma-wipe"),
+            Some(TransitionType::LumaWipe)
+        );
     }
 
     #[tokio::test]
@@ -2949,7 +2968,10 @@ mod tests {
             assert_eq!(ver["d"]["requestId"], "req-ver");
             assert_eq!(ver["d"]["requestStatus"]["result"], true);
             assert_eq!(ver["d"]["requestStatus"]["code"], STATUS_SUCCESS);
-            assert_eq!(ver["d"]["responseData"]["obsWebSocketVersion"], OBS_WS_PROTOCOL_VERSION);
+            assert_eq!(
+                ver["d"]["responseData"]["obsWebSocketVersion"],
+                OBS_WS_PROTOCOL_VERSION
+            );
 
             // GetSceneList
             ws.send(Message::Text(
@@ -2963,8 +2985,17 @@ mod tests {
             .await
             .unwrap();
             let scenes = read_until_op(&mut ws, OP_REQUEST_RESPONSE).await;
-            assert_eq!(scenes["d"]["responseData"]["currentProgramSceneName"], "Gameplay");
-            assert_eq!(scenes["d"]["responseData"]["scenes"].as_array().unwrap().len(), 2);
+            assert_eq!(
+                scenes["d"]["responseData"]["currentProgramSceneName"],
+                "Gameplay"
+            );
+            assert_eq!(
+                scenes["d"]["responseData"]["scenes"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                2
+            );
 
             // SetCurrentProgramScene -> also triggers CurrentProgramSceneChanged Op 5 event
             ws.send(Message::Text(

@@ -2,13 +2,25 @@
   <img src="build/icon.svg" alt="PrismCast Studio" width="64" height="64" />
 </p>
 
-# PrismCast Studio (`v3.2.0`)
+# PrismCast Studio (`v3.3.0`)
 
-Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 24`)** para **Windows e Linux** — **sem Tauri, sem WebView2, sem Electron e sem popups de navegador**. Monta cenas com captura nativa direta de telas, janelas e imagens em saída dupla (**16:9 + 9:16**), transmite simultaneamente para **Twitch, YouTube, Kick, TikTok e RTMP/RTMPS próprio** com controle dinâmico de bitrate (ABR), compartilha a tela em **LAN P2P de baixíssima latência** e entrega recursos de produção profissional — GPU zero-copy, isolamento de áudio por aplicativo, plugins VST3/CLAP, câmera virtual nativa, transições personalizadas e servidor `obs-websocket` v5 para Stream Deck.
+Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 30`)** para **Windows e Linux** — **sem Tauri, sem WebView2, sem Electron e sem popups de navegador**. Monta cenas com captura nativa direta de telas, janelas e imagens em saída dupla (**16:9 + 9:16**), transmite simultaneamente para **Twitch, YouTube, Kick, TikTok e RTMP/RTMPS próprio** com controle dinâmico de bitrate (ABR), compartilha a tela em **LAN P2P de baixíssima latência** e entrega recursos de produção profissional — GPU zero-copy, isolamento de áudio por aplicativo, plugins VST3/CLAP, câmera virtual nativa, transições personalizadas e servidor `obs-websocket` v5 para Stream Deck.
 
 ---
 
 ![PrismCast Studio v3.2 — tema Prism Carbon](docs/screenshots/studio-prism-carbon.png)
+
+## O que mudou na `v3.3.0`
+
+- **Paleta de comandos `Ctrl+K`** com busca sem acentos, e **atalhos 1–9** para trocar de cena.
+- **Loudness ITU-R BS.1770** (LUFS momentâneo e de curto prazo) na faixa **Saída** do mixer e na barra de status, mais **pico retido** nos medidores.
+- **Arrastar para reordenar** cenas e fontes; **assistente de primeiro uso** (tela → microfone → destino).
+- **Idioma pt-BR / English** em tempo real e **desfoque real na GPU** do `egui-prismglass`.
+- Motor: **`wgpu` 30 unificado**, status ao vivo por **eventos**, módulos `panels/` e `rpc/`, `fmt`/`clippy` no CI e **snapshots de UI** com `egui_kittest`.
+
+| Paleta `Ctrl+K` | Assistente de primeiro uso | English · Prism Glass Dark |
+| :---: | :---: | :---: |
+| ![Paleta de comandos](docs/screenshots/command-palette.png) | ![Assistente](docs/screenshots/onboarding.png) | ![English UI](docs/screenshots/studio-english-glass.png) |
 
 ## O que mudou na `v3.2.0` (UI Prism · `egui-prismglass` 0.3)
 
@@ -32,7 +44,7 @@ Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 24`)** para **Win
 
 ## O que mudou na `v3.0.0` (100% Rust Nativo)
 
-- **Adeus Tauri / WebView2 / `getDisplayMedia()`**: toda a interface desktop agora é renderizada diretamente na GPU via `eframe` + `egui` + `wgpu 24`, num binário 100% Rust.
+- **Adeus Tauri / WebView2 / `getDisplayMedia()`**: toda a interface desktop agora é renderizada diretamente na GPU via `eframe` + `egui` + `wgpu 30`, num binário 100% Rust.
 - **Captura 100% nativa sem popup, sem barra de compartilhamento e sem roubo de foco**:
   - **Windows**: monitores via **DXGI Desktop Duplication** (com fallback GDI automático) e janelas individuais diretamente por `HWND` via `PrintWindow(PW_RENDERFULLCONTENT)` — captura janelas aceleradas por hardware mesmo atrás do estúdio, sem jamais abrir popup de navegador, sem a barra `"http://tauri.localhost está compartilhando..."` e sem tirar o foco da edição.
   - **Miniaturas reais ao vivo**: o seletor de telas e janelas exibe prévias reais em alta nitidez de cada monitor e janela (filtrando janelas invisíveis e UWP *cloaked* via `DWMWA_CLOAKED`).
@@ -53,7 +65,7 @@ Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 24`)** para **Win
 
 ### Composição, Palco GPU & Captura Nativa
 - **Captura Nativa Direta (Zero WebView)**: captura GPU → GPU via **DXGI Desktop Duplication** (`D3D11_RESOURCE_MISC_SHARED`) e `PrintWindow(PW_RENDERFULLCONTENT)` no Windows, e **PipeWire / X11** no Linux, com auto-recuperação automática se um jogo/janela for reaberto.
-- **Compositor `wgpu 24`**: composição acelerada por shaders WGSL com telemetria em tempo real de FPS, render time p95 e backend ativo.
+- **Compositor `wgpu 30`**: composição acelerada por shaders WGSL com telemetria em tempo real de FPS, render time p95 e backend ativo.
 - **Palco editável nativo**: clique para selecionar, arraste para mover com snap magnético turquesa nas bordas/centro, redimensione pelos 4 cantos (`Shift` solta proporção, `Alt` recorta), ajuste fino nas setas, `Delete` remove, botão direito abre menu de contexto e **Desfazer** (`Ctrl+Z`).
 - **Fontes**: captura de tela, captura de janela (independente por fonte), imagem (PNG/JPG/WebP/GIF/BMP), cor sólida, texto, câmera e widget HTML.
 - **Saída dupla 16:9 + 9:16**: segundo canvas vertical para TikTok/Shorts com posicionamento e ordem Z independentes por cena.
@@ -106,16 +118,18 @@ src-rust/
 ├── native_ui/
 │   ├── mod.rs           # App nativo eframe + egui 0.37 + wgpu, atalhos, undo e eventos
 │   ├── theme.rs         # Temas Prism (egui-prismglass 0.3), Inter, cores de destaque e kit broadcast
-│   ├── icons.rs         # 46 ícones vetoriais nativos desenhados no Painter
+│   ├── icons.rs         # 48 ícones vetoriais nativos desenhados no Painter
+│   ├── palette.rs       # Paleta de comandos Ctrl+K (busca fuzzy sem acentos)
+│   ├── i18n.rs          # Catálogo pt-BR → en e troca de idioma em tempo real
 │   ├── stage.rs         # Palco GPU interativo (16:9, 9:16, Modo Estúdio, snap e recorte)
 │   ├── picker.rs        # Seletor nativo de telas e janelas com miniaturas reais ao vivo
-│   └── panels.rs        # Barra broadcast, GlassSidebar, docks (Cenas/Fontes/Mixer) e Ajustes
+│   └── panels/          # chrome (barras e trilho) · studio · docks · inspector · screens
 ├── native_capture.rs    # Pump nativo de captura (DXGI / PrintWindow / Imagens) + compositor
 ├── capture.rs           # Enumeração Win32/Linux, filtro DWMWA_CLOAKED e thumbnails reais
 ├── gpu_capture.rs       # Captura GPU zero-copy (DXGI Desktop Duplication / PipeWire DMA-BUF)
-├── gpu_compositor.rs    # Backend wgpu 24 + shaders WGSL + validação estática de shaders
+├── gpu_compositor.rs    # Backend wgpu 30 + shaders WGSL + validação estática de shaders
 ├── compositor.rs        # Compositor Dual Output + Stinger, Luma Wipe, Custom Shader e easing
-├── rpc.rs               # AppEngine autoritativo, ponte WebSocket binária e ObsControlHost
+├── rpc/                 # AppEngine autoritativo (mod.rs), servidor WebSocket (server.rs) e obs-websocket (obs_control.rs)
 ├── protocol.rs          # Contratos de rede, cenas, áudio, multichat e Schema v3
 ├── store.rs             # Persistência atômica, deep-merge, migrações e cofre de segredos
 ├── abr.rs / rtmp_publisher.rs / multistream.rs  # ABR, RTMP/RTMPS persistente e FFmpeg

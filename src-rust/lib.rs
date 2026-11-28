@@ -1,7 +1,7 @@
 //! PrismCast Studio — Core engine & 100% Native Rust Desktop Library (`prismcast_core`).
 //!
 //! Arquitetura 100% nativa em Rust (zero Tauri, zero WebView2, zero Electron):
-//! - `native_ui`: interface desktop nativa em `eframe` + `egui` + `wgpu 24` com visual
+//! - `native_ui`: interface desktop nativa em `eframe` + `egui` + `wgpu 30` com visual
 //!   Broadcast Carbon & Glassmorphism espectral.
 //! - `native_capture`: captura nativa direta de telas e janelas (DXGI / PrintWindow / PipeWire)
 //!   sem popups de navegador, sem barra de compartilhamento e sem roubar foco.
@@ -14,6 +14,19 @@
 //! - `audio_mixer` / `audio_runtime`: DSP 48kHz f32 estéreo, EQ 3 bandas, Ducking e VST3/CLAP.
 //! - `capture` / `gpu_capture` / `compositor` / `gpu_compositor`: captura nativa e composição `wgpu`.
 //! - `multistream` / `recorder` / `virtual_cam` / `obs_ws`: pipelines de broadcast profissional.
+
+// Lints de estilo aceitos conscientemente no motor: tipos de canais/callbacks longos,
+// construtores `new()` de DSP sem estado e variantes de enum de mensagens de UI.
+#![allow(
+    clippy::type_complexity,
+    clippy::new_without_default,
+    clippy::large_enum_variant,
+    clippy::field_reassign_with_default,
+    // Retornos explícitos em blocos `#[cfg(...)]` por plataforma e constante de hash GLSL clássica.
+    clippy::needless_return,
+    clippy::excessive_precision,
+    clippy::result_large_err
+)]
 
 pub mod abr;
 pub mod audio_mixer;

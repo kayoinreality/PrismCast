@@ -9,7 +9,10 @@ use std::collections::{HashMap, HashSet};
 /// tanto na Offer do Host quanto na Answer do Viewer.
 pub fn prefer_opus_stereo(sdp: &str, bitrate_bps: u32) -> String {
     let eol = if sdp.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut lines: Vec<String> = sdp.split('\n').map(|l| l.trim_end_matches('\r').to_string()).collect();
+    let mut lines: Vec<String> = sdp
+        .split('\n')
+        .map(|l| l.trim_end_matches('\r').to_string())
+        .collect();
 
     let mut opus_pt: Option<String> = None;
     let mut rtpmap_idx: Option<usize> = None;
@@ -206,7 +209,7 @@ pub fn apply_codec_preference(sdp: &str, preferred_codec: &str) -> String {
     let mut ordered_pts: Vec<String> = Vec::with_capacity(orig_pts.len());
     let mut used: HashSet<String> = HashSet::new();
 
-    for pt in primary_preferred.into_iter().chain(primary_rest.into_iter()) {
+    for pt in primary_preferred.into_iter().chain(primary_rest) {
         if used.insert(pt.clone()) {
             ordered_pts.push(pt.clone());
         }
@@ -348,7 +351,9 @@ impl StatsTracker {
         if let Some(frac) = sample.fraction_lost {
             out.loss_pct = (frac * 100.0).clamp(0.0, 100.0);
         } else if self.has_packet_sample {
-            let delta_pkts = sample.packets_sent_or_received.saturating_sub(self.prev_packets);
+            let delta_pkts = sample
+                .packets_sent_or_received
+                .saturating_sub(self.prev_packets);
             let delta_lost = (sample.packets_lost - self.prev_lost).max(0) as u64;
             let denom = if is_sender {
                 // No remetente, `packetsSent` já inclui todos os pacotes enviados (inclusive perdidos).
@@ -358,7 +363,8 @@ impl StatsTracker {
                 delta_pkts.saturating_add(delta_lost)
             };
             if denom > 0 {
-                out.loss_pct = ((delta_lost as f64 / denom as f64) * 100.0).clamp(0.0, 100.0) as f32;
+                out.loss_pct =
+                    ((delta_lost as f64 / denom as f64) * 100.0).clamp(0.0, 100.0) as f32;
             }
         }
 

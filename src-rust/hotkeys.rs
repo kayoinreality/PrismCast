@@ -188,13 +188,22 @@ fn parse_key_vk(raw: &str) -> Option<(u32, String)> {
 
 pub fn bindings_entries(bindings: &HotkeyBindings) -> [(HotkeyAction, &str); 6] {
     [
-        (HotkeyAction::ToggleMicMute, bindings.toggle_mic_mute.as_str()),
-        (HotkeyAction::ToggleSystemMute, bindings.toggle_system_mute.as_str()),
+        (
+            HotkeyAction::ToggleMicMute,
+            bindings.toggle_mic_mute.as_str(),
+        ),
+        (
+            HotkeyAction::ToggleSystemMute,
+            bindings.toggle_system_mute.as_str(),
+        ),
         (
             HotkeyAction::TogglePrivacyShield,
             bindings.toggle_privacy_shield.as_str(),
         ),
-        (HotkeyAction::SaveReplayClip, bindings.save_replay_clip.as_str()),
+        (
+            HotkeyAction::SaveReplayClip,
+            bindings.save_replay_clip.as_str(),
+        ),
         (
             HotkeyAction::ToggleVerticalPreview,
             bindings.toggle_vertical_preview.as_str(),
@@ -230,6 +239,7 @@ pub fn detect_conflicts(bindings: &HotkeyBindings) -> Vec<HotkeyConflict> {
 }
 
 enum HotkeyCmd {
+    #[cfg_attr(not(windows), allow(dead_code))]
     Update(HotkeyBindings),
     Stop,
 }
@@ -381,9 +391,8 @@ fn run_windows_hotkey_loop<F>(
             }
             let id = next_id;
             next_id += 1;
-            let ok = unsafe {
-                RegisterHotKey(None, id, HOT_KEY_MODIFIERS(mods.0), parsed.vk).is_ok()
-            };
+            let ok =
+                unsafe { RegisterHotKey(None, id, HOT_KEY_MODIFIERS(mods.0), parsed.vk).is_ok() };
             if ok {
                 reg.insert(id, action);
             }

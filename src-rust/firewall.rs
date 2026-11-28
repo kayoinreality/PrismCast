@@ -59,6 +59,7 @@ pub fn build_command(exec_path: &str) -> String {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Deserialize, Default)]
 struct WinProbeOutput {
     #[serde(default)]
@@ -67,6 +68,7 @@ struct WinProbeOutput {
     categories: serde_json::Value,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn json_to_string_list(val: &serde_json::Value) -> Vec<String> {
     match val {
         serde_json::Value::Array(arr) => arr
@@ -78,6 +80,7 @@ fn json_to_string_list(val: &serde_json::Value) -> Vec<String> {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn parse_win_probe(stdout: &str, exec_path: &str) -> Option<(bool, String)> {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
@@ -255,7 +258,9 @@ fn run_elevated_netsh(args: &str) -> Result<(), String> {
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
     use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED, HANDLE, HINSTANCE, HWND};
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_CANCELLED, HANDLE, HINSTANCE, HWND,
+    };
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
     use windows::Win32::UI::Shell::SEE_MASK_NOCLOSEPROCESS;
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -317,7 +322,10 @@ fn run_elevated_netsh(args: &str) -> Result<(), String> {
                         .to_string(),
                 );
             }
-            return Err(format!("Falha ao solicitar elevação UAC (código {}).", err.0));
+            return Err(format!(
+                "Falha ao solicitar elevação UAC (código {}).",
+                err.0
+            ));
         }
 
         if !sei.hProcess.is_invalid() {
@@ -392,7 +400,9 @@ mod tests {
     fn test_parse_linux_firewalls() {
         assert_eq!(parse_ufw_status("Status: inactive\n"), Some(true));
         assert_eq!(
-            parse_ufw_status("Status: active\n41234/udp ALLOW Anywhere\n41235/tcp ALLOW Anywhere\n"),
+            parse_ufw_status(
+                "Status: active\n41234/udp ALLOW Anywhere\n41235/tcp ALLOW Anywhere\n"
+            ),
             Some(true)
         );
         assert_eq!(
