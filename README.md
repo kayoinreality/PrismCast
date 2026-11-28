@@ -109,13 +109,13 @@ src-rust/
 │   ├── icons.rs         # 46 ícones vetoriais nativos desenhados no Painter
 │   ├── stage.rs         # Palco GPU interativo (16:9, 9:16, Modo Estúdio, snap e recorte)
 │   ├── picker.rs        # Seletor nativo de telas e janelas com miniaturas reais ao vivo
-│   └── panels.rs        # Barra broadcast, GlassSidebar, docks (Cenas/Fontes/Mixer) e Ajustes
+│   └── panels/          # chrome (barras e trilho) · studio · docks · inspector · screens
 ├── native_capture.rs    # Pump nativo de captura (DXGI / PrintWindow / Imagens) + compositor
 ├── capture.rs           # Enumeração Win32/Linux, filtro DWMWA_CLOAKED e thumbnails reais
 ├── gpu_capture.rs       # Captura GPU zero-copy (DXGI Desktop Duplication / PipeWire DMA-BUF)
 ├── gpu_compositor.rs    # Backend wgpu 24 + shaders WGSL + validação estática de shaders
 ├── compositor.rs        # Compositor Dual Output + Stinger, Luma Wipe, Custom Shader e easing
-├── rpc.rs               # AppEngine autoritativo, ponte WebSocket binária e ObsControlHost
+├── rpc/                 # AppEngine autoritativo (mod.rs), servidor WebSocket (server.rs) e obs-websocket (obs_control.rs)
 ├── protocol.rs          # Contratos de rede, cenas, áudio, multichat e Schema v3
 ├── store.rs             # Persistência atômica, deep-merge, migrações e cofre de segredos
 ├── abr.rs / rtmp_publisher.rs / multistream.rs  # ABR, RTMP/RTMPS persistente e FFmpeg

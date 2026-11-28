@@ -1,0 +1,780 @@
+//! Moldura do app: barra superior, barra de status, trilho lateral, modal de saída e toast.
+
+#[allow(unused_imports)]
+use super::*;
+
+// ------------------------------------------------------------------ Barra Superior
+
+pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    let prism = ui.ctx().prism_theme();
+
+    egui::Panel::top("prismcast_top_bar")
+        .exact_size(60.0)
+        .show_separator_line(false)
+        .frame(Frame::NONE.inner_margin(Margin {
+            left: GUTTER,
+            right: GUTTER,
+            top: GUTTER + 2,
+            bottom: 2,
+        }))
+        .show(ui, |ui| {
+            GlassPanel::new()
+                .padding(Margin::symmetric(12, 7))
+                .show(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        // Contexto: aba ativa › cena em edição
+                        theme::icon(
+                            ui,
+                            tab_icon(app.active_tab),
+                            16.0,
+                            prism.palette.text_secondary,
+                        );
+                        ui.label(theme::text(
+                            ui,
+                            tab_title(app.active_tab),
+                            14.0,
+                            FontWeight::Semibold,
+                            prism.palette.text_primary,
+                        ));
+                        if app.active_tab == NavTab::Studio {
+                            theme::icon(ui, Icon::ChevronRight, 12.0, prism.palette.text_muted);
+                            let scene = app
+                                .program_scene()
+                                .map(|s| s.name.clone())
+                                .unwrap_or_else(|| "Cena principal".into());
+                            ui.label(theme::text(
+                                ui,
+                                truncate(&scene, 26),
+                                13.0,
+                                FontWeight::Medium,
+                                prism.palette.text_secondary,
+                            ));
+                        }
+                        ui.add_space(10.0);
+                        theme::paint_tally_pill(
+                            ui,
+                            app.multistream.active,
+                            app.recorder.recording,
+                            live_uptime(app),
+                        );
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+
+                            // CTA principal
+                            let cta = if app.multistream.active {
+                                theme::button(
+                                    ui,
+                                    "Encerrar live",
+                                    BtnOpts::new(Btn::Danger).icon(Icon::Stop).height(32.0),
+                                )
+                            } else {
+                                theme::button(
+                                    ui,
+                                    "Entrar ao vivo",
+                                    BtnOpts::new(Btn::Tally).icon(Icon::Broadcast).height(32.0),
+                                )
+                            };
+                            if cta.clicked() {
+                                app.toggle_live();
+                            }
+
+                            let rec_label = if app.recorder.recording {
+                                theme::format_hms(app.recorder.recordingDurationSec)
+                            } else {
+                                "Gravar".to_string()
+                            };
+                            if theme::button(
+                                ui,
+                                &rec_label,
+                                BtnOpts::new(Btn::Secondary)
+                                    .icon(if app.recorder.recording {
+                                        Icon::Stop
+                                    } else {
+                                        Icon::Record
+                                    })
+                                    .selected(app.recorder.recording)
+                                    .height(32.0),
+                            )
+                            .on_hover_text("Gravação local MP4")
+                            .clicked()
+                            {
+                                app.toggle_recording();
+                            }
+
+                            if theme::button(
+                                ui,
+                                "Replay",
+                                BtnOpts::new(Btn::Ghost).icon(Icon::Replay).height(32.0),
+                            )
+                            .on_hover_text("Salvar os últimos segundos do Replay Buffer")
+                            .clicked()
+                            {
+                                app.save_replay();
+                            }
+
+                            theme::vsep(ui, &prism, 22.0);
+
+                            // Modos de visualização (alternâncias)
+                            let shield = app.settings.studio.privacy_shield_active;
+                            if theme::icon_button_ex(
+                                ui,
+                                Icon::Pause,
+                                "Tela de pausa (Volto já)",
+                                shield,
+                                30.0,
+                            )
+                            .clicked()
+                            {
+                                app.settings.studio.privacy_shield_active = !shield;
+                                app.persist_studio();
+                            }
+                            let dual = app.settings.studio.dual_output_enabled;
+                            if theme::icon_button_ex(
+                                ui,
+                                Icon::Vertical,
+                                "Saída dupla vertical 9:16 (TikTok / Shorts)",
+                                dual,
+                                30.0,
+                            )
+                            .clicked()
+                            {
+                                app.settings.studio.dual_output_enabled = !dual;
+                                if !app.settings.studio.dual_output_enabled {
+                                    app.edit_vertical = false;
+                                }
+                                app.persist_studio();
+                            }
+                            let sm = app.settings.scenes.studio_mode;
+                            if theme::icon_button_ex(
+                                ui,
+                                Icon::Columns,
+                                "Modo estúdio: prévia editável + programa",
+                                sm,
+                                30.0,
+                            )
+                            .clicked()
+                            {
+                                app.settings.scenes.studio_mode = !sm;
+                                if app.settings.scenes.studio_mode
+                                    && app.settings.scenes.preview_scene_id.is_empty()
+                                {
+                                    app.settings.scenes.preview_scene_id =
+                                        app.settings.scenes.active_scene_id.clone();
+                                }
+                                app.persist_scenes();
+                            }
+                        });
+                    });
+                });
+        });
+}
+
+// ------------------------------------------------------------------ Barra de Status
+
+pub(crate) fn show_status_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    if !app.settings.ui_appearance.show_status_bar {
+        return;
+    }
+    let prism = ui.ctx().prism_theme();
+    egui::Panel::bottom("prismcast_status_bar")
+        .exact_size(30.0)
+        .show_separator_line(false)
+        .frame(Frame::NONE.inner_margin(Margin {
+            left: GUTTER + 4,
+            right: GUTTER + 4,
+            top: 2,
+            bottom: 6,
+        }))
+        .show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let t = &app.telemetry;
+                let fps = if t.compositor_fps > 0.1 {
+                    t.compositor_fps
+                } else {
+                    app.settings.studio.fps as f32
+                };
+                let fps_ok = t.target_fps == 0 || fps >= t.target_fps as f32 * 0.95;
+                theme::status_dot(
+                    ui,
+                    if fps_ok {
+                        theme::METER_OK
+                    } else {
+                        theme::METER_WARN
+                    },
+                    false,
+                );
+                theme::stat(ui, "", &format!("{fps:.0} fps"), prism.palette.text_primary);
+                ui.add_space(8.0);
+                theme::stat(
+                    ui,
+                    "Render",
+                    &format!("{:.1} ms", t.render_ms_p95),
+                    prism.palette.text_secondary,
+                );
+                ui.add_space(8.0);
+                theme::stat(
+                    ui,
+                    "Perdidos",
+                    &t.dropped_frames.to_string(),
+                    if t.dropped_frames > 0 {
+                        theme::METER_WARN
+                    } else {
+                        prism.palette.text_secondary
+                    },
+                );
+                if app.multistream.active {
+                    ui.add_space(8.0);
+                    let kbps = if t.encode_bitrate_kbps > 0 {
+                        t.encode_bitrate_kbps
+                    } else {
+                        app.multistream
+                            .destinations
+                            .iter()
+                            .map(|d| d.bitrate_kbps)
+                            .sum()
+                    };
+                    theme::stat(
+                        ui,
+                        "Bitrate",
+                        &format!("{kbps} kbps"),
+                        prism.palette.text_secondary,
+                    );
+                    if t.abr_active {
+                        theme::chip(ui, "ABR", prism.palette.accent);
+                    }
+                }
+                let encoder = if !t.encoder.is_empty() {
+                    t.encoder.clone()
+                } else {
+                    app.multistream.encoder.clone()
+                };
+                if !encoder.is_empty() {
+                    ui.add_space(8.0);
+                    theme::stat(
+                        ui,
+                        "Encoder",
+                        &encoder.to_uppercase(),
+                        prism.palette.text_secondary,
+                    );
+                }
+                ui.add_space(8.0);
+                let backend = if app.gpu_status.compositor_backend.is_empty() {
+                    "wgpu".to_string()
+                } else {
+                    app.gpu_status.compositor_backend.clone()
+                };
+                theme::stat(ui, "GPU", &backend, prism.palette.text_secondary);
+                if app.gpu_status.zero_copy_active || t.zero_copy_active {
+                    theme::chip(ui, "ZERO-COPY", theme::METER_OK);
+                }
+                if t.audio_runtime_active {
+                    ui.add_space(8.0);
+                    theme::stat(ui, "Áudio", "48 kHz", prism.palette.text_secondary);
+                }
+                if app.virtual_cam.active {
+                    theme::chip(ui, "VCam", prism.palette.accent);
+                }
+                if t.external_clients > 0 {
+                    ui.add_space(8.0);
+                    theme::stat(
+                        ui,
+                        "Stream Deck",
+                        &t.external_clients.to_string(),
+                        prism.palette.text_secondary,
+                    );
+                }
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(theme::num_text(
+                        ui,
+                        format!("v{}", env!("CARGO_PKG_VERSION")),
+                        11.0,
+                        FontWeight::Regular,
+                        prism.palette.text_muted,
+                    ));
+                    if app.lan_hosting {
+                        ui.add_space(8.0);
+                        theme::chip(ui, "LAN host", theme::SPEC_BLUE);
+                    }
+                });
+            });
+        });
+}
+
+// ------------------------------------------------------------------ Trilho Lateral (GlassSidebar)
+
+/// Item de navegação com ícone vetorial, rótulo Inter e badge opcional.
+pub(crate) fn nav_item(
+    ui: &mut Ui,
+    ic: Icon,
+    label: &str,
+    selected: bool,
+    badge: Option<&str>,
+    collapsed: bool,
+) -> egui::Response {
+    let prism = ui.ctx().prism_theme();
+    let h = 34.0;
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), h), egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let p = ui.painter();
+    let cr =
+        egui::CornerRadius::same((prism.radius.md * prism.radius_scale).clamp(4.0, 12.0) as u8);
+    if selected {
+        let fill = if prism.surface_style.is_prism() {
+            prism.neutrals.selected
+        } else {
+            theme::selected_card_tint(&prism)
+        };
+        p.rect_filled(rect, cr, fill);
+    } else if resp.hovered() {
+        p.rect_filled(rect, cr, theme::hover_fill(&prism));
+    }
+    let icon_col = if selected {
+        prism.palette.accent
+    } else {
+        prism.palette.text_secondary
+    };
+    let icon_x = if collapsed {
+        rect.center().x - 8.0
+    } else {
+        rect.left() + 10.0
+    };
+    let ir =
+        egui::Rect::from_min_size(egui::pos2(icon_x, rect.center().y - 8.0), Vec2::splat(16.0));
+    crate::native_ui::icons::paint_icon(p, ir, ic, icon_col);
+    if !collapsed {
+        let f = theme::font(ui, 13.0, FontWeight::Medium);
+        p.text(
+            egui::pos2(rect.left() + 36.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            f,
+            if selected {
+                prism.palette.text_primary
+            } else {
+                prism.palette.text_secondary
+            },
+        );
+        if let Some(b) = badge {
+            let bf = theme::num_font(ui, 10.5, FontWeight::Semibold);
+            let g = p.layout_no_wrap(b.to_owned(), bf, prism.palette.text_secondary);
+            let br = egui::Rect::from_min_size(
+                egui::pos2(rect.right() - g.size().x - 18.0, rect.center().y - 9.0),
+                Vec2::new(g.size().x + 10.0, 18.0),
+            );
+            let live = b == "AR";
+            let (bg, fg) = if live {
+                (theme::TALLY, Color32::WHITE)
+            } else {
+                (
+                    theme::hover_fill(&prism).gamma_multiply(2.0),
+                    prism.palette.text_secondary,
+                )
+            };
+            p.rect_filled(br, 9.0, bg);
+            p.galley_with_override_text_color(br.center() - g.size() * 0.5, g, fg);
+        }
+    } else if let Some(b) = badge {
+        let dot = egui::pos2(ir.right() + 2.0, ir.top());
+        p.circle_filled(
+            dot,
+            3.5,
+            if b == "AR" {
+                theme::TALLY
+            } else {
+                prism.palette.accent
+            },
+        );
+    }
+    if collapsed {
+        resp.on_hover_text(label)
+    } else {
+        resp
+    }
+}
+
+pub(crate) fn show_nav_rail(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    let prism = ui.ctx().prism_theme();
+    let collapsed = app.settings.ui_appearance.sidebar_collapsed;
+
+    let target_w = if collapsed { 60.0 } else { 204.0 };
+    let anim_w = animate_spring(
+        ui.ctx(),
+        egui::Id::unique("prismcast_sidebar_width"),
+        target_w,
+        SpringConfig::smooth(),
+    );
+    let compact = collapsed || anim_w < 150.0;
+
+    let enabled_dests = app
+        .settings
+        .destinations
+        .iter()
+        .filter(|d| d.enabled)
+        .count();
+    let widget_count = app
+        .loaded_kit
+        .as_ref()
+        .map(|k| k.widgets.len())
+        .unwrap_or(0);
+    let has_update = matches!(
+        app.updater.state,
+        UpdateState::Available | UpdateState::Ready
+    );
+
+    let dest_badge = (enabled_dests > 0).then(|| enabled_dests.to_string());
+    let widget_badge = (widget_count > 0).then(|| widget_count.to_string());
+    let lan_badge = if app.lan_hosting {
+        Some("HOST".to_string())
+    } else if !app.lan_hosts.is_empty() {
+        Some(app.lan_hosts.len().to_string())
+    } else {
+        None
+    };
+
+    egui::Panel::left("prismcast_nav_rail")
+        .exact_size(anim_w + f32::from(GUTTER) + 2.0)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(Frame::NONE.inner_margin(Margin {
+            left: GUTTER,
+            right: 2,
+            top: 2,
+            bottom: 2,
+        }))
+        .show(ui, |ui| {
+            GlassSidebar::new()
+                .width(anim_w)
+                .padding(Margin::symmetric(if compact { 8 } else { 10 }, 12))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    // Marca
+                    ui.horizontal(|ui| {
+                        let (logo_rect, logo_resp) =
+                            ui.allocate_exact_size(Vec2::new(30.0, 26.0), egui::Sense::click());
+                        theme::paint_prism_logo(ui.painter(), logo_rect, &prism);
+                        if compact {
+                            if logo_resp.on_hover_text("Expandir barra lateral").clicked() {
+                                app.settings.ui_appearance.sidebar_collapsed = false;
+                                app.persist_appearance();
+                            }
+                        } else {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.label(theme::text(
+                                    ui,
+                                    "PrismCast",
+                                    14.0,
+                                    FontWeight::Semibold,
+                                    prism.palette.text_primary,
+                                ));
+                                ui.label(theme::text(
+                                    ui,
+                                    "Studio",
+                                    11.0,
+                                    FontWeight::Regular,
+                                    prism.palette.text_muted,
+                                ));
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if theme::icon_button(
+                                    ui,
+                                    Icon::ChevronLeft,
+                                    "Recolher barra lateral",
+                                )
+                                .clicked()
+                                {
+                                    app.settings.ui_appearance.sidebar_collapsed = true;
+                                    app.persist_appearance();
+                                }
+                            });
+                        }
+                    });
+                    ui.add_space(14.0);
+
+                    let section = |ui: &mut Ui, title: &str| {
+                        if compact {
+                            ui.add_space(6.0);
+                            theme::hairline(ui, &prism);
+                            ui.add_space(6.0);
+                        } else {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(10.0);
+                                theme::section_heading(ui, title, &prism);
+                            });
+                            ui.add_space(2.0);
+                        }
+                    };
+
+                    section(ui, "Produção");
+                    let items = [
+                        (
+                            NavTab::Studio,
+                            app.multistream.active.then(|| "AR".to_string()),
+                        ),
+                        (NavTab::Widgets, widget_badge),
+                        (NavTab::Destinations, dest_badge),
+                    ];
+                    for (tab, badge) in items {
+                        if nav_item(
+                            ui,
+                            tab_icon(tab),
+                            tab_title(tab),
+                            app.active_tab == tab,
+                            badge.as_deref(),
+                            compact,
+                        )
+                        .clicked()
+                        {
+                            app.active_tab = tab;
+                        }
+                    }
+                    ui.add_space(8.0);
+                    section(ui, "Sistema");
+                    let items = [
+                        (NavTab::Lan, lan_badge),
+                        (NavTab::Settings, has_update.then(|| "1".to_string())),
+                    ];
+                    for (tab, badge) in items {
+                        if nav_item(
+                            ui,
+                            tab_icon(tab),
+                            tab_title(tab),
+                            app.active_tab == tab,
+                            badge.as_deref(),
+                            compact,
+                        )
+                        .clicked()
+                        {
+                            app.active_tab = tab;
+                        }
+                    }
+
+                    // Rodapé: atualização + alternador claro/escuro
+                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                        let preset = app.settings.ui_appearance.preset;
+                        let next = preset.toggled_polarity();
+                        let ic = if preset.is_dark() {
+                            Icon::Sun
+                        } else {
+                            Icon::Moon
+                        };
+                        let tip = format!(
+                            "Mudar para {} ({})",
+                            next.label(),
+                            if next.is_dark() { "escuro" } else { "claro" }
+                        );
+                        if compact {
+                            ui.vertical_centered(|ui| {
+                                if theme::icon_button_ex(ui, ic, &tip, false, 32.0).clicked() {
+                                    app.settings.ui_appearance.preset = next;
+                                    app.persist_appearance();
+                                }
+                            });
+                        } else {
+                            ui.horizontal(|ui| {
+                                if theme::icon_button_ex(ui, ic, &tip, false, 28.0).clicked() {
+                                    app.settings.ui_appearance.preset = next;
+                                    app.persist_appearance();
+                                }
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    ui.label(theme::text(
+                                        ui,
+                                        "Tema",
+                                        10.5,
+                                        FontWeight::Regular,
+                                        prism.palette.text_muted,
+                                    ));
+                                    ui.label(theme::text(
+                                        ui,
+                                        preset.label(),
+                                        12.0,
+                                        FontWeight::Medium,
+                                        prism.palette.text_secondary,
+                                    ));
+                                });
+                            });
+                        }
+                        if has_update {
+                            ui.add_space(6.0);
+                            let resp = if compact {
+                                theme::icon_button_ex(
+                                    ui,
+                                    Icon::Download,
+                                    "Atualização disponível",
+                                    true,
+                                    32.0,
+                                )
+                            } else {
+                                theme::button(
+                                    ui,
+                                    "Atualização disponível",
+                                    BtnOpts::new(Btn::Accent)
+                                        .icon(Icon::Download)
+                                        .small()
+                                        .min_width(ui.available_width()),
+                                )
+                            };
+                            if resp.clicked() {
+                                app.active_tab = NavTab::Settings;
+                            }
+                        }
+                    });
+                });
+        });
+}
+
+// ------------------------------------------------------------------ Modais Auxiliares
+
+pub(crate) fn show_confirm_quit_modal(app: &mut PrismCastNativeApp, ctx: &Context) {
+    let prism = ctx.prism_theme();
+
+    // Scrim translúcido atrás do modal
+    let screen_rect = ctx.content_rect();
+    egui::Area::new(egui::Id::unique("confirm_quit_backdrop"))
+        .fixed_pos(screen_rect.min)
+        .order(egui::Order::Middle)
+        .show(ctx, |ui| {
+            let _ = ui.allocate_exact_size(screen_rect.size(), egui::Sense::click());
+            let scrim = match prism.mode {
+                ThemeMode::Dark => Color32::from_black_alpha(138),
+                ThemeMode::Light => Color32::from_rgba_unmultiplied(15, 18, 26, 82),
+            };
+            ui.painter().rect_filled(screen_rect, 0.0, scrim);
+        });
+
+    egui::Window::new("confirm_quit_modal")
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .order(egui::Order::Foreground)
+        .default_width(400.0)
+        .frame(Frame::NONE.inner_margin(Margin::same(20)))
+        .show(ctx, |ui| {
+            paint_glass_surface(
+                ui.painter(),
+                ui.max_rect().expand(20.0),
+                &prism.surface(GlassElevation::Floating),
+            );
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Encerrar PrismCast Studio?")
+                        .size(16.5)
+                        .semibold()
+                        .color(prism.palette.text_primary),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::icon_button_ex(ui, crate::native_ui::icons::Icon::Close, "Fechar (Esc)", false, 30.0).clicked()
+                    {
+                        app.confirm_quit_open = false;
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            ui.add(
+                GlassBadge::new("TRANSMISSÃO / GRAVAÇÃO ATIVA")
+                    .variant(BadgeVariant::Warning)
+                    .dot(true),
+            );
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(
+                    "Você está transmitindo ou gravando no momento. Deseja realmente encerrar o estúdio?",
+                )
+                .color(prism.palette.text_secondary),
+            );
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add(
+                        GlassButton::secondary("Continuar no ar")
+                            .pill(true)
+                            .min_size(Vec2::new(0.0, 32.0)),
+                    )
+                    .clicked()
+                {
+                    app.confirm_quit_open = false;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::tally_button(ui, "Encerrar agora").clicked() {
+                        app.force_close = true;
+                        app.confirm_quit_open = false;
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                });
+            });
+        });
+}
+
+pub(crate) fn show_toast_overlay(ctx: &Context, toast: &ToastNotice) {
+    let prism = ctx.prism_theme();
+
+    egui::Area::new(egui::Id::unique("prismcast_toast"))
+        .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -48.0))
+        .order(egui::Order::Tooltip)
+        .show(ctx, |ui| {
+            let tokens = prism
+                .surface(GlassElevation::Floating)
+                .with_corner_radius(12.0);
+            let accent = if toast.is_error {
+                prism.palette.danger
+            } else {
+                theme::METER_OK
+            };
+
+            let bg_idx = ui.painter().add(egui::Shape::Noop);
+            let resp = Frame::NONE
+                .inner_margin(Margin {
+                    left: 14,
+                    right: 18,
+                    top: 10,
+                    bottom: 10,
+                })
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (r, _) =
+                            ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
+                        ui.painter()
+                            .circle_filled(r.center(), 11.0, accent.gamma_multiply(0.18));
+                        crate::native_ui::icons::paint_icon(
+                            ui.painter(),
+                            egui::Rect::from_center_size(r.center(), Vec2::splat(11.0)),
+                            if toast.is_error {
+                                Icon::Close
+                            } else {
+                                Icon::Check
+                            },
+                            accent,
+                        );
+                        ui.add_space(2.0);
+                        ui.label(theme::text(
+                            ui,
+                            &toast.message,
+                            13.0,
+                            FontWeight::Medium,
+                            prism.palette.text_primary,
+                        ));
+                    });
+                });
+
+            let mut shapes = egui_prismglass::glass_surface_shapes(resp.response.rect, &tokens);
+            let r = resp.response.rect;
+            shapes.push(egui::Shape::rect_filled(
+                egui::Rect::from_min_size(
+                    r.min + Vec2::new(0.0, 10.0),
+                    Vec2::new(3.0, r.height() - 20.0),
+                ),
+                2.0,
+                accent,
+            ));
+            ui.painter().set(bg_idx, egui::Shape::Vec(shapes));
+        });
+}

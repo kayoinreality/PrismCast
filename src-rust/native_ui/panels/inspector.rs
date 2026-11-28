@@ -1,0 +1,575 @@
+//! Inspetor lateral: Propriedades da fonte selecionada e Multichat.
+
+#[allow(unused_imports)]
+use super::*;
+
+// ------------------------------------------------------------------ Sidebar Direita: Propriedades
+
+pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    let prism = ui.ctx().prism_theme();
+
+    let Some(sel_id) = app.selected_item_id.clone() else {
+        ui.add_space(24.0);
+        theme::empty_state(
+            ui,
+            Icon::Layers,
+            "Nenhuma fonte selecionada",
+            "Clique em uma fonte no palco ou na lista de Fontes\npara editar posição, recorte e captura.",
+        );
+        ui.vertical_centered(|ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - 190.0) * 0.5).max(0.0));
+                if theme::button(
+                    ui,
+                    "Tela",
+                    BtnOpts::new(Btn::Accent).icon(Icon::Monitor).small(),
+                )
+                .clicked()
+                {
+                    app.picker
+                        .open(PickerPurpose::AddNewSource, SourceKind::Screen, None);
+                }
+                if theme::button(
+                    ui,
+                    "Janela",
+                    BtnOpts::new(Btn::Secondary).icon(Icon::Window).small(),
+                )
+                .clicked()
+                {
+                    app.picker
+                        .open(PickerPurpose::AddNewSource, SourceKind::Window, None);
+                }
+            });
+        });
+        return;
+    };
+
+    let vertical = app.edit_vertical;
+    let Some(item_snapshot) = app
+        .editing_scene()
+        .and_then(|sc| sc.items.iter().find(|i| i.id == sel_id))
+        .cloned()
+    else {
+        return;
+    };
+
+    let status = capture_key_for_item(&item_snapshot)
+        .and_then(|k| app.capture_statuses.get(&k))
+        .copied();
+
+    let mut dirty = false;
+    let mut open_picker = false;
+    let mut pick_image = false;
+    let mut add_window_audio = false;
+
+    egui::ScrollArea::vertical()
+        .id_salt("props_scroll")
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                theme::icon(
+                    ui,
+                    source_icon(item_snapshot.source_type),
+                    18.0,
+                    prism.palette.accent,
+                );
+                ui.label(theme::text(
+                    ui,
+                    truncate(&item_snapshot.name, 24),
+                    15.0,
+                    FontWeight::Semibold,
+                    prism.palette.text_primary,
+                ));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    theme::chip(
+                        ui,
+                        &source_type_badge(item_snapshot.source_type).to_uppercase(),
+                        prism.palette.text_secondary,
+                    );
+                });
+            });
+
+            ui.add_space(8.0);
+
+            // Seção específica por tipo de fonte
+            if matches!(
+                item_snapshot.source_type,
+                SourceType::ScreenCapture | SourceType::WindowCapture
+            ) {
+                GlassCard::new()
+                    .elevation(GlassElevation::Subtle)
+                    .padding(Margin::same(11))
+                    .fill_width(true)
+                    .show(ui, |ui| {
+                        let (badge_txt, badge_var) = match status {
+                            Some(CaptureStatus::Ok) => {
+                                ("Capturando nativamente", BadgeVariant::Success)
+                            }
+                            Some(CaptureStatus::Missing) => {
+                                ("Janela fechada", BadgeVariant::Warning)
+                            }
+                            Some(CaptureStatus::Error) => ("Erro na captura", BadgeVariant::Warm),
+                            _ => ("Conectando captura…", BadgeVariant::Neutral),
+                        };
+                        ui.add(GlassBadge::new(badge_txt).variant(badge_var).dot(true));
+                        ui.add_space(8.0);
+                        if theme::button(
+                            ui,
+                            "Trocar tela ou janela",
+                            BtnOpts::new(Btn::Secondary)
+                                .icon(Icon::Monitor)
+                                .small()
+                                .min_width(ui.available_width()),
+                        )
+                        .clicked()
+                        {
+                            open_picker = true;
+                        }
+                        if item_snapshot.source_type == SourceType::WindowCapture {
+                            ui.add_space(6.0);
+                            let has_audio = item_snapshot.settings.audio_channel_id.is_some();
+                            if theme::button(
+                                ui,
+                                if has_audio {
+                                    "Áudio desta janela vinculado"
+                                } else {
+                                    "Capturar o áudio desta janela"
+                                },
+                                BtnOpts::new(Btn::Ghost)
+                                    .icon(if has_audio { Icon::Check } else { Icon::Volume })
+                                    .selected(has_audio)
+                                    .enabled(!has_audio)
+                                    .small()
+                                    .min_width(ui.available_width()),
+                            )
+                            .clicked()
+                            {
+                                add_window_audio = true;
+                            }
+                        }
+                    });
+            } else if item_snapshot.source_type == SourceType::ImageSource {
+                GlassCard::new()
+                    .elevation(GlassElevation::Subtle)
+                    .padding(Margin::same(11))
+                    .fill_width(true)
+                    .show(ui, |ui| {
+                        let cur = item_snapshot
+                            .settings
+                            .path
+                            .as_deref()
+                            .unwrap_or("Nenhuma imagem");
+                        ui.label(
+                            RichText::new(cur)
+                                .size(11.0)
+                                .color(prism.palette.text_secondary),
+                        );
+                        ui.add_space(6.0);
+                        if theme::button(
+                            ui,
+                            "Trocar arquivo de imagem…",
+                            BtnOpts::new(Btn::Secondary).icon(Icon::Folder).small(),
+                        )
+                        .clicked()
+                        {
+                            pick_image = true;
+                        }
+                    });
+            }
+
+            ui.add_space(8.0);
+
+            if let Some(sc) = app.editing_scene_mut() {
+                if let Some(it) = sc.items.iter_mut().find(|i| i.id == sel_id) {
+                    if it.source_type == SourceType::ColorSource {
+                        GlassCard::new()
+                            .elevation(GlassElevation::Subtle)
+                            .padding(Margin::same(10))
+                            .fill_width(true)
+                            .show(ui, |ui| {
+                                let mut hex = it
+                                    .settings
+                                    .color
+                                    .clone()
+                                    .unwrap_or_else(|| "#1c1c19".to_string());
+                                ui.horizontal(|ui| {
+                                    ui.label("Cor HEX:");
+                                    if ui.text_edit_singleline(&mut hex).changed() {
+                                        it.settings.color = Some(hex);
+                                        dirty = true;
+                                    }
+                                });
+                            });
+                        ui.add_space(8.0);
+                    }
+
+                    if it.source_type == SourceType::BrowserSource {
+                        GlassCard::new()
+                            .elevation(GlassElevation::Subtle)
+                            .padding(Margin::same(10))
+                            .fill_width(true)
+                            .show(ui, |ui| {
+                                let mut url = it.settings.url.clone().unwrap_or_default();
+                                ui.label("URL do Widget:");
+                                if ui.text_edit_singleline(&mut url).changed() {
+                                    it.settings.url = Some(url);
+                                    dirty = true;
+                                }
+                            });
+                        ui.add_space(8.0);
+                    }
+
+                    let tf = if vertical {
+                        &mut it.vertical_transform
+                    } else {
+                        &mut it.transform
+                    };
+                    let (cw, ch) = if vertical {
+                        (1080.0, 1920.0)
+                    } else {
+                        (1920.0, 1080.0)
+                    };
+
+                    // Cartão de Posição & Dimensões
+                    GlassCard::new()
+                        .elevation(GlassElevation::Subtle)
+                        .padding(Margin::same(11))
+                        .fill_width(true)
+                        .show(ui, |ui| {
+                            theme::section_heading(
+                                ui,
+                                if vertical {
+                                    "POSIÇÃO NO 9:16"
+                                } else {
+                                    "POSIÇÃO NO 16:9"
+                                },
+                                &prism,
+                            );
+                            ui.add_space(6.0);
+
+                            let mut px_x = (tf.x * cw).round() as i32;
+                            let mut px_y = (tf.y * ch).round() as i32;
+                            let mut px_w = (tf.width * cw).round() as i32;
+                            let mut px_h = (tf.height * ch).round() as i32;
+
+                            egui::Grid::new("tf_grid")
+                                .num_columns(4)
+                                .spacing(Vec2::new(6.0, 6.0))
+                                .show(ui, |ui| {
+                                    ui.label("X");
+                                    if ui.add(egui::DragValue::new(&mut px_x).speed(2)).changed() {
+                                        tf.x = px_x as f32 / cw;
+                                        dirty = true;
+                                    }
+                                    ui.label("Y");
+                                    if ui.add(egui::DragValue::new(&mut px_y).speed(2)).changed() {
+                                        tf.y = px_y as f32 / ch;
+                                        dirty = true;
+                                    }
+                                    ui.end_row();
+                                    ui.label("L");
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut px_w)
+                                                .range(32..=7680)
+                                                .speed(4),
+                                        )
+                                        .changed()
+                                    {
+                                        tf.width = px_w as f32 / cw;
+                                        dirty = true;
+                                    }
+                                    ui.label("A");
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut px_h)
+                                                .range(32..=7680)
+                                                .speed(4),
+                                        )
+                                        .changed()
+                                    {
+                                        tf.height = px_h as f32 / ch;
+                                        dirty = true;
+                                    }
+                                    ui.end_row();
+                                });
+
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if theme::button(
+                                    ui,
+                                    "Tela cheia",
+                                    BtnOpts::new(Btn::Secondary).small(),
+                                )
+                                .clicked()
+                                {
+                                    tf.x = 0.0;
+                                    tf.y = 0.0;
+                                    tf.width = 1.0;
+                                    tf.height = 1.0;
+                                    dirty = true;
+                                }
+                                if theme::button(
+                                    ui,
+                                    "Centralizar",
+                                    BtnOpts::new(Btn::Secondary).small(),
+                                )
+                                .clicked()
+                                {
+                                    tf.x = (1.0 - tf.width) * 0.5;
+                                    tf.y = (1.0 - tf.height) * 0.5;
+                                    dirty = true;
+                                }
+                            });
+                        });
+
+                    ui.add_space(8.0);
+
+                    // Cartão de Recorte
+                    GlassCard::new()
+                        .elevation(GlassElevation::Subtle)
+                        .padding(Margin::same(11))
+                        .fill_width(true)
+                        .show(ui, |ui| {
+                            theme::section_heading(ui, "RECORTE (%) · ALT + ARRASTAR", &prism);
+                            ui.add_space(6.0);
+                            let mut ct = (tf.crop_top.unwrap_or(0.0) * 100.0).round();
+                            let mut cb = (tf.crop_bottom.unwrap_or(0.0) * 100.0).round();
+                            let mut cl = (tf.crop_left.unwrap_or(0.0) * 100.0).round();
+                            let mut cr = (tf.crop_right.unwrap_or(0.0) * 100.0).round();
+
+                            egui::Grid::new("crop_grid")
+                                .num_columns(4)
+                                .spacing(Vec2::new(6.0, 4.0))
+                                .show(ui, |ui| {
+                                    ui.label("Topo");
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut ct)
+                                                .range(0.0..=85.0)
+                                                .suffix("%"),
+                                        )
+                                        .changed()
+                                    {
+                                        tf.crop_top = Some(ct / 100.0);
+                                        dirty = true;
+                                    }
+                                    ui.label("Base");
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut cb)
+                                                .range(0.0..=85.0)
+                                                .suffix("%"),
+                                        )
+                                        .changed()
+                                    {
+                                        tf.crop_bottom = Some(cb / 100.0);
+                                        dirty = true;
+                                    }
+                                    ui.end_row();
+                                    ui.label("Esq");
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut cl)
+                                                .range(0.0..=85.0)
+                                                .suffix("%"),
+                                        )
+                                        .changed()
+                                    {
+                                        tf.crop_left = Some(cl / 100.0);
+                                        dirty = true;
+                                    }
+                                    ui.label("Dir");
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut cr)
+                                                .range(0.0..=85.0)
+                                                .suffix("%"),
+                                        )
+                                        .changed()
+                                    {
+                                        tf.crop_right = Some(cr / 100.0);
+                                        dirty = true;
+                                    }
+                                    ui.end_row();
+                                });
+                        });
+
+                    ui.add_space(8.0);
+
+                    // Cartão de Estilo Visual da Fonte
+                    GlassCard::new()
+                        .elevation(GlassElevation::Subtle)
+                        .padding(Margin::same(11))
+                        .fill_width(true)
+                        .show(ui, |ui| {
+                            theme::section_heading(ui, "ESTILO DA CAMADA", &prism);
+                            ui.add_space(6.0);
+                            let mut op_pct = tf.opacity * 100.0;
+                            if ui
+                                .add(
+                                    GlassSlider::new(&mut op_pct, 0.0..=100.0)
+                                        .label("Opacidade")
+                                        .suffix("%")
+                                        .decimals(0),
+                                )
+                                .changed()
+                            {
+                                tf.opacity = (op_pct / 100.0).clamp(0.0, 1.0);
+                                dirty = true;
+                            }
+                            ui.add_space(4.0);
+                            if ui
+                                .add(GlassToggle::new(&mut tf.flip_x).label("Espelhar horizontal"))
+                                .changed()
+                            {
+                                dirty = true;
+                            }
+                            ui.add_space(4.0);
+                            let mut rounded = it.settings.rounded.unwrap_or(false);
+                            if ui
+                                .add(GlassToggle::new(&mut rounded).label("Cantos arredondados"))
+                                .changed()
+                            {
+                                it.settings.rounded = Some(rounded);
+                                dirty = true;
+                            }
+                        });
+                }
+            }
+        });
+
+    if open_picker {
+        app.apply_stage_actions(vec![StageAction::OpenPickerForItem(sel_id.clone())]);
+    }
+    if pick_image {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Imagens", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
+            .pick_file()
+        {
+            if let Some(sc) = app.editing_scene_mut() {
+                if let Some(it) = sc.items.iter_mut().find(|i| i.id == sel_id) {
+                    it.settings.path = Some(path.to_string_lossy().to_string());
+                    dirty = true;
+                }
+            }
+        }
+    }
+    if add_window_audio {
+        let ch_id = ensure_window_audio_channel(&mut app.settings, &item_snapshot.name);
+        if let Some(sc) = app.editing_scene_mut() {
+            if let Some(it) = sc.items.iter_mut().find(|i| i.id == sel_id) {
+                it.settings.audio_channel_id = Some(ch_id);
+            }
+        }
+        app.persist_audio();
+        dirty = true;
+        app.notify("Canal de áudio isolado criado para esta janela.", false);
+    }
+    if dirty {
+        app.persist_scenes();
+    }
+}
+
+// ------------------------------------------------------------------ Sidebar Direita: Multichat
+
+pub(crate) fn show_chat_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    let prism = ui.ctx().prism_theme();
+
+    theme::dock_header(ui, "Multichat ao vivo", None, &prism, |ui| {
+        if theme::icon_button(ui, Icon::Refresh, "Reconectar Twitch, YouTube e Kick").clicked() {
+            let engine = app.engine.clone();
+            app.rt.spawn(async move {
+                let _ = engine
+                    .handle_command("multichat_reconnect", Value::Null)
+                    .await;
+            });
+        }
+    });
+
+    let feed_h = (ui.available_height() - 46.0).max(120.0);
+    egui::ScrollArea::vertical()
+        .id_salt("multichat_feed")
+        .stick_to_bottom(true)
+        .max_height(feed_h)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if app.chat_messages.is_empty() {
+                ui.add_space(24.0);
+                theme::empty_state(
+                    ui,
+                    Icon::Chat,
+                    "O chat aparece aqui",
+                    "Conecte Twitch, YouTube ou Kick em Destinos\npara acompanhar o chat unificado.",
+                );
+                ui.vertical_centered(|ui| {
+                    if theme::button(ui, "Abrir Destinos", BtnOpts::new(Btn::Secondary).icon(Icon::Broadcast).small())
+                        .clicked()
+                    {
+                        app.active_tab = NavTab::Destinations;
+                    }
+                });
+            }
+            for msg in &app.chat_messages {
+                let (plat_lbl, plat_col) = match msg.platform {
+                    ChatPlatform::Twitch => ("TW", theme::TWITCH),
+                    ChatPlatform::Youtube => ("YT", theme::YOUTUBE),
+                    ChatPlatform::Kick => ("KK", theme::KICK),
+                };
+                let text_body: String = msg
+                    .fragments
+                    .iter()
+                    .map(|f| match f {
+                        ChatFragment::Text { text } => text.as_str(),
+                        ChatFragment::Emote { name, .. } => name.as_str(),
+                    })
+                    .collect();
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    theme::chip(ui, plat_lbl, plat_col);
+                    ui.label(theme::text(ui, &msg.name, 12.5, FontWeight::Semibold, prism.palette.text_primary));
+                    ui.label(theme::text(ui, text_body, 12.5, FontWeight::Regular, prism.palette.text_secondary));
+                });
+                ui.add_space(5.0);
+            }
+        });
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut app.chat_input)
+                .desired_width((ui.available_width() - 40.0).max(80.0))
+                .margin(Margin::symmetric(10, 7))
+                .hint_text("Enviar no chat da Twitch…"),
+        );
+        let send = (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            || theme::button(
+                ui,
+                "",
+                BtnOpts::new(Btn::Accent).icon(Icon::Send).height(32.0),
+            )
+            .on_hover_text("Enviar (Enter)")
+            .clicked();
+        if send && !app.chat_input.trim().is_empty() {
+            let text = app.chat_input.trim().to_string();
+            app.chat_input.clear();
+            let engine = app.engine.clone();
+            let tx = app.bg_tx.clone();
+            app.rt.spawn(async move {
+                let res = engine
+                    .handle_command("twitch_send_chat", json!({ "message": text }))
+                    .await;
+                if res.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                    let err = res
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Conecte a Twitch em Destinos para enviar mensagens.");
+                    let _ = tx.send(BgUiMsg::Toast {
+                        message: err.to_string(),
+                        is_error: true,
+                    });
+                }
+            });
+        }
+    });
+}

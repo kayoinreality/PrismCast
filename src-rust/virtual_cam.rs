@@ -287,7 +287,6 @@ mod linux_vcam {
         pub reserved: [u32; 3],
     }
 
-
     /// Matches `<linux/videodev2.h>` `struct v4l2_pix_format` (48 bytes).
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
