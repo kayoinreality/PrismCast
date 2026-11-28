@@ -698,11 +698,7 @@ pub(crate) fn show_confirm_quit_modal(app: &mut PrismCastNativeApp, ctx: &Contex
         .default_width(400.0)
         .frame(Frame::NONE.inner_margin(Margin::same(20)))
         .show(ctx, |ui| {
-            paint_glass_surface(
-                ui.painter(),
-                ui.max_rect().expand(20.0),
-                &prism.surface(GlassElevation::Floating),
-            );
+            let modal_bg = ui.painter().add(egui::Shape::Noop);
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Encerrar PrismCast Studio?")
@@ -750,6 +746,14 @@ pub(crate) fn show_confirm_quit_modal(app: &mut PrismCastNativeApp, ctx: &Contex
                     }
                 });
             });
+            let card = ui.min_rect().expand(20.0);
+            ui.painter().set(
+                modal_bg,
+                egui::Shape::Vec(egui_prismglass::glass_surface_shapes(
+                    card,
+                    &prism.surface(GlassElevation::Floating),
+                )),
+            );
         });
 }
 

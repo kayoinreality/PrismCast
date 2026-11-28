@@ -15,6 +15,7 @@
 mod chrome;
 mod docks;
 mod inspector;
+mod onboarding;
 mod screens;
 mod studio;
 
@@ -25,6 +26,7 @@ pub(crate) use chrome::{
 use docks::*;
 #[allow(unused_imports)]
 use inspector::*;
+pub(crate) use onboarding::show_onboarding;
 pub(crate) use screens::{
     show_destinations_screen, show_lan_screen, show_settings_screen, show_widgets_screen,
 };

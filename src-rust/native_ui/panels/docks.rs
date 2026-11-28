@@ -772,11 +772,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
         .default_width(430.0)
         .frame(Frame::NONE.inner_margin(Margin::same(18)))
         .show(ctx, |ui| {
-            paint_glass_surface(
-                ui.painter(),
-                ui.max_rect().expand(18.0),
-                &prism.surface(GlassElevation::Floating),
-            );
+            let modal_bg = ui.painter().add(egui::Shape::Noop);
 
             let Some(ch) = app
                 .settings
@@ -1056,6 +1052,14 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                             }
                         });
                 });
+            let card = ui.min_rect().expand(18.0);
+            ui.painter().set(
+                modal_bg,
+                egui::Shape::Vec(egui_prismglass::glass_surface_shapes(
+                    card,
+                    &prism.surface(GlassElevation::Floating),
+                )),
+            );
         });
 
     if dirty {

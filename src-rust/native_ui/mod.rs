@@ -131,6 +131,10 @@ pub struct PrismCastNativeApp {
     pub peak_holds: HashMap<String, theme::PeakHold>,
     /// Arrasto-para-reordenar em andamento (cenas ou fontes).
     pub reorder_drag: Option<theme::ReorderDrag>,
+    /// Passo atual do assistente de primeiro uso e campos temporários.
+    pub onboarding_step: usize,
+    pub onboarding_dest: usize,
+    pub onboarding_key: String,
     pub capture_statuses: HashMap<String, CaptureStatus>,
     pub chat_messages: Vec<MultiChatMessage>,
     pub chat_input: String,
@@ -234,6 +238,9 @@ impl PrismCastNativeApp {
             audio_levels: HashMap::new(),
             peak_holds: HashMap::new(),
             reorder_drag: None,
+            onboarding_step: 0,
+            onboarding_dest: 0,
+            onboarding_key: String::new(),
             capture_statuses: HashMap::new(),
             chat_messages: Vec::new(),
             chat_input: String::new(),
@@ -1417,6 +1424,9 @@ impl eframe::App for PrismCastNativeApp {
             NavTab::Lan => panels::show_lan_screen(self, ui),
             NavTab::Settings => panels::show_settings_screen(self, ui),
         }
+
+        // Assistente de primeiro uso (uma vez; pode ser pulado)
+        panels::show_onboarding(self, &ctx);
 
         // Paleta de comandos (Ctrl+K)
         if let Some(action) = self.palette.show(&ctx) {

@@ -1849,6 +1849,8 @@ pub struct AppSettings {
     pub external_control: ExternalControlSettings,
     pub updater: UpdaterSettings,
     pub ui_appearance: UiAppearanceSettings,
+    /// Assistente de primeiro uso (tela → microfone → destino) já concluído ou pulado.
+    pub onboarding_completed: bool,
 }
 
 impl Default for AppSettings {
@@ -1885,6 +1887,7 @@ impl Default for AppSettings {
             external_control: ExternalControlSettings::default(),
             updater: UpdaterSettings::default(),
             ui_appearance: UiAppearanceSettings::default(),
+            onboarding_completed: false,
         }
     }
 }
