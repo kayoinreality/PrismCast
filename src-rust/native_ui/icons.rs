@@ -56,6 +56,8 @@ pub enum Icon {
     Mic,
     Bolt,
     Folder,
+    Search,
+    Keyboard,
 }
 
 /// Pinta `icon` centrado em `rect` com a cor `color`.
@@ -373,6 +375,17 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 p(0.05, -0.15),
             ]);
         }
+        Icon::Search => {
+            painter.circle_stroke(p(-0.15, -0.15), u * 0.6, st);
+            seg(p(0.3, 0.3), p(0.88, 0.88));
+        }
+        Icon::Keyboard => {
+            rrect(box_r(-0.95, -0.6, 0.95, 0.6), u * 0.16);
+            for (x, y) in [(-0.55, -0.2), (-0.2, -0.2), (0.15, -0.2), (0.5, -0.2)] {
+                painter.circle_filled(p(x, y), u * 0.07, color);
+            }
+            seg(p(-0.45, 0.25), p(0.45, 0.25));
+        }
         Icon::Folder => {
             closed(vec![
                 p(-0.95, -0.7),
@@ -451,6 +464,8 @@ mod tests {
             Icon::Mic,
             Icon::Bolt,
             Icon::Folder,
+            Icon::Search,
+            Icon::Keyboard,
         ];
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter();

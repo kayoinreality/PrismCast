@@ -7,6 +7,7 @@
 //!   feixes espectrais do prisma e painéis translúcidos glassmorphism).
 
 pub mod icons;
+pub mod palette;
 pub mod panels;
 pub mod picker;
 pub mod stage;
@@ -108,6 +109,7 @@ pub struct PrismCastNativeApp {
     pub filter_channel_id: Option<String>,
 
     pub picker: SourcePickerModal,
+    pub palette: palette::CommandPalette,
     pub stage_interaction: StageInteraction,
 
     // Texturas GPU ao vivo do palco
@@ -212,6 +214,7 @@ impl PrismCastNativeApp {
             selected_item_id,
             filter_channel_id: None,
             picker: SourcePickerModal::default(),
+            palette: palette::CommandPalette::default(),
             stage_interaction: StageInteraction::default(),
             tex_program_h: None,
             tex_program_v: None,
@@ -334,6 +337,243 @@ impl PrismCastNativeApp {
         if self.applied_appearance.as_ref() != Some(&self.settings.ui_appearance) {
             self.prism_theme = theme::apply_prismcast_theme(ctx, &self.settings.ui_appearance);
             self.applied_appearance = Some(self.settings.ui_appearance.clone());
+        }
+    }
+
+    /// Seleciona uma cena: vai para a prévia no Modo Estúdio, ou direto para o programa.
+    pub fn select_scene(&mut self, id: String) {
+        if self.settings.scenes.studio_mode {
+            self.settings.scenes.preview_scene_id = id;
+        } else {
+            self.settings.scenes.active_scene_id = id.clone();
+            self.settings.scenes.preview_scene_id = id;
+        }
+        self.selected_item_id = self
+            .editing_scene()
+            .and_then(|s| s.items.first())
+            .map(|i| i.id.clone());
+        self.persist_scenes();
+    }
+
+    /// Leva a prévia para o programa (Modo Estúdio).
+    pub fn transition_to_program(&mut self) {
+        if self.settings.scenes.studio_mode && !self.settings.scenes.preview_scene_id.is_empty() {
+            self.settings.scenes.active_scene_id = self.settings.scenes.preview_scene_id.clone();
+            self.persist_scenes();
+        }
+    }
+
+    /// Comandos da paleta (`Ctrl+K`) a partir do estado atual.
+    pub fn palette_commands(&self) -> Vec<palette::PaletteCommand> {
+        use icons::Icon;
+        use palette::{PaletteAction as A, PaletteCommand as C};
+        let c =
+            |title: String, group: &'static str, icon: Icon, shortcut: Option<&str>, action: A| C {
+                title,
+                group,
+                icon,
+                shortcut: shortcut.map(str::to_string),
+                action,
+            };
+        let mut v = Vec::new();
+        let live = self.multistream.active;
+        v.push(c(
+            if live {
+                "Encerrar live".into()
+            } else {
+                "Entrar ao vivo".into()
+            },
+            "Ao vivo",
+            if live { Icon::Stop } else { Icon::Broadcast },
+            None,
+            A::ToggleLive,
+        ));
+        v.push(c(
+            if self.recorder.recording {
+                "Parar gravação".into()
+            } else {
+                "Iniciar gravação".into()
+            },
+            "Ao vivo",
+            Icon::Record,
+            None,
+            A::ToggleRecording,
+        ));
+        v.push(c(
+            "Salvar replay".into(),
+            "Ao vivo",
+            Icon::Replay,
+            None,
+            A::SaveReplay,
+        ));
+        if self.settings.scenes.studio_mode {
+            v.push(c(
+                "Transição: prévia → programa".into(),
+                "Ao vivo",
+                Icon::Swap,
+                None,
+                A::Transition,
+            ));
+        }
+        for (i, s) in self.settings.scenes.scenes.iter().enumerate() {
+            let key = (i < 9).then(|| (i + 1).to_string());
+            v.push(c(
+                format!("Cena: {}", s.name),
+                "Cenas",
+                Icon::Layers,
+                key.as_deref(),
+                A::SelectScene(s.id.clone()),
+            ));
+        }
+        v.push(c(
+            "Adicionar captura de tela".into(),
+            "Fontes",
+            Icon::Monitor,
+            None,
+            A::AddCapture(SourceKind::Screen),
+        ));
+        v.push(c(
+            "Adicionar captura de janela".into(),
+            "Fontes",
+            Icon::Window,
+            None,
+            A::AddCapture(SourceKind::Window),
+        ));
+        v.push(c(
+            "Adicionar imagem".into(),
+            "Fontes",
+            Icon::Image,
+            None,
+            A::AddSource(SourceType::ImageSource),
+        ));
+        v.push(c(
+            "Adicionar texto".into(),
+            "Fontes",
+            Icon::Text,
+            None,
+            A::AddSource(SourceType::TextSource),
+        ));
+        v.push(c(
+            "Adicionar cor sólida".into(),
+            "Fontes",
+            Icon::Swatch,
+            None,
+            A::AddSource(SourceType::ColorSource),
+        ));
+        v.push(c(
+            "Adicionar widget HTML / URL".into(),
+            "Fontes",
+            Icon::Globe,
+            None,
+            A::AddSource(SourceType::BrowserSource),
+        ));
+        v.push(c(
+            "Adicionar câmera".into(),
+            "Fontes",
+            Icon::Camera,
+            None,
+            A::AddSource(SourceType::CameraInput),
+        ));
+        let toggle =
+            |on: bool, what: &str| format!("{} {what}", if on { "Desativar" } else { "Ativar" });
+        v.push(c(
+            toggle(self.settings.scenes.studio_mode, "Modo Estúdio"),
+            "Visualização",
+            Icon::Columns,
+            None,
+            A::ToggleStudioMode,
+        ));
+        v.push(c(
+            toggle(self.settings.studio.dual_output_enabled, "saída dupla 9:16"),
+            "Visualização",
+            Icon::Vertical,
+            None,
+            A::ToggleDualOutput,
+        ));
+        v.push(c(
+            toggle(self.settings.studio.privacy_shield_active, "tela de pausa"),
+            "Visualização",
+            Icon::Pause,
+            None,
+            A::TogglePrivacy,
+        ));
+        v.push(c(
+            "Alternar tema claro / escuro".into(),
+            "Visualização",
+            Icon::Sun,
+            None,
+            A::TogglePolarity,
+        ));
+        v.push(c(
+            "Desfazer".into(),
+            "Edição",
+            Icon::Undo,
+            Some("Ctrl Z"),
+            A::Undo,
+        ));
+        for (tab, title, icon) in [
+            (NavTab::Studio, "Ir para Estúdio", Icon::Studio),
+            (NavTab::Widgets, "Ir para Widgets", Icon::Widgets),
+            (NavTab::Destinations, "Ir para Destinos", Icon::Broadcast),
+            (NavTab::Lan, "Ir para Rede local", Icon::Network),
+            (NavTab::Settings, "Ir para Ajustes", Icon::Settings),
+        ] {
+            v.push(c(title.into(), "Navegação", icon, None, A::GoTab(tab)));
+        }
+        v
+    }
+
+    /// Executa uma ação escolhida na paleta.
+    pub fn apply_palette_action(&mut self, action: palette::PaletteAction) {
+        use palette::PaletteAction as A;
+        match action {
+            A::GoTab(tab) => self.active_tab = tab,
+            A::SelectScene(id) => {
+                self.active_tab = NavTab::Studio;
+                self.select_scene(id);
+            }
+            A::AddCapture(kind) => {
+                self.active_tab = NavTab::Studio;
+                self.picker
+                    .open(picker::PickerPurpose::AddNewSource, kind, None);
+            }
+            A::AddSource(t) => {
+                self.active_tab = NavTab::Studio;
+                self.add_simple_source(t);
+            }
+            A::ToggleLive => self.toggle_live(),
+            A::ToggleRecording => self.toggle_recording(),
+            A::SaveReplay => self.save_replay(),
+            A::ToggleStudioMode => {
+                self.settings.scenes.studio_mode = !self.settings.scenes.studio_mode;
+                if self.settings.scenes.studio_mode
+                    && self.settings.scenes.preview_scene_id.is_empty()
+                {
+                    self.settings.scenes.preview_scene_id =
+                        self.settings.scenes.active_scene_id.clone();
+                }
+                self.persist_scenes();
+            }
+            A::ToggleDualOutput => {
+                self.settings.studio.dual_output_enabled =
+                    !self.settings.studio.dual_output_enabled;
+                if !self.settings.studio.dual_output_enabled {
+                    self.edit_vertical = false;
+                }
+                self.persist_studio();
+            }
+            A::TogglePrivacy => {
+                self.settings.studio.privacy_shield_active =
+                    !self.settings.studio.privacy_shield_active;
+                self.persist_studio();
+            }
+            A::Transition => self.transition_to_program(),
+            A::TogglePolarity => {
+                self.settings.ui_appearance.preset =
+                    self.settings.ui_appearance.preset.toggled_polarity();
+                self.persist_appearance();
+            }
+            A::Undo => self.undo(),
         }
     }
 
@@ -1036,8 +1276,33 @@ impl PrismCastNativeApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &Context) {
-        if self.picker.open || ctx.egui_wants_keyboard_input() {
+        // Ctrl+K abre/fecha a paleta de comandos de qualquer tela.
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+            if self.palette.open {
+                self.palette.close();
+            } else if !self.picker.open {
+                let cmds = self.palette_commands();
+                self.palette.open_with(cmds);
+            }
             return;
+        }
+        if self.palette.open || self.picker.open || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        // 1–9 trocam de cena (prévia no Modo Estúdio, programa caso contrário).
+        if self.active_tab == NavTab::Studio {
+            let digit = ctx.input(|i| {
+                if i.modifiers.any() {
+                    return None;
+                }
+                SCENE_KEYS.iter().position(|k| i.key_pressed(*k))
+            });
+            if let Some(idx) = digit {
+                if let Some(id) = self.settings.scenes.scenes.get(idx).map(|s| s.id.clone()) {
+                    self.select_scene(id);
+                }
+                return;
+            }
         }
         let undo_pressed = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Z));
         if undo_pressed {
@@ -1147,6 +1412,11 @@ impl eframe::App for PrismCastNativeApp {
             NavTab::Settings => panels::show_settings_screen(self, ui),
         }
 
+        // Paleta de comandos (Ctrl+K)
+        if let Some(action) = self.palette.show(&ctx) {
+            self.apply_palette_action(action);
+        }
+
         // Modal nativo de seleção de telas/janelas com miniaturas reais
         if let Some(sel) = self.picker.show(&ctx) {
             self.apply_picker_selection(sel);
@@ -1166,6 +1436,19 @@ impl eframe::App for PrismCastNativeApp {
         ctx.request_repaint_after(Duration::from_millis(16));
     }
 }
+
+/// Teclas de troca rápida de cena (1–9).
+pub const SCENE_KEYS: [egui::Key; 9] = [
+    egui::Key::Num1,
+    egui::Key::Num2,
+    egui::Key::Num3,
+    egui::Key::Num4,
+    egui::Key::Num5,
+    egui::Key::Num6,
+    egui::Key::Num7,
+    egui::Key::Num8,
+    egui::Key::Num9,
+];
 
 /// Aba inicial (`PRISMCAST_START_TAB=studio|widgets|destinations|lan|settings`), útil para
 /// capturas de tela automatizadas da documentação.

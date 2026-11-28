@@ -73,17 +73,18 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
                 let resp =
                     theme::list_row(ui, is_selected, 32.0, Some(prism.palette.accent), |ui| {
-                        ui.label(theme::num_text(
-                            ui,
-                            format!("{:02}", idx + 1),
-                            11.0,
-                            FontWeight::Medium,
-                            if is_on_air && (studio_mode || app.multistream.active) {
-                                theme::SPEC_RED
-                            } else {
-                                prism.palette.text_muted
-                            },
-                        ));
+                        if idx < 9 {
+                            // Tecla de troca rápida (1–9) desenhada como capa de tecla.
+                            theme::kbd(ui, &(idx + 1).to_string());
+                        } else {
+                            ui.label(theme::num_text(
+                                ui,
+                                format!("{:02}", idx + 1),
+                                11.0,
+                                FontWeight::Medium,
+                                prism.palette.text_muted,
+                            ));
+                        }
                         if renaming {
                             if let Some((_, buf)) = app.renaming_scene.as_mut() {
                                 let r = ui.add(
@@ -129,7 +130,14 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 if resp.double_clicked() {
                     start_rename = Some((scene.id.clone(), scene.name.clone()));
                 }
-                resp.on_hover_text("Clique para selecionar · duplo clique para renomear");
+                resp.on_hover_text(if idx < 9 {
+                    format!(
+                        "Clique ou tecle {} para selecionar · duplo clique para renomear",
+                        idx + 1
+                    )
+                } else {
+                    "Clique para selecionar · duplo clique para renomear".to_string()
+                });
             }
 
             if app.adding_scene {
@@ -191,17 +199,7 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     }
 
     if let Some(id) = select_scene {
-        if studio_mode {
-            app.settings.scenes.preview_scene_id = id;
-        } else {
-            app.settings.scenes.active_scene_id = id.clone();
-            app.settings.scenes.preview_scene_id = id;
-        }
-        app.selected_item_id = app
-            .editing_scene()
-            .and_then(|s| s.items.first())
-            .map(|i| i.id.clone());
-        app.persist_scenes();
+        app.select_scene(id);
     }
 
     if let Some(id) = delete_scene {

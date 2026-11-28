@@ -57,6 +57,22 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             app.recorder.recording,
                             live_uptime(app),
                         );
+                        ui.add_space(6.0);
+                        let search = theme::button(
+                            ui,
+                            "Buscar",
+                            BtnOpts::new(Btn::Ghost).icon(Icon::Search).small(),
+                        );
+                        theme::kbd(ui, "Ctrl K");
+                        if search
+                            .on_hover_text(
+                                "Paleta de comandos: cenas, fontes, abas e ações ao vivo",
+                            )
+                            .clicked()
+                        {
+                            let cmds = app.palette_commands();
+                            app.palette.open_with(cmds);
+                        }
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
