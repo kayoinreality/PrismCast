@@ -507,8 +507,7 @@ pub(crate) fn show_chat_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     ui,
                     Icon::Chat,
                     tr("O chat aparece aqui"),
-                    tr("Conecte Twitch, YouTube ou Kick em Destinos
-para acompanhar o chat unificado."),
+                    tr("Conecte Twitch, YouTube ou Kick em Destinos\npara acompanhar o chat unificado."),
                 );
                 ui.vertical_centered(|ui| {
                     if theme::button(

@@ -363,7 +363,10 @@ mod tests {
                 {
                     continue;
                 }
-                let src = std::fs::read_to_string(&path).unwrap();
+                // Checkouts no Windows usam CRLF; o compilador normaliza literais para LF.
+                let src = std::fs::read_to_string(&path)
+                    .unwrap()
+                    .replace("\r\n", "\n");
                 let mut rest = src.as_str();
                 while let Some(i) = rest.find("tr(\"") {
                     let after = &rest[i + 4..];
