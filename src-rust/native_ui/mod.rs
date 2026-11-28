@@ -127,6 +127,10 @@ pub struct PrismCastNativeApp {
     pub external_ctrl: ExternalControlStatus,
     pub updater: UpdateStatus,
     pub audio_levels: HashMap<String, AudioLevelSample>,
+    /// Picos retidos dos medidores (por canal e do bus de programa).
+    pub peak_holds: HashMap<String, theme::PeakHold>,
+    /// Arrasto-para-reordenar em andamento (cenas ou fontes).
+    pub reorder_drag: Option<theme::ReorderDrag>,
     pub capture_statuses: HashMap<String, CaptureStatus>,
     pub chat_messages: Vec<MultiChatMessage>,
     pub chat_input: String,
@@ -228,6 +232,8 @@ impl PrismCastNativeApp {
             external_ctrl: ExternalControlStatus::default(),
             updater: UpdateStatus::default(),
             audio_levels: HashMap::new(),
+            peak_holds: HashMap::new(),
+            reorder_drag: None,
             capture_statuses: HashMap::new(),
             chat_messages: Vec::new(),
             chat_input: String::new(),

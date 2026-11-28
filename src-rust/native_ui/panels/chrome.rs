@@ -285,7 +285,30 @@ pub(crate) fn show_status_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 if app.gpu_status.zero_copy_active || t.zero_copy_active {
                     theme::chip(ui, "ZERO-COPY", theme::METER_OK);
                 }
-                if t.audio_runtime_active {
+                if let Some(prog) = app.audio_levels.get(PROGRAM_BUS_LEVEL_ID) {
+                    ui.add_space(8.0);
+                    ui.label(theme::text(
+                        ui,
+                        "Saída",
+                        11.0,
+                        FontWeight::Regular,
+                        prism.palette.text_muted,
+                    ));
+                    theme::paint_vu_meter_ex(ui, prog.peak_db, None, false, 64.0, 5.0);
+                    let lufs = prog.lufs_short_term;
+                    let col = match lufs {
+                        Some(l) if l > -9.0 => theme::METER_CLIP,
+                        Some(l) if l > -13.0 => theme::METER_WARN,
+                        _ => prism.palette.text_secondary,
+                    };
+                    ui.label(theme::num_text(
+                        ui,
+                        format!("{} LUFS", theme::format_lufs(lufs)),
+                        11.0,
+                        FontWeight::Medium,
+                        col,
+                    ));
+                } else if t.audio_runtime_active {
                     ui.add_space(8.0);
                     theme::stat(ui, "Áudio", "48 kHz", prism.palette.text_secondary);
                 }

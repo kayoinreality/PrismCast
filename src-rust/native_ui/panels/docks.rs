@@ -51,6 +51,7 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let mut select_scene: Option<String> = None;
     let mut delete_scene: Option<String> = None;
     let mut start_rename: Option<(String, String)> = None;
+    let mut scene_move: Option<(usize, usize)> = None;
     let mut commit_rename = false;
 
     egui::ScrollArea::vertical()
@@ -59,6 +60,7 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
+            let mut reorder = theme::ReorderList::default();
             for (idx, scene) in app.settings.scenes.scenes.iter().enumerate() {
                 let is_selected = if studio_mode {
                     scene.id == preview_id
@@ -124,21 +126,25 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             }
                         });
                     });
+                reorder.track(idx, &resp);
                 if resp.clicked() {
                     select_scene = Some(scene.id.clone());
                 }
                 if resp.double_clicked() {
                     start_rename = Some((scene.id.clone(), scene.name.clone()));
                 }
-                resp.on_hover_text(if idx < 9 {
-                    format!(
-                        "Clique ou tecle {} para selecionar · duplo clique para renomear",
-                        idx + 1
-                    )
-                } else {
-                    "Clique para selecionar · duplo clique para renomear".to_string()
-                });
+                resp.on_hover_text(
+                    if idx < 9 {
+                        format!(
+                            "Clique ou tecle {} para selecionar · duplo clique para renomear",
+                            idx + 1
+                        )
+                    } else {
+                        "Clique para selecionar · duplo clique para renomear".to_string()
+                    } + " · arraste para reordenar",
+                );
             }
+            scene_move = reorder.finish(ui, &mut app.reorder_drag, "scenes");
 
             if app.adding_scene {
                 ui.add_space(4.0);
@@ -181,6 +187,12 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 });
             }
         });
+
+    if let Some((from, to)) = scene_move {
+        app.push_undo();
+        theme::move_item(&mut app.settings.scenes.scenes, from, to);
+        app.persist_scenes();
+    }
 
     if let Some(r) = start_rename {
         app.renaming_scene = Some(r);
@@ -270,6 +282,7 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let mut toggle_lock: Option<String> = None;
     let mut remove_id: Option<String> = None;
     let mut move_delta: Option<(String, i32)> = None;
+    let mut source_move: Option<(usize, usize)> = None;
 
     egui::ScrollArea::vertical()
         .id_salt("sources_scroll")
@@ -285,7 +298,8 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     "Adicione uma tela, janela, imagem ou texto.",
                 );
             }
-            for item in &items_snapshot {
+            let mut reorder = theme::ReorderList::default();
+            for (idx, item) in items_snapshot.iter().enumerate() {
                 let selected = app.selected_item_id.as_deref() == Some(item.id.as_str());
                 let status = capture_key_for_item(item)
                     .and_then(|k| app.capture_statuses.get(&k))
@@ -373,13 +387,34 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         }
                     });
                 });
+                reorder.track(idx, &resp);
                 if resp.clicked() {
                     select_id = Some(item.id.clone());
                 }
-                resp.on_hover_text(source_type_badge(item.source_type));
+                resp.on_hover_text(format!(
+                    "{} · arraste para mudar a camada",
+                    source_type_badge(item.source_type)
+                ));
             }
+            source_move = reorder.finish(ui, &mut app.reorder_drag, "sources");
         });
 
+    if let Some((from, to)) = source_move {
+        // A lista exibe a camada mais alta primeiro: reatribui z-index pela nova ordem.
+        let mut order: Vec<String> = items_snapshot.iter().map(|i| i.id.clone()).collect();
+        theme::move_item(&mut order, from, to);
+        app.push_undo();
+        if let Some(sc) = app.editing_scene_mut() {
+            let n = order.len() as i32;
+            for (pos, id) in order.iter().enumerate() {
+                if let Some(it) = sc.items.iter_mut().find(|i| &i.id == id) {
+                    it.transform.z_index = n - 1 - pos as i32;
+                    it.vertical_transform.z_index = n - 1 - pos as i32;
+                }
+            }
+        }
+        app.persist_scenes();
+    }
     if let Some(id) = select_id {
         app.selected_item_id = Some(id);
         app.right_tab = RightTab::Properties;
@@ -536,6 +571,33 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let mut remove_ch: Option<String> = None;
     let avail_w = ui.available_width();
 
+    // Saída (bus de programa): pico + pico retido + loudness BS.1770 (M = 400 ms, S = 3 s)
+    let program = app.audio_levels.get(PROGRAM_BUS_LEVEL_ID).cloned();
+    let prog_peak = program.as_ref().map(|l| l.peak_db).unwrap_or(-60.0);
+    let prog_hold = theme::update_peak_hold(&mut app.peak_holds, PROGRAM_BUS_LEVEL_ID, prog_peak);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        theme::icon(ui, Icon::Broadcast, 14.0, prism.palette.accent);
+        ui.label(theme::text(ui, "Saída", 12.5, FontWeight::Semibold, prism.palette.text_primary));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let short = program.as_ref().and_then(|l| l.lufs_short_term);
+            let mom = program.as_ref().and_then(|l| l.lufs_momentary);
+            ui.label(theme::text(ui, "LUFS", 10.5, FontWeight::Regular, prism.palette.text_muted));
+            ui.label(theme::num_text(ui, theme::format_lufs(short), 12.0, FontWeight::Semibold, prism.palette.text_primary))
+                .on_hover_text("Loudness de curto prazo (3 s, ITU-R BS.1770). Alvo típico de live: −14 a −16 LUFS.");
+            ui.label(theme::text(ui, "S", 10.5, FontWeight::Medium, prism.palette.text_muted));
+            ui.add_space(6.0);
+            ui.label(theme::num_text(ui, theme::format_lufs(mom), 11.0, FontWeight::Medium, prism.palette.text_secondary))
+                .on_hover_text("Loudness momentânea (400 ms)");
+            ui.label(theme::text(ui, "M", 10.5, FontWeight::Medium, prism.palette.text_muted));
+        });
+    });
+    theme::paint_vu_meter_ex(ui, prog_peak, Some(prog_hold), false, avail_w, 8.0);
+    ui.add_space(6.0);
+    theme::hairline(ui, &prism);
+    ui.add_space(6.0);
+
     egui::ScrollArea::vertical()
         .id_salt("mixer_scroll")
         .max_height((ui.available_height() - 4.0).max(110.0))
@@ -556,6 +618,7 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     .get(&ch.id)
                     .map(|l| l.peak_db)
                     .unwrap_or(-60.0);
+                let hold = theme::update_peak_hold(&mut app.peak_holds, &ch.id, peak);
                 let has_dsp = ch.filters.gate.enabled
                     || ch.filters.compressor.enabled
                     || ch.filters.eq_enabled
@@ -643,7 +706,7 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     });
                 });
                 ui.add_space(2.0);
-                theme::paint_vu_meter(ui, peak, ch.muted, avail_w - 22.0);
+                theme::paint_vu_meter_ex(ui, peak, Some(hold), ch.muted, avail_w - 22.0, 6.0);
                 let fader_accent = if ch.muted {
                     prism.palette.text_muted
                 } else {

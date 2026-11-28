@@ -1076,7 +1076,16 @@ pub struct AudioLevelSample {
     pub peak_db: f32,
     pub input_db: f32,
     pub muted_speech: bool,
+    /// Loudness momentânea (janela 400 ms, ITU-R BS.1770) — só no bus de programa.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lufs_momentary: Option<f32>,
+    /// Loudness de curto prazo (janela 3 s, ITU-R BS.1770) — só no bus de programa.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lufs_short_term: Option<f32>,
 }
+
+/// Id reservado do medidor do bus de programa (saída mixada) em `audio:levels`.
+pub const PROGRAM_BUS_LEVEL_ID: &str = "__program__";
 
 // ------------------------------------------------------------------ Estúdio, Hotkeys, Telemetria & Gravador
 

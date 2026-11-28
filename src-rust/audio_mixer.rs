@@ -757,7 +757,143 @@ impl ChannelStrip {
 }
 
 /// Motor completo de áudio nativo em Rust (substitui `AudioMixerEngine.ts`, `audio-worklets.ts` e `audio-apps.ts`).
+/// Biquad direto forma I (coeficientes normalizados, a0 = 1).
+#[derive(Debug, Clone, Copy, Default)]
+struct Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    x1: f64,
+    x2: f64,
+    y1: f64,
+    y2: f64,
+}
+
+impl Biquad {
+    const fn new(b: [f64; 3], a: [f64; 2]) -> Self {
+        Self {
+            b0: b[0],
+            b1: b[1],
+            b2: b[2],
+            a1: a[0],
+            a2: a[1],
+            x1: 0.0,
+            x2: 0.0,
+            y1: 0.0,
+            y2: 0.0,
+        }
+    }
+
+    #[inline]
+    fn run(&mut self, x: f64) -> f64 {
+        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2
+            - self.a1 * self.y1
+            - self.a2 * self.y2;
+        self.x2 = self.x1;
+        self.x1 = x;
+        self.y2 = self.y1;
+        self.y1 = y;
+        y
+    }
+}
+
+/// Medidor de loudness ITU-R BS.1770-4 para o bus de programa estéreo @ 48 kHz.
+///
+/// Ponderação K (pré-filtro shelving + RLB high-pass), energia média por quantum de 10 ms e
+/// janelas deslizantes momentânea (400 ms) e de curto prazo (3 s), sem gating (como os
+/// medidores M/S de broadcast).
+#[derive(Debug, Clone)]
+pub struct LoudnessMeter {
+    stages: [[Biquad; 2]; 2],
+    blocks: std::collections::VecDeque<f64>,
+    pub peak_db: f32,
+}
+
+/// Coeficientes K-weighting da norma para 48 kHz.
+const K_SHELF: ([f64; 3], [f64; 2]) = (
+    [
+        1.535_124_859_586_97,
+        -2.691_696_189_406_38,
+        1.198_392_810_852_85,
+    ],
+    [-1.690_659_293_182_41, 0.732_480_774_215_85],
+);
+const K_HIGHPASS: ([f64; 3], [f64; 2]) = (
+    [1.0, -2.0, 1.0],
+    [-1.990_047_454_833_98, 0.990_072_250_366_21],
+);
+const SHORT_TERM_BLOCKS: usize = 300; // 3 s em quanta de 10 ms
+const MOMENTARY_BLOCKS: usize = 40; // 400 ms
+
+impl Default for LoudnessMeter {
+    fn default() -> Self {
+        let chain = [
+            Biquad::new(K_SHELF.0, K_SHELF.1),
+            Biquad::new(K_HIGHPASS.0, K_HIGHPASS.1),
+        ];
+        Self {
+            stages: [chain, chain],
+            blocks: std::collections::VecDeque::with_capacity(SHORT_TERM_BLOCKS + 1),
+            peak_db: -120.0,
+        }
+    }
+}
+
+impl LoudnessMeter {
+    /// Acumula um bloco intercalado estéreo.
+    pub fn push_interleaved(&mut self, samples: &[f32]) {
+        let frames = samples.len() / 2;
+        if frames == 0 {
+            return;
+        }
+        let mut energy = 0.0f64;
+        let mut peak = 0.0f32;
+        for f in samples.chunks_exact(2) {
+            for (ch, &s) in f.iter().enumerate() {
+                peak = peak.max(s.abs());
+                let [a, b] = &mut self.stages[ch];
+                let y = b.run(a.run(f64::from(s)));
+                energy += y * y;
+            }
+        }
+        self.blocks.push_back(energy / frames as f64);
+        while self.blocks.len() > SHORT_TERM_BLOCKS {
+            self.blocks.pop_front();
+        }
+        self.peak_db = if peak > 1e-6 {
+            20.0 * peak.log10()
+        } else {
+            -120.0
+        };
+    }
+
+    fn lufs_over(&self, n: usize) -> Option<f32> {
+        if self.blocks.len() < n.min(MOMENTARY_BLOCKS) {
+            return None;
+        }
+        let take = n.min(self.blocks.len());
+        let mean: f64 = self.blocks.iter().rev().take(take).sum::<f64>() / take as f64;
+        if mean <= 1e-12 {
+            return Some(-70.0);
+        }
+        Some((-0.691 + 10.0 * mean.log10()).max(-70.0) as f32)
+    }
+
+    /// Loudness momentânea (400 ms) em LUFS.
+    pub fn momentary(&self) -> Option<f32> {
+        self.lufs_over(MOMENTARY_BLOCKS)
+    }
+
+    /// Loudness de curto prazo (3 s) em LUFS.
+    pub fn short_term(&self) -> Option<f32> {
+        self.lufs_over(SHORT_TERM_BLOCKS)
+    }
+}
+
 pub struct AudioMixerEngine {
+    program_meter: LoudnessMeter,
     settings: AudioMixerSettings,
     strips: HashMap<String, ChannelStrip>,
     order: Vec<String>,
@@ -769,6 +905,7 @@ pub struct AudioMixerEngine {
 impl AudioMixerEngine {
     pub fn new(initial: AudioMixerSettings) -> Self {
         let mut engine = Self {
+            program_meter: LoudnessMeter::default(),
             settings: initial.clone(),
             strips: HashMap::new(),
             order: Vec::new(),
@@ -903,6 +1040,8 @@ impl AudioMixerEngine {
         for s in &mut program_out[..QUANTUM_SAMPLES] {
             *s = s.clamp(-1.0, 1.0);
         }
+        self.program_meter
+            .push_interleaved(&program_out[..QUANTUM_SAMPLES]);
         for s in &mut monitor_out[..QUANTUM_SAMPLES] {
             *s = s.clamp(-1.0, 1.0);
         }
@@ -917,8 +1056,18 @@ impl AudioMixerEngine {
                     peak_db: s.last_peak_db,
                     input_db: s.last_input_db,
                     muted_speech: s.muted_speech_active,
+                    lufs_momentary: None,
+                    lufs_short_term: None,
                 })
             })
+            .chain(std::iter::once(AudioLevelSample {
+                id: crate::protocol::PROGRAM_BUS_LEVEL_ID.to_string(),
+                peak_db: self.program_meter.peak_db,
+                input_db: self.program_meter.peak_db,
+                muted_speech: false,
+                lufs_momentary: self.program_meter.momentary(),
+                lufs_short_term: self.program_meter.short_term(),
+            }))
             .collect()
     }
 
@@ -1221,6 +1370,41 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn loudness_meter_matches_bs1770_for_sine() {
+        // Seno de 997 Hz a -20 dBFS de pico nos dois canais: BS.1770 indica ≈ -20 LUFS
+        // (cada canal contribui -23.01 LUFS; somados, +3.01 dB).
+        let mut m = LoudnessMeter::default();
+        let amp = 0.1f32;
+        let mut t = 0usize;
+        for _ in 0..350 {
+            let mut block = vec![0.0f32; QUANTUM_SAMPLES];
+            for f in block.chunks_exact_mut(2) {
+                let v = amp * (2.0 * std::f32::consts::PI * 997.0 * t as f32 / SAMPLE_RATE).sin();
+                f[0] = v;
+                f[1] = v;
+                t += 1;
+            }
+            m.push_interleaved(&block);
+        }
+        let st = m.short_term().expect("short-term after 3 s");
+        let mo = m.momentary().expect("momentary after 400 ms");
+        assert!((st + 20.0).abs() < 0.5, "short-term {st}");
+        assert!((mo + 20.0).abs() < 0.5, "momentary {mo}");
+        assert!((m.peak_db + 20.0).abs() < 0.2, "peak {}", m.peak_db);
+    }
+
+    #[test]
+    fn loudness_meter_silence_floors_at_minus_70() {
+        let mut m = LoudnessMeter::default();
+        assert!(m.momentary().is_none());
+        for _ in 0..50 {
+            m.push_interleaved(&vec![0.0f32; QUANTUM_SAMPLES]);
+        }
+        assert_eq!(m.momentary(), Some(-70.0));
+    }
+
     use super::*;
     use crate::protocol::AudioFilters;
 

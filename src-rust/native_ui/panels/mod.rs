@@ -52,7 +52,7 @@ use crate::protocol::{
     AudioChannel, AudioChannelKind, AudioFilters, AudioMonitorMode, CanvasOrientation,
     ChatFragment, ChatPlatform, Destination, DiscoveredHost, PlatformId, Scene, SceneItem,
     SourceKind, SourceType, TransitionType, TwitchLoginState, UiAccent, UiAppearanceSettings,
-    UiThemePreset, UpdateState,
+    UiThemePreset, UpdateState, PROGRAM_BUS_LEVEL_ID,
 };
 #[allow(unused_imports)]
 use egui::{
