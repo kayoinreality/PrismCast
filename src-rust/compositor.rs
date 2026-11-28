@@ -1124,7 +1124,13 @@ impl<B: CompositorBackend> Compositor<B> {
             };
         }
 
-        match WgpuBackend::try_new() {
+        let try_result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(WgpuBackend::try_new))
+                .unwrap_or_else(|_| {
+                    Err("pânico interno do driver gráfico durante inicialização wgpu".to_string())
+                });
+
+        match try_result {
             Ok(gpu) => {
                 let (name, adapter, driver) = gpu.backend_info();
                 let active_textures = gpu.active_textures();

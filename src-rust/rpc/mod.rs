@@ -57,7 +57,7 @@ use rand::{Rng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
@@ -179,17 +179,34 @@ pub struct AppEngine {
     evt_tx: broadcast::Sender<RpcEvent>,
     obs_event_tx: broadcast::Sender<ObsEvent>,
     bg_cancel: CancellationToken,
+    gpu_pipeline_inited: AtomicBool,
 }
 
 impl AppEngine {
     /// Cria e inicializa o `AppEngine` dentro de um runtime Tokio ativo.
     pub fn new() -> Arc<Self> {
         let store = Arc::new(SettingsStore::new());
-        Self::with_store(store, true)
+        Self::with_store_opts(store, true, true)
+    }
+
+    /// Cria o `AppEngine` para a interface desktop nativa adiando a inicialização de D3D11/DXGI e
+    /// do dispositivo `wgpu` do compositor para background via [`Self::init_gpu_pipeline_async`],
+    /// evitando bloquear ou conflitar com a criação da janela `eframe`/`winit` na thread principal.
+    pub fn new_deferred_gpu() -> Arc<Self> {
+        let store = Arc::new(SettingsStore::new());
+        Self::with_store_opts(store, true, false)
     }
 
     /// Construtor determinístico para testes (permite diretório isolado e desativar hotkeys/daemons OS).
     pub fn with_store(store: Arc<SettingsStore>, spawn_os_daemons: bool) -> Arc<Self> {
+        Self::with_store_opts(store, spawn_os_daemons, true)
+    }
+
+    fn with_store_opts(
+        store: Arc<SettingsStore>,
+        spawn_os_daemons: bool,
+        init_gpu_eagerly: bool,
+    ) -> Arc<Self> {
         let initial = store.snapshot();
         let vault = Arc::new(StoreTokenVault {
             store: store.clone(),
@@ -211,9 +228,16 @@ impl AppEngine {
         )));
         let audio_runtime = Arc::new(AudioRuntime::new(audio_mixer.clone()));
         let capture = CaptureManager::new(initial.studio.fps);
-        let gpu_capture = GpuCaptureEngine::new(initial.gpu_pipeline.clone());
+        let gpu_capture = if init_gpu_eagerly {
+            GpuCaptureEngine::new(initial.gpu_pipeline.clone())
+        } else {
+            GpuCaptureEngine::new_deferred(initial.gpu_pipeline.clone())
+        };
         let mut compositor = Compositor::new(initial.studio.clone());
-        if initial.gpu_pipeline.prefer_wgpu && initial.gpu_pipeline.zero_copy_enabled {
+        if init_gpu_eagerly
+            && initial.gpu_pipeline.prefer_wgpu
+            && initial.gpu_pipeline.zero_copy_enabled
+        {
             let _ = compositor.try_enable_gpu_backend();
         }
         compositor.set_custom_transition(initial.scenes.custom_transition.clone());
@@ -274,6 +298,7 @@ impl AppEngine {
             evt_tx,
             obs_event_tx,
             bg_cancel,
+            gpu_pipeline_inited: AtomicBool::new(init_gpu_eagerly),
         });
 
         // Encaminha mudanças de status de captura de áudio por aplicativo para a UI
@@ -460,6 +485,52 @@ impl AppEngine {
         });
 
         engine
+    }
+
+    /// Inicializa o pipeline GPU (DXGI Desktop Duplication + compositor `wgpu`) em uma thread
+    /// `spawn_blocking` após a interface nativa já ter aberto sua janela/dispositivo gráfico.
+    /// É idempotente e nunca gera pânico caso o driver gráfico falhe.
+    pub fn init_gpu_pipeline_async(self: &Arc<Self>, rt: &tokio::runtime::Handle) {
+        if self.gpu_pipeline_inited.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let engine = self.clone();
+        rt.spawn_blocking(move || {
+            let gpu_cfg = engine.store.snapshot().gpu_pipeline;
+            crate::startup_log::log_line(
+                "gpu-bg",
+                &format!(
+                    "Inicializando pipeline GPU em background (zero_copy={}, prefer_wgpu={})",
+                    gpu_cfg.zero_copy_enabled, gpu_cfg.prefer_wgpu
+                ),
+            );
+            {
+                let mut gc = engine
+                    .gpu_capture
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                gc.apply_settings(gpu_cfg.clone());
+            }
+            if gpu_cfg.prefer_wgpu && gpu_cfg.zero_copy_enabled {
+                let mut comp = engine
+                    .compositor
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let _ = comp.try_enable_gpu_backend();
+            }
+            let gpu_st = engine.gpu_pipeline_status();
+            crate::startup_log::log_line(
+                "gpu-bg",
+                &format!(
+                    "Pipeline GPU pronto: compositor={} captura={} adapter='{}' driver='{}'",
+                    gpu_st.compositor_backend,
+                    gpu_st.capture_backend,
+                    gpu_st.adapter_name,
+                    gpu_st.driver_info
+                ),
+            );
+            engine.emit_serializable("gpu:status", &gpu_st);
+        });
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<RpcEvent> {

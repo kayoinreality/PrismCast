@@ -6,12 +6,16 @@
 use prismcast_core::{
     protocol::RUST_RPC_PORT,
     rpc::{generate_session_token, run_rpc_server, AppEngine, RpcServerConfig},
+    startup_log,
 };
 use std::io::Read;
+use std::process::ExitCode;
 use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
-async fn main() {
+async fn main() -> ExitCode {
+    startup_log::init_startup_diagnostics();
+    let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
     env_logger::init();
 
     let port = std::env::var("PRISMCAST_RPC_PORT")
@@ -34,7 +38,28 @@ async fn main() {
     println!(" RPC / Event Bridge listening on 127.0.0.1:{}", port);
     println!("====================================================");
 
-    let engine = AppEngine::new();
+    #[cfg(feature = "native-ui")]
+    let headless = std::env::var("PRISMCAST_HEADLESS").as_deref() == Ok("1")
+        || std::env::args().any(|a| a == "--headless");
+
+    #[cfg(feature = "native-ui")]
+    let engine = if headless {
+        startup_log::log_line("startup", "Iniciando AppEngine em modo headless");
+        AppEngine::new()
+    } else {
+        startup_log::log_line(
+            "startup",
+            "Iniciando AppEngine (pipeline GPU/DXGI adiado para após abertura da UI)",
+        );
+        AppEngine::new_deferred_gpu()
+    };
+
+    #[cfg(not(feature = "native-ui"))]
+    let engine = {
+        startup_log::log_line("startup", "Iniciando AppEngine (build sem native-ui)");
+        AppEngine::new()
+    };
+
     let shutdown = CancellationToken::new();
 
     // Encerra graciosamente em Ctrl+C / SIGTERM ou quando o stdin do processo pai fecha (EOF).
@@ -62,10 +87,6 @@ async fn main() {
     }
 
     #[cfg(feature = "native-ui")]
-    let headless = std::env::var("PRISMCAST_HEADLESS").as_deref() == Ok("1")
-        || std::env::args().any(|a| a == "--headless");
-
-    #[cfg(feature = "native-ui")]
     if !headless {
         let eng_rpc = engine.clone();
         let shutdown_rpc = shutdown.clone();
@@ -74,23 +95,36 @@ async fn main() {
         });
 
         let rt_handle = tokio::runtime::Handle::current();
-        if let Err(err) = prismcast_core::native_ui::run_native_app(engine.clone(), rt_handle) {
-            eprintln!("[prismcast-native-ui] {err}");
-        }
+        let exit_code = match prismcast_core::native_ui::run_native_app(engine.clone(), rt_handle) {
+            Ok(()) => {
+                startup_log::log_line("shutdown", "Interface nativa encerrada normalmente");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                startup_log::show_fatal_startup_dialog("PrismCast Studio — Falha ao iniciar", &err);
+                ExitCode::FAILURE
+            }
+        };
         shutdown.cancel();
         engine.shutdown().await;
-        return;
+        return exit_code;
     }
 
-    if let Err(err) = run_rpc_server(
+    let exit_code = match run_rpc_server(
         engine.clone(),
         RpcServerConfig { port, token },
         shutdown.clone(),
     )
     .await
     {
-        eprintln!("[prismcast-rust] {err}");
-    }
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            startup_log::log_line("rpc", &format!("Erro no servidor RPC: {err}"));
+            eprintln!("[prismcast-rust] {err}");
+            ExitCode::FAILURE
+        }
+    };
 
     engine.shutdown().await;
+    exit_code
 }

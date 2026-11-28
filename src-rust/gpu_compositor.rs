@@ -23,6 +23,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
@@ -591,11 +592,97 @@ pub struct WgpuBackend {
     transition_upload_seq: u64,
 }
 
+/// Seleciona a ordem de backends `wgpu` a tentar na inicialização.
+///
+/// - Se `WGPU_BACKEND` estiver definido no ambiente, respeita exclusivamente o override do usuário.
+/// - No Windows, tenta `DX12` primeiro (evitando carregar o ICD OpenGL `atio6axx.dll` que causa
+///   `0xC0000005` em GPUs AMD/híbridas e evitando layers implícitos do Vulkan como OBS/RTSS) e faz
+///   fallback para `VULKAN` caso DX12 não esteja disponível.
+/// - Em outros sistemas (Linux/macOS), usa `PRIMARY | GL`.
+pub fn preferred_wgpu_backend_candidates() -> Vec<wgpu::Backends> {
+    if let Some(env_backends) = wgpu::Backends::from_env().filter(|b| !b.is_empty()) {
+        return vec![env_backends];
+    }
+
+    #[cfg(windows)]
+    {
+        vec![wgpu::Backends::DX12, wgpu::Backends::VULKAN]
+    }
+    #[cfg(not(windows))]
+    {
+        vec![wgpu::Backends::PRIMARY | wgpu::Backends::GL]
+    }
+}
+
+/// Opções seguras por backend `wgpu 30`.
+///
+/// No Windows, força `Dx12Compiler::Fxc` quando `WGPU_DX12_COMPILER` não está definido:
+/// no `wgpu 30`, o padrão mudou para `Dx12Compiler::Auto`, que carrega qualquer `dxcompiler.dll`
+/// encontrado no `PATH` e falha fatalmente se `dxil.dll` não estiver pareado ao lado.
+pub fn safe_wgpu_backend_options() -> wgpu::BackendOptions {
+    #[cfg(windows)]
+    {
+        let mut opts = wgpu::BackendOptions::from_env_or_default();
+        if wgpu::Dx12Compiler::from_env().is_none() {
+            opts.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+        }
+        opts
+    }
+    #[cfg(not(windows))]
+    {
+        wgpu::BackendOptions::from_env_or_default()
+    }
+}
+
+/// Constrói um `wgpu::InstanceDescriptor` seguro para o conjunto de backends informado.
+pub fn build_wgpu_instance_descriptor(backends: wgpu::Backends) -> wgpu::InstanceDescriptor {
+    wgpu::InstanceDescriptor {
+        backends,
+        flags: wgpu::InstanceFlags::from_build_config().with_env(),
+        backend_options: safe_wgpu_backend_options(),
+        memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+        display: None,
+    }
+}
+
+/// Calcula limites `wgpu::Limits` seguros e compatíveis com o adaptador escolhido (inclusive
+/// GPUs integradas antigas, VMs e software rasterizer WARP/llvmpipe).
+pub fn safe_required_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
+    let adapter_limits = adapter.limits();
+    let candidate_limits =
+        wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits.clone());
+    if candidate_limits.check_limits(&adapter_limits) {
+        candidate_limits
+    } else {
+        adapter_limits
+    }
+}
+
 impl WgpuBackend {
     /// Inicializa o dispositivo `wgpu 30`, preferindo GPU de alto desempenho com fallback automático
-    /// para adaptador software se necessário. Retorna `Err` limpo (sem pânico) em ambientes sem GPU.
+    /// entre backends seguros e adaptador software se necessário. Retorna `Err` limpo (sem pânico).
     pub fn try_new() -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let mut errors = Vec::new();
+        for backends in preferred_wgpu_backend_candidates() {
+            match Self::try_new_for_backends(backends) {
+                Ok(backend) => return Ok(backend),
+                Err(err) => {
+                    crate::startup_log::log_line(
+                        "wgpu-compositor",
+                        &format!("Backend {backends:?} indisponível: {err}"),
+                    );
+                    errors.push(format!("{backends:?}: {err}"));
+                }
+            }
+        }
+        Err(format!(
+            "Nenhum adaptador GPU/wgpu utilizável ({})",
+            errors.join(" | ")
+        ))
+    }
+
+    fn try_new_for_backends(backends: wgpu::Backends) -> Result<Self, String> {
+        let instance = wgpu::Instance::new(build_wgpu_instance_descriptor(backends));
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -628,14 +715,7 @@ impl WgpuBackend {
         .trim()
         .to_string();
 
-        let adapter_limits = adapter.limits();
-        let candidate_limits =
-            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits.clone());
-        let required_limits = if candidate_limits.check_limits(&adapter_limits) {
-            candidate_limits
-        } else {
-            adapter_limits
-        };
+        let required_limits = safe_required_limits(&adapter);
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("prismcast-wgpu-compositor"),
@@ -646,6 +726,19 @@ impl WgpuBackend {
             trace: wgpu::Trace::Off,
         }))
         .map_err(|e| format!("Falha ao criar wgpu::Device: {e}"))?;
+
+        // Evita que erros wgpu assíncronos derrubem o processo via panic padrão.
+        device.on_uncaptured_error(Arc::new(|err| {
+            crate::startup_log::log_line(
+                "wgpu-compositor",
+                &format!("Erro wgpu não capturado: {err}"),
+            );
+            log::warn!("prismcast-wgpu-compositor erro não capturado: {err}");
+        }));
+
+        // Captura erros de validação/compilação de shader/pipeline durante o bootstrap sem panicar.
+        let internal_scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
         let uniform_align = (device.limits().min_uniform_buffer_offset_alignment as usize).max(256);
 
@@ -898,6 +991,14 @@ impl WgpuBackend {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+
+        let validation_err = pollster::block_on(validation_scope.pop());
+        let internal_err = pollster::block_on(internal_scope.pop());
+        if let Some(err) = validation_err.or(internal_err) {
+            return Err(format!(
+                "Falha ao compilar shaders/pipelines wgpu em {adapter_name}: {err}"
+            ));
+        }
 
         Ok(Self {
             device,
@@ -1937,5 +2038,24 @@ mod tests {
                 assert!(!err.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn test_windows_safe_wgpu_defaults() {
+        let candidates = preferred_wgpu_backend_candidates();
+        assert!(!candidates.is_empty());
+        if cfg!(windows) && std::env::var("WGPU_BACKEND").is_err() {
+            assert_eq!(
+                candidates,
+                vec![wgpu::Backends::DX12, wgpu::Backends::VULKAN]
+            );
+            assert!(!candidates[0].contains(wgpu::Backends::GL));
+        }
+        let opts = safe_wgpu_backend_options();
+        if cfg!(windows) && std::env::var("WGPU_DX12_COMPILER").is_err() {
+            assert!(matches!(opts.dx12.shader_compiler, wgpu::Dx12Compiler::Fxc));
+        }
+        let desc = build_wgpu_instance_descriptor(candidates[0]);
+        assert_eq!(desc.backends, candidates[0]);
     }
 }

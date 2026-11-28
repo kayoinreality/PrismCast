@@ -30,10 +30,10 @@ use crate::protocol::{
 };
 use crate::rpc::{AppEngine, RpcEvent};
 use egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2, ViewportCommand};
-use egui_prismglass::PrismTheme;
+use egui_prismglass::{PrismContextExt, PrismTheme};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -102,6 +102,8 @@ pub struct PrismCastNativeApp {
     pub settings: AppSettings,
     pub prism_theme: PrismTheme,
     applied_appearance: Option<UiAppearanceSettings>,
+    wgpu_blur_failed: Arc<AtomicBool>,
+    blur_disabled_runtime: bool,
     pub undo_stack: Vec<StudioScenesState>,
 
     pub active_tab: NavTab,
@@ -187,11 +189,64 @@ impl PrismCastNativeApp {
             .store
             .apply_patch(json!({ "scenes": settings.scenes }));
 
-        // Desfoque real na GPU para as superfícies de vidro (mesmo wgpu 30 do eframe).
+        // Inicializa captura DXGI e compositor wgpu em background agora que a janela UI existe.
+        engine.init_gpu_pipeline_async(&rt);
+
+        // Protege o dispositivo wgpu da UI contra panics por erro não capturado e habilita o
+        // desfoque GPU real (`egui-prismglass`) apenas em adaptadores de hardware DX12/Vulkan.
+        let wgpu_blur_failed = Arc::new(AtomicBool::new(false));
+        let mut blur_disabled_runtime = false;
         if let Some(render_state) = cc.wgpu_render_state.as_ref() {
-            egui_prismglass::blur_wgpu::install(&cc.egui_ctx, render_state);
+            let adapter_info = render_state.adapter.get_info();
+            crate::startup_log::log_line(
+                "native-ui",
+                &format!(
+                    "UI wgpu ativa: adapter='{}' backend={:?} tipo={:?} driver='{}' format={:?}",
+                    adapter_info.name,
+                    adapter_info.backend,
+                    adapter_info.device_type,
+                    adapter_info.driver,
+                    render_state.target_format,
+                ),
+            );
+
+            let allow_real_blur = std::env::var("PRISMCAST_NO_REAL_BLUR").as_deref() != Ok("1")
+                && adapter_info.device_type != wgpu::DeviceType::Cpu
+                && adapter_info.backend != wgpu::Backend::Gl;
+
+            let blur_flag = wgpu_blur_failed.clone();
+            render_state
+                .device
+                .on_uncaptured_error(Arc::new(move |err| {
+                    crate::startup_log::log_line("ui-wgpu", &format!("Erro wgpu na UI: {err}"));
+                    log::warn!("prismcast-ui wgpu erro não capturado: {err}");
+                    if allow_real_blur {
+                        blur_flag.store(true, Ordering::Relaxed);
+                    }
+                }));
+
+            if allow_real_blur {
+                egui_prismglass::blur_wgpu::install(&cc.egui_ctx, render_state);
+            } else {
+                blur_disabled_runtime = true;
+                crate::startup_log::log_line(
+                    "native-ui",
+                    "Desfoque GPU real desativado automaticamente (adaptador software/GL ou PRISMCAST_NO_REAL_BLUR=1); usando vidro fallback",
+                );
+            }
+        } else {
+            blur_disabled_runtime = true;
+            crate::startup_log::log_line(
+                "native-ui",
+                "UI nativa ativa com renderer Glow (fallback OpenGL sem blur-wgpu)",
+            );
         }
-        let prism_theme = theme::apply_prismcast_theme(&cc.egui_ctx, &settings.ui_appearance);
+
+        let mut prism_theme = theme::apply_prismcast_theme(&cc.egui_ctx, &settings.ui_appearance);
+        if blur_disabled_runtime && prism_theme.real_blur_enabled {
+            prism_theme.real_blur_enabled = false;
+            cc.egui_ctx.set_prism_theme(prism_theme.clone());
+        }
         let applied_appearance = Some(settings.ui_appearance.clone());
 
         // Ativa modo nativo no MultistreamEngine (sem MediaRecorder!)
@@ -221,6 +276,8 @@ impl PrismCastNativeApp {
             settings,
             prism_theme,
             applied_appearance,
+            wgpu_blur_failed,
+            blur_disabled_runtime,
             undo_stack: Vec::new(),
             active_tab: start_tab_from_env(),
             right_tab: RightTab::Properties,
@@ -353,8 +410,22 @@ impl PrismCastNativeApp {
     }
 
     pub fn sync_theme(&mut self, ctx: &Context) {
+        if !self.blur_disabled_runtime && self.wgpu_blur_failed.load(Ordering::Relaxed) {
+            self.blur_disabled_runtime = true;
+            egui_prismglass::clear_blur_provider(ctx);
+            self.prism_theme.real_blur_enabled = false;
+            ctx.set_prism_theme(self.prism_theme.clone());
+            crate::startup_log::log_line(
+                "native-ui",
+                "Erro wgpu detectado durante a renderização; desfoque GPU real desativado automaticamente",
+            );
+        }
         if self.applied_appearance.as_ref() != Some(&self.settings.ui_appearance) {
             self.prism_theme = theme::apply_prismcast_theme(ctx, &self.settings.ui_appearance);
+            if self.blur_disabled_runtime && self.prism_theme.real_blur_enabled {
+                self.prism_theme.real_blur_enabled = false;
+                ctx.set_prism_theme(self.prism_theme.clone());
+            }
             self.applied_appearance = Some(self.settings.ui_appearance.clone());
         }
     }
@@ -1661,8 +1732,7 @@ fn load_app_icon() -> Option<egui::IconData> {
     })
 }
 
-/// Inicia a janela desktop 100% nativa em Rust (`eframe` + `wgpu 30`).
-pub fn run_native_app(engine: Arc<AppEngine>, rt: tokio::runtime::Handle) -> Result<(), String> {
+fn build_main_viewport() -> egui::ViewportBuilder {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(format!(
             "PrismCast Studio v{} — Nativo em Rust",
@@ -1674,19 +1744,211 @@ pub fn run_native_app(engine: Arc<AppEngine>, rt: tokio::runtime::Handle) -> Res
     if let Some(icon) = load_app_icon() {
         viewport = viewport.with_icon(Arc::new(icon));
     }
+    viewport
+}
 
-    let options = eframe::NativeOptions {
-        viewport,
-        renderer: eframe::Renderer::Wgpu,
-        ..Default::default()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartupRenderAttempt {
+    Wgpu(wgpu::Backends),
+    Glow,
+}
+
+impl StartupRenderAttempt {
+    fn label(self) -> String {
+        match self {
+            Self::Wgpu(backends) => format!("wgpu ({backends:?})"),
+            Self::Glow => "glow (OpenGL)".to_string(),
+        }
+    }
+}
+
+fn startup_render_attempts(
+    renderer_override: Option<&str>,
+    wgpu_backends_override: Option<wgpu::Backends>,
+) -> Vec<StartupRenderAttempt> {
+    let wgpu_list = || -> Vec<StartupRenderAttempt> {
+        match wgpu_backends_override.filter(|b| !b.is_empty()) {
+            Some(b) => vec![StartupRenderAttempt::Wgpu(b)],
+            None => crate::gpu_compositor::preferred_wgpu_backend_candidates()
+                .into_iter()
+                .map(StartupRenderAttempt::Wgpu)
+                .collect(),
+        }
     };
 
-    eframe::run_native(
-        "PrismCast Studio",
-        options,
-        Box::new(move |cc| Ok(Box::new(PrismCastNativeApp::new(cc, engine, rt)))),
-    )
-    .map_err(|e| format!("Falha ao iniciar interface nativa Rust: {e}"))
+    if let Some(raw) = renderer_override {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "glow" | "gl" | "opengl" => return vec![StartupRenderAttempt::Glow],
+            "wgpu" => {
+                let mut attempts = wgpu_list();
+                attempts.push(StartupRenderAttempt::Glow);
+                return attempts;
+            }
+            _ => {}
+        }
+    }
+
+    let mut attempts = wgpu_list();
+    attempts.push(StartupRenderAttempt::Glow);
+    attempts
+}
+
+fn adapter_device_priority(device_type: wgpu::DeviceType) -> u8 {
+    match device_type {
+        wgpu::DeviceType::DiscreteGpu => 0,
+        wgpu::DeviceType::IntegratedGpu => 1,
+        wgpu::DeviceType::VirtualGpu => 2,
+        wgpu::DeviceType::Other => 3,
+        wgpu::DeviceType::Cpu => 4,
+    }
+}
+
+fn select_best_wgpu_adapter(
+    adapters: &[wgpu::Adapter],
+    surface: Option<&wgpu::Surface<'_>>,
+) -> Result<wgpu::Adapter, String> {
+    let mut compatible: Vec<&wgpu::Adapter> = adapters
+        .iter()
+        .filter(|adapter| match surface {
+            Some(surf) => {
+                adapter.is_surface_supported(surf)
+                    && !surf.get_capabilities(adapter).formats.is_empty()
+            }
+            None => true,
+        })
+        .collect();
+
+    if compatible.is_empty() {
+        let summary = adapters
+            .iter()
+            .map(|a| {
+                let info = a.get_info();
+                format!("{} ({:?}/{:?})", info.name, info.backend, info.device_type)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(if summary.is_empty() {
+            "nenhum adaptador wgpu encontrado".to_string()
+        } else {
+            format!("nenhum adaptador compatível com a superfície entre: {summary}")
+        });
+    }
+
+    compatible.sort_by_key(|a| adapter_device_priority(a.get_info().device_type));
+    Ok(compatible[0].clone())
+}
+
+fn build_wgpu_configuration(backends: wgpu::Backends) -> eframe::egui_wgpu::WgpuConfiguration {
+    let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor = crate::gpu_compositor::build_wgpu_instance_descriptor(backends);
+    setup.native_adapter_selector = Some(Arc::new(select_best_wgpu_adapter));
+    setup.device_descriptor = Arc::new(|adapter| wgpu::DeviceDescriptor {
+        label: Some("prismcast-egui-wgpu-device"),
+        required_limits: crate::gpu_compositor::safe_required_limits(adapter),
+        ..Default::default()
+    });
+    eframe::egui_wgpu::WgpuConfiguration {
+        wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(setup),
+        ..Default::default()
+    }
+}
+
+fn describe_panic_payload(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "pânico interno sem mensagem".to_string()
+    }
+}
+
+/// Inicia a janela desktop 100% nativa em Rust (`eframe` + `wgpu 30` com fallback automático).
+///
+/// No Windows, tenta na ordem:
+/// 1. `wgpu` DirectX 12 (`Dx12Compiler::Fxc`, evitando `atio6axx.dll` e `dxcompiler.dll` sem `dxil.dll`,
+///    com fallback automático para adaptador software WARP);
+/// 2. `wgpu` Vulkan;
+/// 3. `glow` (OpenGL nativo via `egui_glow`).
+pub fn run_native_app(engine: Arc<AppEngine>, rt: tokio::runtime::Handle) -> Result<(), String> {
+    let renderer_env = std::env::var("PRISMCAST_RENDERER").ok();
+    let backends_env = wgpu::Backends::from_env();
+    let attempts = startup_render_attempts(renderer_env.as_deref(), backends_env);
+    let mut errors = Vec::new();
+
+    for (idx, attempt) in attempts.iter().copied().enumerate() {
+        let label = attempt.label();
+        crate::startup_log::log_line(
+            "native-ui",
+            &format!(
+                "Tentativa {}/{}: iniciando interface com {}",
+                idx + 1,
+                attempts.len(),
+                label
+            ),
+        );
+
+        let options = match attempt {
+            StartupRenderAttempt::Wgpu(backends) => eframe::NativeOptions {
+                viewport: build_main_viewport(),
+                renderer: eframe::Renderer::Wgpu,
+                wgpu_options: build_wgpu_configuration(backends),
+                run_and_return: true,
+                ..Default::default()
+            },
+            StartupRenderAttempt::Glow => eframe::NativeOptions {
+                viewport: build_main_viewport(),
+                renderer: eframe::Renderer::Glow,
+                run_and_return: true,
+                ..Default::default()
+            },
+        };
+
+        let app_created = Arc::new(AtomicBool::new(false));
+        let created_flag = app_created.clone();
+        let eng = engine.clone();
+        let rt_h = rt.clone();
+
+        let run_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            eframe::run_native(
+                "PrismCast Studio",
+                options,
+                Box::new(move |cc| {
+                    created_flag.store(true, Ordering::SeqCst);
+                    Ok(Box::new(PrismCastNativeApp::new(cc, eng, rt_h)))
+                }),
+            )
+        }));
+
+        match run_res {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(err)) => {
+                let msg = format!("{label}: {err}");
+                crate::startup_log::log_line("native-ui", &format!("Falha em {msg}"));
+                errors.push(msg);
+                if app_created.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+            Err(payload) => {
+                let msg = format!(
+                    "{label}: panic ({})",
+                    describe_panic_payload(payload.as_ref())
+                );
+                crate::startup_log::log_line("native-ui", &format!("Falha em {msg}"));
+                errors.push(msg);
+                if app_created.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+        }
+    }
+
+    Err(format!(
+        "Falha ao iniciar interface nativa Rust após {} tentativa(s):\n{}",
+        errors.len(),
+        errors.join("\n")
+    ))
 }
 
 pub fn transition_label(t: TransitionType) -> &'static str {
@@ -1726,4 +1988,51 @@ pub fn ensure_window_audio_channel(settings: &mut AppSettings, item_name: &str) 
         ..Default::default()
     });
     ch_id
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn startup_attempts_respect_glow_override() {
+        assert_eq!(
+            startup_render_attempts(Some("glow"), None),
+            vec![StartupRenderAttempt::Glow]
+        );
+        assert_eq!(
+            startup_render_attempts(Some("OpenGL"), None),
+            vec![StartupRenderAttempt::Glow]
+        );
+    }
+
+    #[test]
+    fn startup_attempts_respect_wgpu_backend_override_and_keep_glow_fallback() {
+        assert_eq!(
+            startup_render_attempts(None, Some(wgpu::Backends::VULKAN)),
+            vec![
+                StartupRenderAttempt::Wgpu(wgpu::Backends::VULKAN),
+                StartupRenderAttempt::Glow,
+            ]
+        );
+    }
+
+    #[test]
+    fn startup_attempts_always_end_with_glow_fallback() {
+        let attempts = startup_render_attempts(None, None);
+        assert!(attempts.len() >= 2);
+        assert_eq!(attempts.last().copied(), Some(StartupRenderAttempt::Glow));
+    }
+
+    #[test]
+    fn adapter_priority_prefers_hardware_over_cpu_fallback() {
+        assert!(
+            adapter_device_priority(wgpu::DeviceType::DiscreteGpu)
+                < adapter_device_priority(wgpu::DeviceType::IntegratedGpu)
+        );
+        assert!(
+            adapter_device_priority(wgpu::DeviceType::IntegratedGpu)
+                < adapter_device_priority(wgpu::DeviceType::Cpu)
+        );
+    }
 }
