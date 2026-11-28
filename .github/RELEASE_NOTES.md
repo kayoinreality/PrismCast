@@ -1,22 +1,23 @@
-# PrismCast Studio v3.3.0 — Produtividade, loudness e GPU unificada (Windows & Linux)
+# PrismCast Studio v3.3.1 — Correção crítica de inicialização no Windows & resiliência GPU (Windows & Linux)
 
-### Novidades no estúdio
-- **Paleta de comandos (`Ctrl+K`)**: busque e execute qualquer ação, como trocar de cena, adicionar fontes, entrar ao vivo, gravar, alternar modos ou abrir abas. A busca ignora acentos ("transicao" encontra "Transição").
-- **Atalhos 1–9** trocam de cena na hora. A tecla aparece em cada linha da lista de cenas.
-- **Loudness ITU-R BS.1770** no bus de saída: leitura momentânea (400 ms) e de curto prazo (3 s) em LUFS, na nova faixa **Saída** do mixer e na barra de status.
-- **Pico retido** nos medidores (segura 1,5 s e depois cai).
-- **Arraste para reordenar** cenas e fontes, com linha de inserção e desfazer.
-- **Assistente de primeiro uso** em 3 passos: tela → microfone → destino. Dá para pular.
-- **Idioma: Português ou English**, com troca em tempo real em Ajustes › Aparência.
-- **Desfoque real na GPU** nas superfícies de vidro (Dual-Kawase do `egui-prismglass`). Pode ser desligado em Ajustes.
+### Correções críticas de inicialização no Windows
+- **Fim das falhas silenciosas ao abrir (`startup.log` + alerta nativo):**
+  - Instala `panic` hook global e grava o passo a passo da inicialização em `%LOCALAPPDATA%\PrismCast\startup.log` (Linux: `~/.local/share/PrismCast/startup.log`).
+  - Se a interface não conseguir iniciar em algum driver ou máquina, exibe uma janela nativa (`MessageBoxW`) com o erro exato e o caminho do log em vez de fechar sem aviso.
+- **Inicialização `wgpu 30` segura para Windows 10/11:**
+  - Remove o backend `GL/WGL` do padrão no Windows, eliminando crashes silenciosos (`0xC0000005`) causados pelo driver OpenGL `atio6axx.dll` em GPUs AMD e notebooks híbridos (APU AMD + NVIDIA).
+  - Força `Dx12Compiler::Fxc` por padrão quando `WGPU_DX12_COMPILER` não está definido, corrigindo o erro fatal do `wgpu 30` quando existe `dxcompiler.dll` no sistema sem `dxil.dll` pareado.
+  - Adiciona fallback automático em cascata na abertura da janela: **DirectX 12 (GPU → WARP software)** → **Vulkan** → **OpenGL (`glow`)**, com limites de dispositivo adaptados ao hardware real.
+- **Proteção contra panics de shader/GPU e desfoque real resiliente:**
+  - Registra `device.on_uncaptured_error` na interface e no compositor, além de `push_error_scope` (Validation + Internal) ao compilar shaders WGSL.
+  - O desfoque real em GPU (`egui-prismglass` `blur-wgpu`) agora é desativado automaticamente em adaptadores software/GL (ou via `PRISMCAST_NO_REAL_BLUR=1`) e degrada de forma segura para o vidro Layered caso o driver reporte erro.
+- **Abertura imediata da janela sem disputa na thread principal:**
+  - A inicialização de DXGI Desktop Duplication e do compositor `wgpu` agora ocorre em background (`spawn_blocking` com `catch_unwind`) após a janela principal nascer.
+  - Instala o `CryptoProvider` padrão do `rustls` no início do processo.
+- **Manifesto Windows (`RT_MANIFEST`) restaurado:**
+  - Embute manifesto oficial de compatibilidade Windows 10/11, `PerMonitorV2` DPI awareness, `asInvoker` e `longPathAware` no executável via `build.rs`.
 
-### Motor
-- Motor e interface agora usam o mesmo **`wgpu` 30**, então só uma versão vai no binário.
-- Status de live e de gravação chegam por **eventos do motor** a 1 Hz. A consulta a cada 2 s virou uma verificação de segurança a cada 15 s.
-- O código da interface foi dividido em módulos (`panels/` e `rpc/`), passou por `cargo fmt` e `clippy` (agora obrigatórios no CI) e ganhou **testes de snapshot** com `egui_kittest`.
-
-### Correções
-- Os modais de saída, de filtros DSP e o assistente agora pintam o fundo de vidro na altura certa. Antes, ele cobria só a primeira linha.
-
-### Compatibilidade
-- Preferências antigas continuam válidas. Os campos novos (`language`, `realBlur`, `onboardingCompleted`) entram com valores padrão.
+### Diagnóstico e variáveis de ambiente opcionais
+- `PRISMCAST_RENDERER=glow` — força a interface em OpenGL nativo (`egui_glow`).
+- `WGPU_BACKEND=vulkan` ou `WGPU_BACKEND=dx12` — escolhe explicitamente o backend `wgpu`.
+- `PRISMCAST_NO_REAL_BLUR=1` — inicia com o modo de vidro fallback (sem shader Dual-Kawase).

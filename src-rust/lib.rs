@@ -53,6 +53,7 @@ pub mod rpc;
 pub mod rtc_host;
 pub mod rtmp_publisher;
 pub mod signaling;
+pub mod startup_log;
 pub mod store;
 pub mod updater;
 pub mod virtual_cam;

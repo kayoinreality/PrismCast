@@ -2,13 +2,20 @@
   <img src="build/icon.svg" alt="PrismCast Studio" width="64" height="64" />
 </p>
 
-# PrismCast Studio (`v3.3.0`)
+# PrismCast Studio (`v3.3.1`)
 
 Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 30`)** para **Windows e Linux** — **sem Tauri, sem WebView2, sem Electron e sem popups de navegador**. Monta cenas com captura nativa direta de telas, janelas e imagens em saída dupla (**16:9 + 9:16**), transmite simultaneamente para **Twitch, YouTube, Kick, TikTok e RTMP/RTMPS próprio** com controle dinâmico de bitrate (ABR), compartilha a tela em **LAN P2P de baixíssima latência** e entrega recursos de produção profissional — GPU zero-copy, isolamento de áudio por aplicativo, plugins VST3/CLAP, câmera virtual nativa, transições personalizadas e servidor `obs-websocket` v5 para Stream Deck.
 
 ---
 
 ![PrismCast Studio v3.2 — tema Prism Carbon](docs/screenshots/studio-prism-carbon.png)
+
+## O que mudou na `v3.3.1`
+
+- **Inicialização blindada no Windows**: `wgpu 30` agora inicia com **DirectX 12 + FXC** por padrão (evitando crashes no driver OpenGL AMD `atio6axx.dll`, conflitos com layers Vulkan e falhas de `dxcompiler.dll` sem `dxil.dll`), com fallback automático em cascata **DX12 (GPU → WARP) → Vulkan → OpenGL (`glow`)**.
+- **Fim das falhas silenciosas**: log persistente de inicialização em `%LOCALAPPDATA%\PrismCast\startup.log`, `panic` hook global e aviso nativo (`MessageBoxW`) em erros fatais de boot.
+- **Desfoque GPU e compositor protegidos**: `on_uncaptured_error`, `push_error_scope`, inicialização DXGI/compositor em background após a janela abrir e degradação automática do `blur-wgpu` em drivers incompatíveis ou software.
+- **Manifesto Windows 10/11 (`RT_MANIFEST`)**: restaurado no executável com `PerMonitorV2` DPI awareness e `longPathAware`.
 
 ## O que mudou na `v3.3.0`
 

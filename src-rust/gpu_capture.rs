@@ -675,8 +675,18 @@ pub struct GpuCaptureEngine {
 impl GpuCaptureEngine {
     /// Cria o motor resolvendo automaticamente o melhor backend disponível no OS atual.
     pub fn new(settings: GpuPipelineSettings) -> Self {
-        let mut engine = Self {
-            settings: settings.clone(),
+        let mut engine = Self::new_deferred(settings.clone());
+        engine.apply_settings(settings);
+        engine
+    }
+
+    /// Cria o motor em estado de fallback sem inicializar D3D11/DXGI imediatamente na thread
+    /// chamadora. Usado na inicialização da UI nativa para não bloquear nem competir com a
+    /// abertura da janela antes do primeiro frame; a ativação real ocorre em background via
+    /// [`Self::apply_settings`].
+    pub fn new_deferred(settings: GpuPipelineSettings) -> Self {
+        Self {
+            settings,
             active_backend: GpuCaptureBackendKind::SoftwareFallback,
             frames: HashMap::new(),
             primary_key: "display:primary:".to_string(),
@@ -685,9 +695,7 @@ impl GpuCaptureEngine {
             dxgi: None,
             #[cfg(target_os = "linux")]
             pipewire: PipeWireDmaBufCapturer::probe(),
-        };
-        engine.apply_settings(settings);
-        engine
+        }
     }
 
     /// Atualiza as configurações do pipeline GPU e re-seleciona o backend de captura ativo.
@@ -713,7 +721,15 @@ impl GpuCaptureEngine {
                 | GpuCaptureBackendKind::DxgiDuplication
                 | GpuCaptureBackendKind::WindowsGraphicsCapture => {
                     if self.dxgi.is_none() {
-                        match DxgiDuplicator::new(0) {
+                        let dup_res =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                DxgiDuplicator::new(0)
+                            }))
+                            .unwrap_or_else(|_| {
+                                Err("pânico interno ao inicializar DXGI Desktop Duplication"
+                                    .to_string())
+                            });
+                        match dup_res {
                             Ok(dup) => {
                                 self.dxgi = Some(dup);
                                 self.active_backend = if self.settings.capture_backend
