@@ -188,6 +188,7 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
     let mut last_recovery_check = Instant::now();
     let mut frame_seq: u64 = 0;
     let mut video_fx = crate::video_filters::FilterEngine::new();
+    let mut ndi_sources = crate::ndi::NdiSourceManager::new();
 
     while !stop.load(Ordering::Relaxed) {
         let tick_start = Instant::now();
@@ -285,6 +286,51 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
             })
             .collect();
         active_keys.extend(text.tick(&text_targets, &engine.capture, ts_ms));
+
+        // Fontes NDI: um receptor por item visível (quadros BGRA e áudio do runtime NDI).
+        let has_ndi_items = scenes.iter().any(|sc| {
+            sc.items
+                .iter()
+                .any(|it| it.source_type == SourceType::NdiSource)
+        });
+        let ndi_path = if has_ndi_items {
+            engine.store.snapshot().ndi.runtime_path.clone()
+        } else {
+            None
+        };
+        let ndi_targets: Vec<crate::ndi::NdiSourceSpec> = scenes
+            .iter()
+            .flat_map(|sc| sc.items.iter().map(move |it| (sc, it)))
+            .filter(|(sc, it)| {
+                it.source_type == SourceType::NdiSource
+                    && crate::scene_groups::effective_visible(sc, it)
+            })
+            .filter_map(|(_, it)| {
+                let name = it
+                    .settings
+                    .extra
+                    .get("ndiName")?
+                    .as_str()?
+                    .trim()
+                    .to_string();
+                if name.is_empty() {
+                    return None;
+                }
+                Some(crate::ndi::NdiSourceSpec {
+                    item_id: it.id.clone(),
+                    source_name: name,
+                    low_bandwidth: it
+                        .settings
+                        .extra
+                        .get("lowBandwidth")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    audio_channel_id: it.settings.audio_channel_id.clone(),
+                    runtime_path: ndi_path.clone(),
+                })
+            })
+            .collect();
+        active_keys.extend(ndi_sources.sync(&ndi_targets, &engine.capture, &engine.audio_mixer));
 
         // Quadros filtrados (um por item com filtros ativos) também sobrevivem ao prune.
         for scene in &scenes {
@@ -420,6 +466,13 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
         let mut stream_frame_h: Option<Vec<u8>> = None;
         let mut stream_frame_v: Option<Vec<u8>> = None;
         let mut record_frame: Option<Vec<u8>> = None;
+        let mut ndi_program: Option<(u32, u32, Vec<u8>)> = None;
+        let mut ndi_preview: Option<(u32, u32, Vec<u8>)> = None;
+        let (ndi_prog_on, ndi_prev_on) = engine
+            .ndi_outputs
+            .try_lock()
+            .map(|o| o.flags())
+            .unwrap_or((false, false));
 
         let vcam_req = engine.virtual_cam.lock().ok().and_then(|vc| {
             if vc.is_active() {
@@ -496,6 +549,21 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
             if record_req {
                 record_frame = Some(comp.program.bgra.clone());
             }
+
+            if ndi_prog_on {
+                ndi_program = Some((
+                    comp.program.width,
+                    comp.program.height,
+                    comp.program.bgra.clone(),
+                ));
+            }
+            if ndi_prev_on && studio_mode {
+                ndi_preview = Some((
+                    comp.preview.width,
+                    comp.preview.height,
+                    comp.preview.bgra.clone(),
+                ));
+            }
         }
 
         previews.seq.store(frame_seq, Ordering::Release);
@@ -504,6 +572,16 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
         if let Some((_orient, w, h, bgra)) = vcam_frame {
             if let Ok(mut vc) = engine.virtual_cam.lock() {
                 let _ = vc.push_frame_bgra(w, h, &bgra);
+            }
+        }
+        if ndi_program.is_some() || ndi_preview.is_some() {
+            if let Ok(o) = engine.ndi_outputs.try_lock() {
+                if let Some((w, h, bgra)) = ndi_program {
+                    o.push_program(w, h, fps, bgra);
+                }
+                if let Some((w, h, bgra)) = ndi_preview {
+                    o.push_preview(w, h, fps, bgra);
+                }
             }
         }
         if let Some(bgra) = record_frame {
@@ -527,6 +605,7 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
             std::thread::sleep(frame_interval - spent);
         }
     }
+    ndi_sources.stop_all();
 }
 
 #[cfg(test)]

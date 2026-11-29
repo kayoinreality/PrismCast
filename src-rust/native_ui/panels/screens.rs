@@ -726,6 +726,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 super::settings_video::show_video_settings(app, ui);
                 super::settings_audio::show_audio_settings(app, ui);
                 super::settings_output::show_output_settings(app, ui);
+                super::settings_ndi::show_ndi_settings(app, ui);
                 super::settings_network::show_network_settings(app, ui);
                 super::settings_hotkeys::show_hotkeys_settings(app, ui);
                 super::show_obs_import_card(app, ui);

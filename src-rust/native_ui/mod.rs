@@ -1583,9 +1583,28 @@ impl PrismCastNativeApp {
                     },
                 )
             }
+            SourceType::NdiSource => {
+                let ch_id = ensure_media_audio_channel(&mut self.settings, "NDI");
+                (
+                    tr("Fonte NDI").to_string(),
+                    SourceSettings {
+                        audio_channel_id: Some(ch_id),
+                        extra: extra_settings(&[("ndiName", json!(""))]),
+                        ..Default::default()
+                    },
+                    SourceTransform {
+                        x: 0.25,
+                        y: 0.2,
+                        width: 0.5,
+                        height: 0.5,
+                        z_index: z,
+                        ..Default::default()
+                    },
+                )
+            }
             _ => return,
         };
-        if source_type == SourceType::MediaSource {
+        if matches!(source_type, SourceType::MediaSource | SourceType::NdiSource) {
             self.persist_audio();
         }
 

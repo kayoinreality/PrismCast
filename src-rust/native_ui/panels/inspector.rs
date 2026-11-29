@@ -73,6 +73,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     // Texto da fonte: cópia alterada das configurações e se a mudança entra no desfazer.
     let mut pending_text: Option<(SourceSettings, bool)> = None;
     let mut pending_fit_text = false;
+    let mut ndi_list_requested = false;
     // Quadro atual do texto renderizado (para ajustar a caixa), lido antes do painel.
     let text_frame_px = (item_snapshot.source_type == SourceType::TextSource)
         .then(|| {
@@ -282,6 +283,12 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
                     if it.source_type == SourceType::MediaSource {
                         dirty |= show_media_props(ui, it, &prism);
+                        ui.add_space(8.0);
+                    }
+                    if it.source_type == SourceType::NdiSource {
+                        let (changed, list) = show_ndi_props(ui, it, &prism);
+                        dirty |= changed;
+                        ndi_list_requested |= list;
                         ui.add_space(8.0);
                     }
                     if it.source_type == SourceType::ImageSlideshow {
@@ -806,6 +813,9 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         dirty = true;
         app.notify(tr("Canal de áudio isolado criado para esta janela."), false);
     }
+    if ndi_list_requested {
+        super::settings_ndi::request_sources(app);
+    }
     if dirty {
         app.persist_scenes();
     }
@@ -891,6 +901,105 @@ fn extra_bool_of(it: &SceneItem, key: &str, default: bool) -> bool {
 
 /// Cartão de propriedades de um arquivo de mídia: playlist, loop, reinício e fechamento.
 /// Devolve `true` quando algo mudou.
+/// Propriedades de `Fonte NDI`: fonte da rede (lista + "Procurar" + nome manual) e banda.
+/// Devolve `(alterou, pediu_lista)`; o pedido é executado por quem tem acesso ao motor.
+fn show_ndi_props(
+    ui: &mut Ui,
+    it: &mut SceneItem,
+    prism: &egui_prismglass::PrismTheme,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut list_requested = false;
+    let snap = super::settings_ndi::snapshot();
+    GlassCard::new()
+        .elevation(GlassElevation::Subtle)
+        .padding(Margin::same(10))
+        .fill_width(true)
+        .show(ui, |ui| {
+            theme::section_heading(ui, tr("FONTE NDI"), prism);
+            ui.add_space(6.0);
+            if snap.found == Some(false) {
+                ui.label(
+                    RichText::new(tr(crate::ndi::RUNTIME_NOT_FOUND))
+                        .size(11.5)
+                        .color(prism.palette.text_secondary),
+                );
+            }
+            let mut name = it
+                .settings
+                .extra
+                .get("ndiName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let mut picked: Option<String> = None;
+            ui.horizontal(|ui| {
+                let label = if name.is_empty() {
+                    tr("Selecione uma fonte…").to_string()
+                } else {
+                    name.clone()
+                };
+                egui::ComboBox::from_id_salt(("ndi-source", it.id.clone()))
+                    .selected_text(label)
+                    .width(ui.available_width() - 90.0)
+                    .show_ui(ui, |ui| {
+                        for src in &snap.sources {
+                            if ui.selectable_label(*src == name, src).clicked() {
+                                picked = Some(src.clone());
+                            }
+                        }
+                    });
+                if theme::button(ui, tr("Procurar"), BtnOpts::new(Btn::Secondary)).clicked() {
+                    list_requested = true;
+                }
+            });
+            if let Some(p) = picked {
+                name = p;
+                changed = true;
+            }
+            if snap.sources_loaded && snap.sources.is_empty() && snap.sources_error.is_none() {
+                ui.label(
+                    RichText::new(tr("Nenhuma fonte encontrada na rede."))
+                        .size(11.5)
+                        .color(prism.palette.text_secondary),
+                );
+            }
+            if let Some(err) = snap.sources_error.as_deref() {
+                ui.label(
+                    RichText::new(err)
+                        .size(11.5)
+                        .color(prism.palette.text_secondary),
+                );
+            }
+            ui.add_space(4.0);
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut name)
+                        .hint_text(tr("Nome da fonte"))
+                        .desired_width(f32::INFINITY),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if changed {
+                it.settings.extra.insert("ndiName".to_string(), json!(name));
+            }
+            ui.add_space(6.0);
+            let mut low = extra_bool_of(it, "lowBandwidth", false);
+            if ui
+                .add(GlassToggle::new(&mut low).label(tr("Baixa largura de banda")))
+                .changed()
+            {
+                it.settings
+                    .extra
+                    .insert("lowBandwidth".to_string(), json!(low));
+                changed = true;
+            }
+        });
+    (changed, list_requested)
+}
+
 fn show_media_props(ui: &mut Ui, it: &mut SceneItem, prism: &egui_prismglass::PrismTheme) -> bool {
     let mut changed = false;
     GlassCard::new()

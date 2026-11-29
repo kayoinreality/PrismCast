@@ -25,6 +25,7 @@ pub(crate) mod projectors;
 mod screens;
 mod settings_audio;
 pub(crate) mod settings_hotkeys;
+mod settings_ndi;
 mod settings_network;
 mod settings_output;
 mod settings_video;

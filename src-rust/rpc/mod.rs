@@ -84,6 +84,22 @@ pub const BIN_TAG_AUDIO_PCM: u8 = 0x10;
 const MAX_RPC_WS_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 const WS_WRITE_QUEUE_CAP: usize = 256;
 
+/// Caminho do runtime NDI: o informado no comando (`runtimePath`) ou o das configurações.
+fn ndi_runtime_override(params: &Value, settings_path: Option<&str>) -> Option<String> {
+    params
+        .get("runtimePath")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            settings_path
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -214,6 +230,8 @@ pub struct AppEngine {
     pub gpu_capture: Arc<Mutex<GpuCaptureEngine>>,
     pub compositor: Arc<Mutex<Compositor>>,
     pub virtual_cam: Arc<Mutex<VirtualCameraEngine>>,
+    /// Saídas NDI do programa e da prévia (threads próprias; runtime carregado sob demanda).
+    pub ndi_outputs: Arc<Mutex<crate::ndi::NdiOutputs>>,
     pub obs_ws: Arc<AsyncMutex<Option<ObsWsServerHandle>>>,
     pub rpc_clients: Arc<AtomicUsize>,
     pub rtc_host: Arc<Mutex<RtcHostState>>,
@@ -357,6 +375,7 @@ impl AppEngine {
             gpu_capture: Arc::new(Mutex::new(gpu_capture)),
             compositor: Arc::new(Mutex::new(compositor)),
             virtual_cam: Arc::new(Mutex::new(virtual_cam)),
+            ndi_outputs: Arc::new(Mutex::new(crate::ndi::NdiOutputs::new())),
             obs_ws: Arc::new(AsyncMutex::new(None)),
             rpc_clients: Arc::new(AtomicUsize::new(0)),
             rtc_host: Arc::new(Mutex::new(rtc_host)),
@@ -385,6 +404,11 @@ impl AppEngine {
 
         // Mantém as faixas de áudio alinhadas ao que a gravação e a transmissão usam. Início e
         // parada também chamam a reconciliação direto; este laço cobre trocas de configuração.
+        let eng_ndi = engine.clone();
+        tokio::spawn(async move {
+            eng_ndi.apply_ndi_settings();
+        });
+
         let eng_feed = Arc::downgrade(&engine);
         let cancel_feed = engine.bg_cancel.clone();
         tokio::spawn(async move {
@@ -745,6 +769,15 @@ impl AppEngine {
                 _ => {}
             }
         }
+    }
+
+    /// Liga, desliga ou reinicia as saídas NDI conforme `AppSettings.ndi`.
+    pub fn apply_ndi_settings(&self) {
+        let cfg = self.store.snapshot().ndi.clone();
+        self.ndi_outputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .apply(&cfg, &self.audio_runtime);
     }
 
     /// Encerra todas as tarefas de encaminhamento de áudio (desligamento do aplicativo).
@@ -1118,6 +1151,9 @@ impl AppEngine {
                 vcam.status()
             };
             self.emit_serializable("virtual-cam:status", &vcam_st);
+        }
+        if next.ndi != prev.ndi {
+            self.apply_ndi_settings();
         }
         if serde_json::to_string(&next.hotkeys).ok() != serde_json::to_string(&prev.hotkeys).ok() {
             if let Some(hk) = self
@@ -1921,6 +1957,48 @@ impl AppEngine {
                 };
                 self.emit_serializable("virtual-cam:status", &st);
                 serde_json::to_value(st).unwrap_or(Value::Null)
+            }
+            // ------------------------------------------------ NDI (runtime carregado sob demanda)
+            "ndi.status" | "ndi_status" => {
+                let cfg = self.store.snapshot().ndi.clone();
+                let custom = ndi_runtime_override(&params, cfg.runtime_path.as_deref());
+                let rt = tokio::task::spawn_blocking(move || {
+                    crate::ndi::runtime_status(custom.as_deref())
+                })
+                .await
+                .unwrap_or_default();
+                let outs = self
+                    .ndi_outputs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .status();
+                json!({
+                    "ok": true,
+                    "found": rt.found,
+                    "version": rt.version,
+                    "path": rt.path,
+                    "error": rt.error,
+                    "installUrl": crate::ndi::INSTALL_URL,
+                    "outputs": outs,
+                })
+            }
+            "ndi.sources" | "ndi_sources" => {
+                let cfg = self.store.snapshot().ndi.clone();
+                let custom = ndi_runtime_override(&params, cfg.runtime_path.as_deref());
+                let wait_ms = params
+                    .get("waitMs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1500)
+                    .clamp(100, 10_000) as u32;
+                let res = tokio::task::spawn_blocking(move || {
+                    crate::ndi::find_sources_blocking(custom.as_deref(), wait_ms)
+                })
+                .await;
+                match res {
+                    Ok(Ok(list)) => json!({ "ok": true, "sources": list }),
+                    Ok(Err(error)) => json!({ "ok": false, "error": error, "sources": [] }),
+                    Err(error) => json!({ "ok": false, "error": error.to_string(), "sources": [] }),
+                }
             }
             "virtualCam.pushFrame" | "virtual_cam_push_frame" => {
                 let width = params.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
@@ -2810,6 +2888,10 @@ impl AppEngine {
     pub async fn shutdown(&self) {
         self.bg_cancel.cancel();
         self.stop_audio_feeds();
+        self.ndi_outputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stop_all();
         self.audio_runtime.stop();
         {
             let mut vcam = self.virtual_cam.lock().unwrap_or_else(|e| e.into_inner());

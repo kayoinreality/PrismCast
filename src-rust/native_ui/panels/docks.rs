@@ -964,6 +964,10 @@ pub(crate) fn add_source_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         app.add_simple_source(SourceType::MediaSource);
         close = true;
     }
+    if menu_entry(ui, Icon::Network, tr("Fonte NDI")) {
+        app.add_simple_source(SourceType::NdiSource);
+        close = true;
+    }
     if menu_entry(ui, Icon::Columns, tr("Slideshow de imagens")) {
         app.add_simple_source(SourceType::ImageSlideshow);
         close = true;

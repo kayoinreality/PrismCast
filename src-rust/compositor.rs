@@ -555,6 +555,7 @@ pub fn capture_key_for_item(item: &SceneItem) -> Option<String> {
         SourceType::CameraInput => Some(CaptureManager::camera_key(
             item.settings.device_id.as_deref(),
         )),
+        SourceType::NdiSource => Some(crate::ndi::ndi_capture_key(&item.id)),
         SourceType::BrowserSource => {
             let url = item.settings.url.as_deref()?.trim();
             if url.is_empty() {

@@ -30,3 +30,11 @@ TODO: colocar o link direto para a tag fixada (ex.: `https://github.com/FFmpeg/F
 
 Builds usados: BtbN/FFmpeg-Builds (Windows e Linux, variante `lgpl`).
 TODO: confirmar a fonte para macOS (ainda não definida).
+
+## NDI®
+
+O PrismCast Studio oferece saída e fonte de rede NDI. O SDK do NDI **não** é distribuído com o
+aplicativo: o **NDI Runtime** é carregado em tempo de execução, quando instalado pelo usuário
+(`https://ndi.video/tools/`).
+
+NDI® is a registered trademark of Vizrt NDI AB.
