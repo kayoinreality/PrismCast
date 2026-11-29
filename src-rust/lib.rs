@@ -32,6 +32,7 @@ pub mod abr;
 pub mod audio_mixer;
 pub mod audio_runtime;
 pub mod auth_twitch;
+pub mod autoconfig;
 pub mod capture;
 pub mod compositor;
 pub mod discovery;

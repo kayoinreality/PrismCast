@@ -35,6 +35,8 @@ pub enum PaletteAction {
     OpenAudioAdvanced,
     SwitchProfile,
     SwitchCollection,
+    OpenAutoconfig,
+    OpenLogViewer,
 }
 
 /// Uma entrada da paleta.

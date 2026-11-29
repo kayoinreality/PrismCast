@@ -720,6 +720,8 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     .color(prism.palette.text_secondary),
                 );
                 ui.add_space(14.0);
+                super::autoconfig::show_settings_tools_card(app, ui);
+                ui.add_space(14.0);
 
                 super::settings_video::show_video_settings(app, ui);
                 super::settings_audio::show_audio_settings(app, ui);

@@ -2194,6 +2194,25 @@ impl AppEngine {
                 let res = ms.refresh_probe().await;
                 json!({ "ffmpegFound": res.ffmpeg_found, "encoder": res.encoder })
             }
+            "autoconfig.start" | "autoconfig_start" => self.autoconfig_start(params).await,
+            "autoconfig.cancel" | "autoconfig_cancel" => {
+                crate::autoconfig::global_runner().cancel();
+                json!({ "ok": true })
+            }
+            "autoconfig.status" | "autoconfig_status" => {
+                crate::autoconfig::global_runner().snapshot()
+            }
+            "autoconfig.apply" | "autoconfig_apply" => {
+                // Trocar resolução/encoder no meio de uma live ou gravação derrubaria a saída.
+                if self.is_busy() {
+                    json!({
+                        "ok": false,
+                        "error": "Encerre a transmissão e a gravação antes de aplicar a nova configuração."
+                    })
+                } else {
+                    self.autoconfig_apply().await
+                }
+            }
             "encoder.list" | "encoder_list" => {
                 // A detecção roda fora do lock do multistream: pode levar segundos e não
                 // deve travar a transmissão nem outros comandos.

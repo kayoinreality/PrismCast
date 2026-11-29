@@ -213,6 +213,10 @@ pub struct PrismCastNativeApp {
     pub projectors: Vec<panels::projectors::ProjectorState>,
     /// Janela de estatísticas visível.
     pub stats_open: bool,
+    /// Assistente de auto-configuração (modal) e seu estado.
+    pub autoconfig_ui: panels::AutoconfigUi,
+    /// Visualizador de logs e aviso de falha da sessão anterior.
+    pub log_viewer: panels::LogViewerState,
     /// Animações de início/fim de live e gravação, sparkline e modo ao vivo.
     pub motion: motion::MotionState,
     pub start_instant: Instant,
@@ -319,7 +323,7 @@ impl PrismCastNativeApp {
             .and_then(|s| s.items.first())
             .map(|i| i.id.clone());
 
-        let app = Self {
+        let mut app = Self {
             engine: engine.clone(),
             rt: rt.clone(),
             pump,
@@ -387,6 +391,8 @@ impl PrismCastNativeApp {
             toast: None,
             projectors: Vec::new(),
             stats_open: false,
+            autoconfig_ui: panels::AutoconfigUi::default(),
+            log_viewer: panels::LogViewerState::default(),
             motion: motion::MotionState::default(),
             start_instant: Instant::now(),
             last_status_poll: Instant::now() - Duration::from_secs(5),
@@ -396,6 +402,14 @@ impl PrismCastNativeApp {
         };
 
         app.refresh_async_statuses();
+        // Falha da sessão anterior: avisa uma vez (o relatório fica marcado como visto ao agir).
+        if let Some(report) = panels::LogViewerState::check_crash_on_start() {
+            app.log_viewer.crash_notice = Some(report);
+            app.notify(
+                tr("O PrismCast fechou inesperadamente da última vez").to_string(),
+                true,
+            );
+        }
         if let Some(ref kp) = app.settings.kit_path.clone() {
             if !kp.trim().is_empty() {
                 app.load_kit_async(kp.clone());
@@ -881,6 +895,20 @@ impl PrismCastNativeApp {
             A::SwitchCollection,
         ));
         v.push(c(
+            tr("Assistente de configuração").into(),
+            tr("Ferramentas"),
+            Icon::Sliders,
+            None,
+            A::OpenAutoconfig,
+        ));
+        v.push(c(
+            tr("Logs da sessão e relatórios").into(),
+            tr("Ferramentas"),
+            Icon::Sliders,
+            None,
+            A::OpenLogViewer,
+        ));
+        v.push(c(
             tr("Desfazer").into(),
             tr("Edição"),
             Icon::Undo,
@@ -963,6 +991,8 @@ impl PrismCastNativeApp {
             A::SwitchCollection => {
                 self.profiles_ui.switcher = Some(panels::profiles_menu::LibraryTarget::Collection)
             }
+            A::OpenAutoconfig => self.autoconfig_ui.open_wizard(),
+            A::OpenLogViewer => self.log_viewer.open = true,
         }
     }
 
@@ -1969,6 +1999,9 @@ impl PrismCastNativeApp {
                         self.dispatch_hotkey(&id, pressed);
                     }
                 }
+                "autoconfig:progress" | "autoconfig:result" => {
+                    self.autoconfig_ui.on_event(&ev.event, &ev.payload);
+                }
                 "audio:levels" => {
                     if let Ok(levels) = serde_json::from_value::<Vec<AudioLevelSample>>(ev.payload)
                     {
@@ -2383,6 +2416,10 @@ impl eframe::App for PrismCastNativeApp {
         if self.confirm_quit_open {
             panels::show_confirm_quit_modal(self, &ctx);
         }
+
+        // Assistente de auto-configuração e visualizador de logs (janelas próprias)
+        panels::show_autoconfig_wizard(self, &ctx);
+        panels::show_log_viewer(self, &ctx);
 
         // Projetores, Multiview e Estatísticas (janelas próprias)
         panels::show_projectors(self, &ctx);

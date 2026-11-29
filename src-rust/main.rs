@@ -16,7 +16,8 @@ use tokio_util::sync::CancellationToken;
 async fn main() -> ExitCode {
     startup_log::init_startup_diagnostics();
     let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
-    env_logger::init();
+    // Log de sessão com arquivo rotativo em `logs/` (stderr incluso); substitui o env_logger.
+    startup_log::init_session_logging();
 
     let port = std::env::var("PRISMCAST_RPC_PORT")
         .ok()
