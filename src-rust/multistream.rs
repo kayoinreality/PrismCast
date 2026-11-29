@@ -221,17 +221,41 @@ fn build_hls_file_endpoint(server: &str) -> Result<BuiltEndpoint, String> {
     if rest.contains('%') {
         return Err("Caminho HLS não pode conter '%'.".to_string());
     }
-    if rest.is_empty() || !std::path::Path::new(rest).is_absolute() {
-        return Err(
+    let Some(folder) = hls_folder_path(rest) else {
+        return Err(if cfg!(windows) {
+            "Pasta HLS precisa de caminho absoluto, por exemplo hls+file:///C:/live.".to_string()
+        } else {
             "Pasta HLS precisa de caminho absoluto, por exemplo hls+file:///var/www/live."
-                .to_string(),
-        );
-    }
+                .to_string()
+        });
+    };
     Ok(BuiltEndpoint {
         protocol: OutputProtocol::HlsFile,
-        url: format!("{}/", rest.trim_end_matches(['/', '\\'])),
+        url: format!("{}/", folder.trim_end_matches(['/', '\\'])),
         token: None,
     })
+}
+
+/// Caminho da pasta a partir da parte após `hls+file://`, seguindo a convenção de URI de arquivo:
+/// `/var/www/live` no Unix; `/C:/live` (ou `C:/live`, `C:\live`) no Windows. `None` se não for
+/// um caminho absoluto no sistema atual.
+fn hls_folder_path(rest: &str) -> Option<&str> {
+    if cfg!(windows) {
+        // `/C:/...` (forma de URI) → `C:/...`.
+        let candidate = rest
+            .strip_prefix('/')
+            .filter(|r| has_drive_prefix(r))
+            .unwrap_or(rest);
+        (has_drive_prefix(candidate) || candidate.starts_with("\\\\")).then_some(candidate)
+    } else {
+        rest.starts_with('/').then_some(rest)
+    }
+}
+
+/// `X:/` ou `X:\` no início (letra de drive do Windows).
+fn has_drive_prefix(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')
 }
 
 /// `hls+https://host/caminho`: a URL-base recebe barra final; a chave (se houver) vai como Bearer.
@@ -3955,6 +3979,7 @@ mod tests {
         assert!(!err.contains("KEY-RIST"));
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn endpoint_hls_file_takes_only_an_absolute_folder() {
         let built = build_endpoint("hls+file:///var/www/live", "").unwrap();
@@ -3965,10 +3990,40 @@ mod tests {
             build_endpoint("hls+file:///var/www/live/", "").unwrap().url,
             "/var/www/live/"
         );
+        // Caminho de Windows não é absoluto no Unix.
+        assert!(build_endpoint("hls+file:///C:/live", "").is_ok_and(|b| b.url == "/C:/live/"));
         assert!(build_endpoint("hls+file://relativa/pasta", "").is_err());
         assert!(build_endpoint("hls+file://", "").is_err());
         assert!(build_endpoint("hls+file:///tmp/100%/x", "").is_err());
         assert!(build_endpoint("hls+file:///tmp/a\nb", "").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn endpoint_hls_file_takes_only_an_absolute_folder() {
+        let built = build_endpoint("hls+file:///C:/www/live", "").unwrap();
+        assert_eq!(built.protocol, OutputProtocol::HlsFile);
+        assert_eq!(built.url, "C:/www/live/");
+        assert_eq!(built.token, None);
+        assert_eq!(
+            build_endpoint("hls+file://C:\\www\\live\\", "")
+                .unwrap()
+                .url,
+            "C:\\www\\live/"
+        );
+        assert!(build_endpoint("hls+file:///var/www/live", "").is_err());
+        assert!(build_endpoint("hls+file://relativa/pasta", "").is_err());
+        assert!(build_endpoint("hls+file://", "").is_err());
+        assert!(build_endpoint("hls+file:///C:/100%/x", "").is_err());
+    }
+
+    #[test]
+    fn hls_drive_prefix_detection() {
+        assert!(has_drive_prefix("C:/x"));
+        assert!(has_drive_prefix("d:\\x"));
+        assert!(!has_drive_prefix("/var"));
+        assert!(!has_drive_prefix("C:"));
+        assert!(!has_drive_prefix("1:/x"));
     }
 
     #[test]
