@@ -286,13 +286,24 @@ fn paint_destination_health(
         FontWeight::Medium,
         prism.palette.text_primary,
     ));
-    ui.label(theme::num_text(
-        ui,
-        format!("{} kbps", d.bitrate_kbps),
-        11.0,
-        FontWeight::Regular,
-        prism.palette.text_secondary,
-    ));
+    if d.reconnect_attempt > 0 {
+        // Reconectando: o texto substitui o bitrate (que está em zero durante a tentativa).
+        ui.label(theme::text(
+            ui,
+            crate::multistream::reconnect_label(d.reconnect_attempt, d.reconnect_max_retries),
+            11.0,
+            FontWeight::Medium,
+            theme::METER_WARN,
+        ));
+    } else {
+        ui.label(theme::num_text(
+            ui,
+            format!("{} kbps", d.bitrate_kbps),
+            11.0,
+            FontWeight::Regular,
+            prism.palette.text_secondary,
+        ));
+    }
     let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 14.0), egui::Sense::hover());
     let pts = crate::native_ui::motion::sparkline_points(&app.motion.history(&d.id), rect);
     if pts.len() >= 2 {
