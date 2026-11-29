@@ -266,6 +266,7 @@ impl AppEngine {
         let mut multistream = MultistreamEngine::new();
         multistream.set_ffmpeg_path(initial.ffmpeg_path.clone());
         multistream.set_encoder_settings(initial.stream_encoder.clone());
+        multistream.set_audio_output(initial.audio_output.clone());
         multistream.set_dynamic_bitrate(initial.dynamic_bitrate.clone());
         multistream.set_network_settings(initial.network.clone());
         let (canvas_h, canvas_v) = canvas_sizes(&initial.video);
@@ -777,6 +778,7 @@ impl AppEngine {
             split_secs: u64::from(snap.recording.split_minutes) * 60,
             split_bytes,
             audio_tracks: snap.recording.audio_tracks,
+            audio_output: snap.audio_output.clone(),
         })
     }
 
@@ -918,6 +920,12 @@ impl AppEngine {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .set_peak_meter(next.audio_output.peak_meter);
+        }
+        if next.audio_output != prev.audio_output {
+            self.multistream
+                .lock()
+                .await
+                .set_audio_output(next.audio_output.clone());
         }
         if serde_json::to_string(&next.audio_mixer).ok()
             != serde_json::to_string(&prev.audio_mixer).ok()
@@ -2164,6 +2172,7 @@ impl AppEngine {
                 let mut ms = self.multistream.lock().await;
                 ms.set_ffmpeg_path(settings.ffmpeg_path.clone());
                 ms.set_encoder_settings(settings.stream_encoder.clone());
+                ms.set_audio_output(settings.audio_output.clone());
                 let res = ms.refresh_probe().await;
                 json!({ "ffmpegFound": res.ffmpeg_found, "encoder": res.encoder })
             }

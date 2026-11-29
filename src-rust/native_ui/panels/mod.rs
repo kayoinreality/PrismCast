@@ -19,6 +19,7 @@ mod inspector;
 mod onboarding;
 pub(crate) mod projectors;
 mod screens;
+mod settings_audio;
 mod settings_network;
 mod settings_output;
 mod settings_video;

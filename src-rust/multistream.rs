@@ -1,11 +1,12 @@
 use crate::abr::{CongestionSample, DynamicBitrateController};
 use crate::encoder::{
-    av_encoder_args, av_encoder_args_video, needs_vaapi_device, probe_available_encoders,
+    audio_output_notes, av_encoder_args, av_encoder_args_video, needs_vaapi_device,
+    probe_available_encoders, AudioCodec, AudioSink, AudioTarget,
 };
 use crate::protocol::{
-    AbrDestinationTelemetry, CanvasOrientation, Destination, DestinationStatus,
-    DynamicBitrateSettings, EncoderSettings, MultistreamEngineStatus, MultistreamStatus,
-    MultistreamTarget, MultistreamTargetStatus, NetworkSettings, VideoSettings,
+    AbrDestinationTelemetry, AudioOutputSettings, CanvasOrientation, Destination,
+    DestinationStatus, DynamicBitrateSettings, EncoderSettings, MultistreamEngineStatus,
+    MultistreamStatus, MultistreamTarget, MultistreamTargetStatus, NetworkSettings, VideoSettings,
 };
 use crate::rtmp_publisher::{
     FlvDemuxer, FlvTag, PersistentRtmpSession, TimestampRebaser, FLV_TAG_SCRIPT_DATA, FLV_TAG_VIDEO,
@@ -558,8 +559,9 @@ fn append_video_and_audio_encoder_args(
     settings: &EncoderSettings,
     fps_clamped: u32,
     kbps: u32,
+    audio: AudioTarget<'_>,
 ) {
-    args.extend(av_encoder_args(settings, encoder, fps_clamped, kbps));
+    args.extend(av_encoder_args(settings, encoder, fps_clamped, kbps, audio));
 }
 
 /// Como [`append_video_and_audio_encoder_args`], mas com a saída completa de `VideoSettings`
@@ -570,8 +572,30 @@ fn append_native_video_and_audio_encoder_args(
     settings: &EncoderSettings,
     video: &VideoSettings,
     kbps: u32,
+    audio: AudioTarget<'_>,
 ) {
-    args.extend(av_encoder_args_video(settings, encoder, video, kbps));
+    args.extend(av_encoder_args_video(settings, encoder, video, kbps, audio));
+}
+
+/// Codec do áudio conforme o destino: WHIP exige Opus; RTMP/FLV e SRT seguem com AAC.
+fn stream_audio_codec(tail: &OutputTail<'_>) -> AudioCodec {
+    match tail {
+        OutputTail::Protocol(out) if out.protocol == OutputProtocol::Whip => AudioCodec::Opus,
+        _ => AudioCodec::Aac,
+    }
+}
+
+/// Destino de áudio de transmissão: sempre estéreo no máximo (ver [`AudioSink::Stream`]).
+fn stream_audio_target<'a>(
+    output: &'a AudioOutputSettings,
+    tail: &OutputTail<'_>,
+) -> AudioTarget<'a> {
+    AudioTarget {
+        output,
+        codec: stream_audio_codec(tail),
+        sink: AudioSink::Stream,
+        prefilter: None,
+    }
 }
 
 /// Destino de saída que não é RTMP (SRT ou WHIP). Cada um tem o próprio processo FFmpeg,
@@ -623,8 +647,8 @@ fn append_rtmp_or_flv_output_args(args: &mut Vec<String>, flv_stdout: bool, endp
     }
 }
 
-/// Anexa a saída final. Para SRT usa MPEG-TS; para WHIP troca o áudio para Opus (exigido pelo
-/// muxer `whip`) e passa o token por `-authorization`.
+/// Anexa a saída final. Para SRT usa MPEG-TS; para WHIP passa o token por `-authorization`
+/// (o áudio já sai em Opus, ver [`stream_audio_codec`]).
 fn append_output_tail(args: &mut Vec<String>, tail: OutputTail<'_>) {
     match tail {
         OutputTail::Rtmp {
@@ -636,11 +660,6 @@ fn append_output_tail(args: &mut Vec<String>, tail: OutputTail<'_>) {
                 args.extend(["-f".to_string(), "mpegts".to_string(), out.url.clone()]);
             }
             OutputProtocol::Whip => {
-                for i in 0..args.len().saturating_sub(1) {
-                    if args[i] == "-c:a" && args[i + 1] == "aac" {
-                        args[i + 1] = "libopus".to_string();
-                    }
-                }
                 if let Some(token) = &out.token {
                     args.extend(["-authorization".to_string(), token.clone()]);
                 }
@@ -657,6 +676,7 @@ fn build_webm_input_args(
     fps: u32,
     bitrate_kbps: u32,
     tail: OutputTail<'_>,
+    audio_output: &AudioOutputSettings,
 ) -> Vec<String> {
     let kbps = bitrate_kbps.clamp(500, 25_000);
     let fps_clamped = fps.clamp(15, 60);
@@ -691,7 +711,8 @@ fn build_webm_input_args(
         "0:a:0?".to_string(),
     ]);
 
-    append_video_and_audio_encoder_args(&mut args, encoder, settings, fps_clamped, kbps);
+    let audio = stream_audio_target(audio_output, &tail);
+    append_video_and_audio_encoder_args(&mut args, encoder, settings, fps_clamped, kbps, audio);
     append_output_tail(&mut args, tail);
     args
 }
@@ -704,6 +725,7 @@ pub fn build_ffmpeg_args(
     endpoints: &[String],
     fps: u32,
     bitrate_kbps: u32,
+    audio_output: &AudioOutputSettings,
 ) -> Vec<String> {
     build_webm_input_args(
         encoder,
@@ -714,6 +736,7 @@ pub fn build_ffmpeg_args(
             flv_stdout: false,
             endpoints,
         },
+        audio_output,
     )
 }
 
@@ -724,6 +747,7 @@ pub fn build_ffmpeg_protocol_args(
     fps: u32,
     bitrate_kbps: u32,
     output: &ProtocolOutput,
+    audio_output: &AudioOutputSettings,
 ) -> Vec<String> {
     build_webm_input_args(
         encoder,
@@ -731,6 +755,7 @@ pub fn build_ffmpeg_protocol_args(
         fps,
         bitrate_kbps,
         OutputTail::Protocol(output),
+        audio_output,
     )
 }
 
@@ -742,6 +767,7 @@ pub fn build_ffmpeg_flv_pipe_args(
     settings: &EncoderSettings,
     fps: u32,
     bitrate_kbps: u32,
+    audio_output: &AudioOutputSettings,
 ) -> Vec<String> {
     build_webm_input_args(
         encoder,
@@ -752,6 +778,7 @@ pub fn build_ffmpeg_flv_pipe_args(
             flv_stdout: true,
             endpoints: &[],
         },
+        audio_output,
     )
 }
 
@@ -766,6 +793,7 @@ fn build_native_input_args(
     bitrate_kbps: u32,
     audio_input: Option<&str>,
     tail: OutputTail<'_>,
+    audio_output: &AudioOutputSettings,
 ) -> Vec<String> {
     let w = width.clamp(160, 7680) & !1;
     let h = height.clamp(160, 4320) & !1;
@@ -834,7 +862,8 @@ fn build_native_input_args(
         "1:a:0".to_string(),
     ]);
 
-    append_native_video_and_audio_encoder_args(&mut args, encoder, settings, video, kbps);
+    let audio = stream_audio_target(audio_output, &tail);
+    append_native_video_and_audio_encoder_args(&mut args, encoder, settings, video, kbps, audio);
     append_output_tail(&mut args, tail);
     args
 }
@@ -853,6 +882,7 @@ pub fn build_ffmpeg_native_args(
     audio_input: Option<&str>,
     flv_stdout: bool,
     endpoints: &[String],
+    audio_output: &AudioOutputSettings,
 ) -> Vec<String> {
     build_native_input_args(
         encoder,
@@ -866,6 +896,7 @@ pub fn build_ffmpeg_native_args(
             flv_stdout,
             endpoints,
         },
+        audio_output,
     )
 }
 
@@ -1190,6 +1221,8 @@ struct PipelineGroup {
 pub struct MultistreamEngine {
     encoder: String,
     encoder_settings: EncoderSettings,
+    /// Taxa e layout do áudio de saída (transmissão fica em estéreo no máximo).
+    audio_output: AudioOutputSettings,
     /// Cache do teste de encoders disponíveis (só guardado quando o probe achou algum).
     available_encoders: Option<Vec<String>>,
     ffmpeg_found: bool,
@@ -1212,6 +1245,7 @@ impl MultistreamEngine {
         Self {
             encoder: "libx264".to_string(),
             encoder_settings: EncoderSettings::default(),
+            audio_output: AudioOutputSettings::default(),
             available_encoders: None,
             ffmpeg_found: true,
             ffmpeg_path: None,
@@ -1244,6 +1278,12 @@ impl MultistreamEngine {
     pub fn set_encoder_settings(&mut self, mut settings: EncoderSettings) {
         settings.normalize();
         self.encoder_settings = settings;
+    }
+
+    /// Áudio de saída (taxa e layout). Vale a partir da próxima transmissão iniciada.
+    pub fn set_audio_output(&mut self, mut settings: AudioOutputSettings) {
+        settings.normalize();
+        self.audio_output = settings;
     }
 
     pub fn encoder_settings(&self) -> &EncoderSettings {
@@ -1536,6 +1576,7 @@ impl MultistreamEngine {
 
         let encoder = self.encoder.clone();
         let encoder_settings = self.encoder_settings.clone();
+        let audio_output = self.audio_output.clone();
         let reconnect = ReconnectPolicy::from_settings(&self.network);
         let stream_delay = Duration::from_secs(u64::from(self.network.stream_delay_sec));
 
@@ -1601,6 +1642,7 @@ impl MultistreamEngine {
                 bin.clone(),
                 encoder.clone(),
                 encoder_settings.clone(),
+                audio_output.clone(),
                 video.clone(),
                 bitrate_kbps,
                 canvas_size,
@@ -1921,6 +1963,7 @@ struct SupervisorConfig {
     bin: String,
     encoder: String,
     encoder_settings: EncoderSettings,
+    audio_output: AudioOutputSettings,
     video: VideoSettings,
     canvas_size: (u32, u32),
     input_mode: MultistreamInputMode,
@@ -2239,6 +2282,7 @@ async fn run_persistent_rtmp_group(
                 &cfg.encoder_settings,
                 cfg.video.fps().round() as u32,
                 *current_bitrate_kbps,
+                &cfg.audio_output,
             ),
             MultistreamInputMode::NativeRaw => build_ffmpeg_native_args(
                 &cfg.encoder,
@@ -2250,6 +2294,7 @@ async fn run_persistent_rtmp_group(
                 audio_addr.as_deref(),
                 true,
                 &[],
+                &cfg.audio_output,
             ),
         };
 
@@ -2638,6 +2683,7 @@ async fn run_classic_ffmpeg_cycle(
             cfg.video.fps().round() as u32,
             current_bitrate_kbps,
             tail,
+            &cfg.audio_output,
         ),
         MultistreamInputMode::NativeRaw => build_native_input_args(
             &cfg.encoder,
@@ -2648,6 +2694,7 @@ async fn run_classic_ffmpeg_cycle(
             current_bitrate_kbps,
             audio_addr.as_deref(),
             tail,
+            &cfg.audio_output,
         ),
     };
 
@@ -2836,6 +2883,7 @@ async fn run_pipeline_supervisor(
     bin: String,
     encoder: String,
     encoder_settings: EncoderSettings,
+    audio_output: AudioOutputSettings,
     video: VideoSettings,
     configured_bitrate_kbps: u32,
     canvas_size: (u32, u32),
@@ -2865,11 +2913,20 @@ async fn run_pipeline_supervisor(
         .collect::<Vec<_>>()
         .join(" + ");
     let primary_dest_id = targets.first().map(|t| t.id.clone()).unwrap_or_default();
+    let codec = if targets.iter().any(|t| t.protocol == OutputProtocol::Whip) {
+        AudioCodec::Opus
+    } else {
+        AudioCodec::Aac
+    };
+    for note in audio_output_notes(&audio_output, codec, AudioSink::Stream) {
+        log::info!("[multistream] {note}");
+    }
 
     let cfg = SupervisorConfig {
         bin,
         encoder,
         encoder_settings,
+        audio_output,
         video,
         canvas_size,
         input_mode,
@@ -3054,6 +3111,7 @@ mod tests {
             &["rtmp://live.twitch.tv/app/secret".to_string()],
             60,
             6000,
+            &AudioOutputSettings::default(),
         );
         assert!(single.contains(&"-f".to_string()));
         assert!(single.contains(&"flv".to_string()));
@@ -3069,6 +3127,7 @@ mod tests {
             ],
             60,
             6000,
+            &AudioOutputSettings::default(),
         );
         let tee_pos = multi.iter().position(|a| a == "tee").expect("tee muxer");
         let tee_spec = &multi[tee_pos + 1];
@@ -3079,7 +3138,13 @@ mod tests {
 
     #[test]
     fn test_build_ffmpeg_flv_pipe_args() {
-        let args = build_ffmpeg_flv_pipe_args("h264_nvenc", &EncoderSettings::default(), 60, 4500);
+        let args = build_ffmpeg_flv_pipe_args(
+            "h264_nvenc",
+            &EncoderSettings::default(),
+            60,
+            4500,
+            &AudioOutputSettings::default(),
+        );
         assert!(args.contains(&"pipe:0".to_string()));
         assert!(args.contains(&"pipe:1".to_string()));
         assert!(args.contains(&"pipe:2".to_string()));
@@ -3103,6 +3168,7 @@ mod tests {
             &["rtmp://live.twitch.tv/app/secret".to_string()],
             60,
             5000,
+            &AudioOutputSettings::default(),
         );
         let cv = args.iter().position(|a| a == "-c:v").expect("-c:v");
         assert_eq!(args[cv + 1], "libx265");
@@ -3128,6 +3194,7 @@ mod tests {
             Some("tcp://127.0.0.1:45555"),
             true,
             &[],
+            &AudioOutputSettings::default(),
         );
         assert!(flv_args.contains(&"rawvideo".to_string()));
         assert!(flv_args.contains(&"bgra".to_string()));
@@ -3154,6 +3221,7 @@ mod tests {
             None,
             false,
             &["rtmp://live.twitch.tv/app/key".to_string()],
+            &AudioOutputSettings::default(),
         );
         assert!(direct_args.contains(&"1080x1920".to_string()));
         assert!(direct_args
@@ -3586,8 +3654,14 @@ mod tests {
             url: "srt://h:9000?streamid=k".to_string(),
             token: None,
         };
-        let args =
-            build_ffmpeg_protocol_args("libx264", &EncoderSettings::default(), 30, 3000, &srt);
+        let args = build_ffmpeg_protocol_args(
+            "libx264",
+            &EncoderSettings::default(),
+            30,
+            3000,
+            &srt,
+            &AudioOutputSettings::default(),
+        );
         let f = args.iter().rposition(|a| a == "-f").expect("-f");
         assert_eq!(args[f + 1], "mpegts");
         assert_eq!(args[f + 2], "srt://h:9000?streamid=k");
@@ -3599,8 +3673,14 @@ mod tests {
             url: "https://h/whip".to_string(),
             token: Some("tok".to_string()),
         };
-        let args =
-            build_ffmpeg_protocol_args("libx264", &EncoderSettings::default(), 30, 3000, &whip);
+        let args = build_ffmpeg_protocol_args(
+            "libx264",
+            &EncoderSettings::default(),
+            30,
+            3000,
+            &whip,
+            &AudioOutputSettings::default(),
+        );
         let f = args.iter().rposition(|a| a == "whip").expect("muxer whip");
         assert_eq!(args[f - 1], "-f");
         assert_eq!(args[f + 1], "https://h/whip");
@@ -3703,8 +3783,14 @@ mod tests {
             url: format!("srt://127.0.0.1:{port}?streamid=teste"),
             token: None,
         };
-        let args =
-            build_ffmpeg_protocol_args("libx264", &EncoderSettings::default(), 25, 1000, &out);
+        let args = build_ffmpeg_protocol_args(
+            "libx264",
+            &EncoderSettings::default(),
+            25,
+            1000,
+            &out,
+            &AudioOutputSettings::default(),
+        );
         // `-re` só no teste: mantém a conexão aberta tempo suficiente para o receptor fazer o probe.
         let mut sender = std::process::Command::new(&bin)
             .arg("-re")
@@ -3734,5 +3820,122 @@ mod tests {
             "receptor SRT não recebeu MPEG-TS ({} bytes)",
             received.len()
         );
+    }
+}
+
+#[cfg(test)]
+mod audio_output_stream_tests {
+    use super::*;
+    use crate::protocol::{AudioOutputSettings, ChannelLayout};
+
+    fn out(rate: u32, layout: ChannelLayout) -> AudioOutputSettings {
+        AudioOutputSettings {
+            sample_rate: rate,
+            channel_layout: layout,
+            ..AudioOutputSettings::default()
+        }
+    }
+
+    /// Última ocorrência de `flag` (as entradas PCM também têm `-ar`/`-ac`).
+    fn value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        args.iter()
+            .rposition(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .map(String::as_str)
+    }
+
+    fn protocol_out(protocol: OutputProtocol) -> ProtocolOutput {
+        ProtocolOutput {
+            protocol,
+            url: "srt://127.0.0.1:9000".to_string(),
+            token: None,
+        }
+    }
+
+    #[test]
+    fn rtmp_stream_clamps_5_1_to_stereo_aac_at_chosen_rate() {
+        let audio = out(44_100, ChannelLayout::FivePointOne);
+        let args = build_ffmpeg_args(
+            "libx264",
+            &EncoderSettings::default(),
+            &["rtmp://live.example/app/key".to_string()],
+            30,
+            4500,
+            &audio,
+        );
+        assert_eq!(value(&args, "-c:a"), Some("aac"));
+        assert_eq!(value(&args, "-ar"), Some("44100"));
+        assert_eq!(value(&args, "-ac"), Some("2"));
+        assert!(!args.iter().any(|a| a == "-af"));
+    }
+
+    #[test]
+    fn srt_stream_uses_aac_and_clamps_channels() {
+        let audio = out(48_000, ChannelLayout::SevenPointOne);
+        let args = build_ffmpeg_protocol_args(
+            "libx264",
+            &EncoderSettings::default(),
+            30,
+            3000,
+            &protocol_out(OutputProtocol::Srt),
+            &audio,
+        );
+        assert_eq!(value(&args, "-c:a"), Some("aac"));
+        assert_eq!(value(&args, "-ac"), Some("2"));
+        assert_eq!(value(&args, "-f"), Some("mpegts"));
+    }
+
+    #[test]
+    fn whip_stream_forces_opus_48k_stereo_even_when_44k_is_chosen() {
+        let audio = out(44_100, ChannelLayout::FivePointOne);
+        let args = build_ffmpeg_protocol_args(
+            "libx264",
+            &EncoderSettings::default(),
+            30,
+            3000,
+            &protocol_out(OutputProtocol::Whip),
+            &audio,
+        );
+        assert_eq!(value(&args, "-c:a"), Some("libopus"));
+        assert_eq!(value(&args, "-ar"), Some("48000"));
+        assert_eq!(value(&args, "-ac"), Some("2"));
+        assert!(!args.iter().any(|a| a == "aac"));
+        assert_eq!(value(&args, "-f"), Some("whip"));
+    }
+
+    #[test]
+    fn native_stream_applies_the_same_audio_rules() {
+        let audio = out(44_100, ChannelLayout::Mono);
+        let args = build_ffmpeg_native_args(
+            "libx264",
+            &EncoderSettings::default(),
+            1280,
+            720,
+            &VideoSettings::default(),
+            3000,
+            None,
+            true,
+            &[],
+            &audio,
+        );
+        // A entrada PCM continua 48 kHz estéreo; a saída segue o que foi escolhido.
+        assert_eq!(value(&args, "-ar"), Some("44100"));
+        assert_eq!(value(&args, "-ac"), Some("1"));
+        assert_eq!(value(&args, "-af"), Some("pan=mono|c0=0.5*c0+0.5*c1"));
+    }
+
+    #[test]
+    fn engine_normalizes_audio_output_on_set() {
+        let mut engine = MultistreamEngine::new();
+        let mut settings = out(32_000, ChannelLayout::SevenPointOne);
+        engine.set_audio_output(settings.clone());
+        assert_eq!(engine.audio_output.sample_rate, 48_000);
+        assert_eq!(
+            engine.audio_output.channel_layout,
+            ChannelLayout::SevenPointOne
+        );
+        settings.sample_rate = 44_100;
+        engine.set_audio_output(settings);
+        assert_eq!(engine.audio_output.sample_rate, 44_100);
     }
 }

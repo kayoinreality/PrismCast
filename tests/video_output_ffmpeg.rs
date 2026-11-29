@@ -5,8 +5,8 @@
 
 use prismcast_core::native_recorder::{build_recorder_args, RecorderAudio};
 use prismcast_core::protocol::{
-    ColorRange, ColorSpace, EncoderCodec, EncoderKind, EncoderSettings, RecordingFormat,
-    ScaleFilter, VideoSettings,
+    AudioOutputSettings, ColorRange, ColorSpace, EncoderCodec, EncoderKind, EncoderSettings,
+    RecordingFormat, ScaleFilter, VideoSettings,
 };
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -48,6 +48,7 @@ fn record(video: &VideoSettings, encoder: &EncoderSettings, detected: &str, out:
         }],
         out,
         0,
+        &AudioOutputSettings::default(),
     );
     let mut child = Command::new("ffmpeg")
         .args(&args)

@@ -15,9 +15,12 @@
 //!
 //! O áudio chega ao FFmpeg pela bridge TCP loopback usada na transmissão (uma por processo).
 
-use crate::encoder::{av_encoder_args_video, fps_string, video_filter_chain};
+use crate::encoder::{
+    audio_output_args, audio_output_notes, av_encoder_args_video, fps_string, video_filter_chain,
+    AudioCodec, AudioSink, AudioTarget,
+};
 use crate::multistream::{resolve_ffmpeg_bin, start_native_audio_bridge, MultistreamInputMode};
-use crate::protocol::{EncoderSettings, RecordingFormat, VideoSettings};
+use crate::protocol::{AudioOutputSettings, EncoderSettings, RecordingFormat, VideoSettings};
 use crate::recorder::recording_extension;
 use chrono::{DateTime, Local};
 use std::collections::{HashSet, VecDeque};
@@ -77,6 +80,8 @@ pub struct NativeRecorderConfig {
     pub split_bytes: u64,
     /// Faixas de áudio gravadas, como máscara de bits (bit 0 = faixa 1). Vazia cai na faixa 1.
     pub audio_tracks: u8,
+    /// Taxa e layout do áudio gravado (gravação recebe o layout completo).
+    pub audio_output: AudioOutputSettings,
 }
 
 /// Faixas de áudio (1 a 6, em ordem) gravadas no arquivo. WebM aceita só uma faixa de áudio
@@ -232,6 +237,17 @@ fn unique_stem(
     }
 }
 
+/// Destino de áudio de uma gravação: layout completo, com a reamostragem assíncrona na mesma
+/// cadeia `-af` que o `pan` do layout.
+fn recording_audio_target(out: &AudioOutputSettings, codec: AudioCodec) -> AudioTarget<'_> {
+    AudioTarget {
+        output: out,
+        codec,
+        sink: AudioSink::Recording,
+        prefilter: Some(AUDIO_RESAMPLE_FILTER),
+    }
+}
+
 /// Monta os argumentos do FFmpeg que gravam direto no arquivo final.
 ///
 /// Entrada 0: BGRA cru em `pipe:0`. Entrada 1: PCM f32le 48 kHz estéreo em `audio_input`
@@ -249,6 +265,7 @@ pub fn build_recorder_args(
     audio: &[RecorderAudio<'_>],
     output: &Path,
     segment_secs: u64,
+    audio_output: &AudioOutputSettings,
 ) -> Vec<String> {
     let fps = fps_string(video.fps_num, video.fps_den);
     let detected = if detected_encoder == NO_ENCODER {
@@ -337,11 +354,7 @@ pub fn build_recorder_args(
         args.extend(["-map".to_string(), format!("{}:a:0", index + 1)]);
     }
     // Saída CFR: quadros perdidos viram duplicatas em vez de encurtar o vídeo.
-    args.extend(
-        ["-fps_mode", "cfr", "-af", AUDIO_RESAMPLE_FILTER]
-            .iter()
-            .map(|s| s.to_string()),
-    );
+    args.extend(["-fps_mode", "cfr"].iter().map(|s| s.to_string()));
     // Várias faixas: cada uma com título, para o editor reconhecer (ex.: "Faixa 2").
     if audio.len() > 1 {
         for (index, entry) in audio.iter().enumerate() {
@@ -367,21 +380,23 @@ pub fn build_recorder_args(
                     &fps,
                     "-g",
                     &gop.to_string(),
-                    "-c:a",
-                    "libopus",
-                    "-b:a",
-                    &format!("{}k", encoder.audio_bitrate_kbps.max(32)),
-                    "-ar",
-                    "48000",
-                    "-ac",
-                    "2",
                 ]
                 .iter()
                 .map(|s| s.to_string()),
             );
+            args.extend(audio_output_args(
+                recording_audio_target(audio_output, AudioCodec::Opus),
+                encoder.audio_bitrate_kbps.max(32),
+            ));
         }
         RecordingFormat::Mp4 | RecordingFormat::Mov => {
-            args.extend(av_encoder_args_video(encoder, detected, video, bitrate));
+            args.extend(av_encoder_args_video(
+                encoder,
+                detected,
+                video,
+                bitrate,
+                recording_audio_target(audio_output, AudioCodec::Aac),
+            ));
             // Com segmentos, o movflags vai para `-segment_format_options` (abaixo).
             if segment_secs == 0 {
                 args.extend(
@@ -392,7 +407,13 @@ pub fn build_recorder_args(
             }
         }
         RecordingFormat::Mkv => {
-            args.extend(av_encoder_args_video(encoder, detected, video, bitrate));
+            args.extend(av_encoder_args_video(
+                encoder,
+                detected,
+                video,
+                bitrate,
+                recording_audio_target(audio_output, AudioCodec::Aac),
+            ));
         }
     }
 
@@ -666,8 +687,17 @@ async fn spawn_segment(
             &audio,
             &output,
             cfg.split_secs,
+            &cfg.audio_output,
         )
     };
+    let codec = if cfg.format == RecordingFormat::Webm {
+        AudioCodec::Opus
+    } else {
+        AudioCodec::Aac
+    };
+    for note in audio_output_notes(&cfg.audio_output, codec, AudioSink::Recording) {
+        log::info!("[native_recorder] {note}");
+    }
     let mut audio_txs = Vec::with_capacity(bridges.len());
     let mut audio_tasks: Vec<JoinHandle<()>> = Vec::new();
     for (_, tx, task) in bridges {
@@ -1084,6 +1114,7 @@ mod tests {
             }],
             Path::new("/tmp/out.bin"),
             0,
+            &AudioOutputSettings::default(),
         )
     }
 
@@ -1101,6 +1132,7 @@ mod tests {
             }],
             Path::new("/tmp/out_%03d.bin"),
             secs,
+            &AudioOutputSettings::default(),
         )
     }
 
@@ -1189,6 +1221,7 @@ mod tests {
             }],
             Path::new("/tmp/x.mp4"),
             0,
+            &AudioOutputSettings::default(),
         );
         assert!(has_pair(&args, "-c:v", "libx264"));
     }
@@ -1333,6 +1366,7 @@ mod tests {
             split_secs: 0,
             split_bytes: 0,
             audio_tracks: 1,
+            audio_output: AudioOutputSettings::default(),
         };
         let err = rec.start(cfg).await.unwrap_err();
         assert_eq!(err, "FFmpeg não encontrado");
@@ -1399,6 +1433,7 @@ mod tests {
             split_secs,
             split_bytes,
             audio_tracks: 1,
+            audio_output: AudioOutputSettings::default(),
         }
     }
 
@@ -1666,6 +1701,7 @@ mod tests {
             &audio,
             Path::new("/tmp/multi.mkv"),
             0,
+            &AudioOutputSettings::default(),
         );
         assert!(has_pair(&args, "-map", "0:v:0"));
         assert!(has_pair(&args, "-map", "1:a:0"));
@@ -1700,6 +1736,7 @@ mod tests {
             &audio,
             Path::new("/tmp/one.mp4"),
             0,
+            &AudioOutputSettings::default(),
         );
         assert!(!args.iter().any(|a| a.starts_with("-metadata:s:a")));
         assert!(has_pair(&args, "-af", AUDIO_RESAMPLE_FILTER));
@@ -1785,5 +1822,121 @@ mod tests {
         );
         assert_eq!(titles, vec!["Faixa 1".to_string(), "Faixa 3".to_string()]);
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod audio_output_recorder_tests {
+    use super::*;
+    use crate::protocol::{ChannelLayout, MeterDecay, PeakMeter};
+
+    fn out(rate: u32, layout: ChannelLayout) -> AudioOutputSettings {
+        AudioOutputSettings {
+            sample_rate: rate,
+            channel_layout: layout,
+            meter_decay: MeterDecay::Fast,
+            peak_meter: PeakMeter::Sample,
+        }
+    }
+
+    /// Valor de `flag` nas opções de saída. A última ocorrência vence: as entradas PCM também
+    /// têm `-ar`/`-ac` (48 kHz estéreo), mas vêm antes e não são o que este teste confere.
+    fn value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        args.iter()
+            .rposition(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .map(String::as_str)
+    }
+
+    fn build(format: RecordingFormat, tracks: usize, audio: &AudioOutputSettings) -> Vec<String> {
+        let entries: Vec<RecorderAudio<'_>> = (1..=tracks)
+            .map(|t| RecorderAudio {
+                track: t as u8,
+                source: Some("tcp://127.0.0.1:9"),
+            })
+            .collect();
+        build_recorder_args(
+            format,
+            &EncoderSettings::default(),
+            "libx264",
+            1920,
+            1080,
+            &VideoSettings::default(),
+            &entries,
+            Path::new("/tmp/out.bin"),
+            0,
+            audio,
+        )
+    }
+
+    const PAN_5_1: &str = "pan=5.1|c0=c0|c1=c1|c2=0*c0|c3=0*c0|c4=0*c0|c5=0*c0";
+
+    #[test]
+    fn webm_5_1_at_44k_is_opus_48k_six_channels_with_mapping_family() {
+        let args = build(
+            RecordingFormat::Webm,
+            1,
+            &out(44_100, ChannelLayout::FivePointOne),
+        );
+        assert_eq!(value(&args, "-c:a"), Some("libopus"));
+        assert_eq!(value(&args, "-ar"), Some("48000"));
+        assert_eq!(value(&args, "-ac"), Some("6"));
+        assert_eq!(value(&args, "-mapping_family"), Some("1"));
+        assert_eq!(
+            value(&args, "-af"),
+            Some(format!("aresample=async=1000,{PAN_5_1}").as_str())
+        );
+    }
+
+    #[test]
+    fn mkv_5_1_at_44k_is_aac_44k_with_scaled_bitrate() {
+        let args = build(
+            RecordingFormat::Mkv,
+            1,
+            &out(44_100, ChannelLayout::FivePointOne),
+        );
+        assert_eq!(value(&args, "-c:a"), Some("aac"));
+        assert_eq!(value(&args, "-ar"), Some("44100"));
+        assert_eq!(value(&args, "-ac"), Some("6"));
+        assert_eq!(value(&args, "-b:a"), Some("480k"));
+        assert!(value(&args, "-mapping_family").is_none());
+        assert_eq!(
+            value(&args, "-af"),
+            Some(format!("aresample=async=1000,{PAN_5_1}").as_str())
+        );
+    }
+
+    #[test]
+    fn default_stereo_keeps_plain_resample_filter() {
+        let args = build(RecordingFormat::Mp4, 1, &AudioOutputSettings::default());
+        assert_eq!(value(&args, "-c:a"), Some("aac"));
+        assert_eq!(value(&args, "-ar"), Some("48000"));
+        assert_eq!(value(&args, "-ac"), Some("2"));
+        assert_eq!(value(&args, "-b:a"), Some("160k"));
+        assert_eq!(value(&args, "-af"), Some("aresample=async=1000"));
+    }
+
+    #[test]
+    fn mono_recording_downmixes_with_pan_mono() {
+        let args = build(RecordingFormat::Mkv, 1, &out(48_000, ChannelLayout::Mono));
+        assert_eq!(value(&args, "-ac"), Some("1"));
+        assert_eq!(
+            value(&args, "-af"),
+            Some("aresample=async=1000,pan=mono|c0=0.5*c0+0.5*c1")
+        );
+    }
+
+    #[test]
+    fn every_track_shares_one_af_chain() {
+        let args = build(
+            RecordingFormat::Mkv,
+            3,
+            &out(48_000, ChannelLayout::SevenPointOne),
+        );
+        assert_eq!(args.iter().filter(|a| *a == "-af").count(), 1);
+        // Três faixas, todas com layout de 7.1 (oito canais) e um único filtro.
+        assert_eq!(value(&args, "-ac"), Some("8"));
+        assert!(value(&args, "-af").unwrap().contains("pan=7.1|"));
+        assert_eq!(args.iter().filter(|a| *a == "-map").count(), 4);
     }
 }

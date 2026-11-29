@@ -7,9 +7,10 @@
 
 use crate::multistream::{run_ffmpeg_probe, PROBE_TIMEOUT};
 use crate::protocol::{
-    ColorRange, ColorSpace, EncoderCodec, EncoderKind, EncoderPreset, EncoderProfile,
-    EncoderSettings, RateControl, ScaleFilter, VideoSettings,
+    AudioOutputSettings, ChannelLayout, ColorRange, ColorSpace, EncoderCodec, EncoderKind,
+    EncoderPreset, EncoderProfile, EncoderSettings, RateControl, ScaleFilter, VideoSettings,
 };
+use std::fmt::Write as _;
 
 /// Encoders do FFmpeg que valem a pena testar. Cobre software e todas as famílias de
 /// aceleração por hardware nas três codecs suportadas.
@@ -152,6 +153,199 @@ pub fn needs_vaapi_device(settings: &EncoderSettings, detected: &str) -> bool {
 
 fn kbps_arg(kbps: u32) -> String {
     format!("{kbps}k")
+}
+
+/// Taxa AAC padrão (`EncoderSettings::audio_bitrate_kbps`). Só ela é escalada por canal (ver
+/// [`audio_output_args`]); taxa escolhida pelo usuário é sempre respeitada.
+pub const DEFAULT_AUDIO_BITRATE_KBPS: u32 = 160;
+
+/// Codec de áudio do destino. O mesmo `AudioOutputSettings` vira AAC em RTMP/SRT/MP4/MOV/MKV
+/// e Opus em WHIP e WebM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioCodec {
+    Aac,
+    Opus,
+}
+
+/// Para onde vai o áudio. A transmissão (RTMP/FLV, SRT e WHIP) fica em estéreo no máximo;
+/// a gravação recebe o layout completo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioSink {
+    Stream,
+    Recording,
+}
+
+/// Destino de áudio de um processo FFmpeg: layout/taxa do usuário, codec e sink, mais um filtro
+/// opcional que roda antes do layout (ex.: `aresample=async=1000`) na mesma cadeia `-af`.
+#[derive(Debug, Clone, Copy)]
+pub struct AudioTarget<'a> {
+    pub output: &'a AudioOutputSettings,
+    pub codec: AudioCodec,
+    pub sink: AudioSink,
+    pub prefilter: Option<&'a str>,
+}
+
+/// Canais de um layout (`2.1` = FL, FR, LFE; `4.0` = FL, FR, FC, BC; `5.1` = seis canais…).
+pub fn layout_channels(layout: ChannelLayout) -> u32 {
+    match layout {
+        ChannelLayout::Mono => 1,
+        ChannelLayout::Stereo => 2,
+        ChannelLayout::TwoPointOne => 3,
+        ChannelLayout::Quad => 4,
+        ChannelLayout::FourPointOne => 5,
+        ChannelLayout::FivePointOne => 6,
+        ChannelLayout::SevenPointOne => 8,
+    }
+}
+
+/// Layout que o FFmpeg recebe, com o nome que aparece no arquivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CodedLayout {
+    name: &'static str,
+    channels: u32,
+}
+
+/// Layout codificado para o codec. AAC e Opus não têm todos os layouts do OBS:
+/// - 2.1 vira `3.0` no Opus (o Opus não aceita LFE com três canais); AAC mantém `2.1`.
+/// - 4.0 vira `quad` no Opus (frente e traseiras, sem centro); AAC mantém `4.0`.
+/// - 4.1 vira `5.0` nos dois: não há 4.1 (cinco canais com LFE) nem no AAC nem no Opus. O LFE,
+///   que fica em silêncio, é descartado.
+///
+/// Os canais frontais (FL, FR) ficam sempre nas posições 0 e 1, então o `pan` não muda de forma.
+fn coded_layout(layout: ChannelLayout, codec: AudioCodec, sink: AudioSink) -> CodedLayout {
+    let (name, channels) = match (effective_layout(layout, sink), codec) {
+        (ChannelLayout::Mono, _) => ("mono", 1),
+        (ChannelLayout::Stereo, _) => ("stereo", 2),
+        (ChannelLayout::TwoPointOne, AudioCodec::Aac) => ("2.1", 3),
+        (ChannelLayout::TwoPointOne, AudioCodec::Opus) => ("3.0", 3),
+        (ChannelLayout::Quad, AudioCodec::Aac) => ("4.0", 4),
+        (ChannelLayout::Quad, AudioCodec::Opus) => ("quad", 4),
+        (ChannelLayout::FourPointOne, _) => ("5.0", 5),
+        (ChannelLayout::FivePointOne, _) => ("5.1", 6),
+        (ChannelLayout::SevenPointOne, _) => ("7.1", 8),
+    };
+    CodedLayout { name, channels }
+}
+
+/// Layout que efetivamente sai: a transmissão nunca passa de estéreo (mono continua mono).
+pub fn effective_layout(layout: ChannelLayout, sink: AudioSink) -> ChannelLayout {
+    match sink {
+        AudioSink::Stream if layout_channels(layout) > 2 => ChannelLayout::Stereo,
+        _ => layout,
+    }
+}
+
+/// Taxa de amostragem que sai: Opus só existe em 48 kHz; AAC segue a escolha (44,1 ou 48 kHz).
+pub fn audio_sample_rate(out: &AudioOutputSettings, codec: AudioCodec) -> u32 {
+    match codec {
+        AudioCodec::Opus => 48_000,
+        AudioCodec::Aac if out.sample_rate == 44_100 => 44_100,
+        AudioCodec::Aac => 48_000,
+    }
+}
+
+/// Filtro de canais (`pan`) que leva a entrada estéreo (FL, FR) ao layout de saída. Frente
+/// esquerda e direita recebem o programa; os demais canais (centro, LFE, traseiros) ficam em
+/// silêncio, como o OBS faz com fontes estéreo. Mono é a média dos dois lados. `None` quando
+/// a saída já é estéreo.
+pub fn audio_pan_filter(
+    out: &AudioOutputSettings,
+    codec: AudioCodec,
+    sink: AudioSink,
+) -> Option<String> {
+    let coded = coded_layout(out.channel_layout, codec, sink);
+    match coded.name {
+        "stereo" => None,
+        "mono" => Some("pan=mono|c0=0.5*c0+0.5*c1".to_string()),
+        name => {
+            // `0*c0` é a forma aceita pelo `pan` do FFmpeg para um canal em silêncio.
+            let mut filter = format!("pan={name}|c0=c0|c1=c1");
+            for ch in 2..coded.channels {
+                let _ = write!(filter, "|c{ch}=0*c0");
+            }
+            Some(filter)
+        }
+    }
+}
+
+/// Avisos para o log quando a escolha do usuário não é aplicada como foi pedida (transmissão
+/// em layout multicanal, Opus em 44,1 kHz, 4.1 que vira 5.0). Vazio quando tudo sai como
+/// configurado.
+pub fn audio_output_notes(
+    out: &AudioOutputSettings,
+    codec: AudioCodec,
+    sink: AudioSink,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    if codec == AudioCodec::Opus && out.sample_rate == 44_100 {
+        notes.push("Opus aceita só 48 kHz: taxa de áudio 44,1 kHz trocada por 48 kHz.".to_string());
+    }
+    if sink == AudioSink::Stream && layout_channels(out.channel_layout) > 2 {
+        notes.push(format!(
+            "Transmissão usa no máximo estéreo: layout {} sai como estéreo (gravações mantêm o layout completo).",
+            coded_layout(out.channel_layout, codec, AudioSink::Recording).name
+        ));
+    }
+    if effective_layout(out.channel_layout, sink) == ChannelLayout::FourPointOne {
+        notes.push(
+            "Layout 4.1 não existe em AAC nem em Opus: sai como 5.0 (o LFE, em silêncio, é descartado)."
+                .to_string(),
+        );
+    }
+    notes
+}
+
+/// Argumentos de áudio do destino: `-c:a`, `-b:a`, `-ar`, `-ac`, `-mapping_family` (Opus com
+/// mais de dois canais) e uma única `-af` com o `prefilter` seguido do `pan`.
+///
+/// Escolhas:
+/// - `-ac N` e `-channel_layout <nome>` juntos. Sem o nome, o FFmpeg escolhe o layout padrão
+///   para N canais, e para 3 canais esse padrão é 2.1, que o Opus recusa (o `pan` já declarou
+///   3.0). `-channel_layout` é o nome antigo da opção; `-ch_layout` veio com o FFmpeg 5.1.
+///   Verificado com o FFmpeg 6.1; 4.x e 5.x não foram testados.
+/// - AAC escala a taxa padrão pelo número de pares de canais (`ceil(canais / 2)`): 160 kbps
+///   vira 320 em 2.1/4.0, 480 em 4.1/5.1 e 640 em 7.1. Taxa diferente da padrão é respeitada.
+/// - Opus não escala a taxa: vale a do usuário para qualquer layout.
+pub fn audio_output_args(target: AudioTarget<'_>, bitrate_kbps: u32) -> Vec<String> {
+    let out = target.output;
+    let coded = coded_layout(out.channel_layout, target.codec, target.sink);
+    let channels = coded.channels;
+    let rate = audio_sample_rate(out, target.codec);
+
+    let (codec_name, bitrate) = match target.codec {
+        AudioCodec::Aac => {
+            let scaled = if channels > 2 && bitrate_kbps == DEFAULT_AUDIO_BITRATE_KBPS {
+                DEFAULT_AUDIO_BITRATE_KBPS * channels.div_ceil(2)
+            } else {
+                bitrate_kbps
+            };
+            ("aac", scaled)
+        }
+        AudioCodec::Opus => ("libopus", bitrate_kbps),
+    };
+
+    let mut args: Vec<String> = vec![
+        "-c:a".into(),
+        codec_name.into(),
+        "-b:a".into(),
+        kbps_arg(bitrate),
+        "-ar".into(),
+        rate.to_string(),
+        "-ac".into(),
+        channels.to_string(),
+        "-channel_layout".into(),
+        coded.name.into(),
+    ];
+    if target.codec == AudioCodec::Opus && channels > 2 {
+        args.extend(["-mapping_family".into(), "1".into()]);
+    }
+
+    let mut chain: Vec<String> = target.prefilter.map(str::to_string).into_iter().collect();
+    chain.extend(audio_pan_filter(out, target.codec, target.sink));
+    if !chain.is_empty() {
+        args.extend(["-af".into(), chain.join(",")]);
+    }
+    args
 }
 
 /// `-b:v`, `-maxrate` e `-bufsize` (2× o pico), com o pico informado.
@@ -445,6 +639,7 @@ fn encoder_args_core(
     fps_den: u32,
     video: Option<&VideoSettings>,
     bitrate_kbps: u32,
+    audio: AudioTarget<'_>,
 ) -> Vec<String> {
     let name = ffmpeg_encoder_name(settings, detected);
     let (backend, out) = classify(&name);
@@ -514,16 +709,7 @@ fn encoder_args_core(
 
     args.extend(["-r".into(), fps_str]);
 
-    args.extend([
-        "-c:a".into(),
-        "aac".into(),
-        "-b:a".into(),
-        kbps_arg(settings.audio_bitrate_kbps),
-        "-ar".into(),
-        "48000".into(),
-        "-ac".into(),
-        "2".into(),
-    ]);
+    args.extend(audio_output_args(audio, settings.audio_bitrate_kbps));
     args
 }
 
@@ -538,8 +724,17 @@ pub fn av_encoder_args(
     detected: &str,
     fps: u32,
     bitrate_kbps: u32,
+    audio: AudioTarget<'_>,
 ) -> Vec<String> {
-    encoder_args_core(settings, detected, fps.clamp(1, 240), 1, None, bitrate_kbps)
+    encoder_args_core(
+        settings,
+        detected,
+        fps.clamp(1, 240),
+        1,
+        None,
+        bitrate_kbps,
+        audio,
+    )
 }
 
 /// Argumentos de vídeo + áudio para a saída descrita por [`VideoSettings`]: FPS fracionário
@@ -549,6 +744,7 @@ pub fn av_encoder_args_video(
     detected: &str,
     video: &VideoSettings,
     bitrate_kbps: u32,
+    audio: AudioTarget<'_>,
 ) -> Vec<String> {
     encoder_args_core(
         settings,
@@ -557,6 +753,7 @@ pub fn av_encoder_args_video(
         video.fps_den,
         Some(video),
         bitrate_kbps,
+        audio,
     )
 }
 
@@ -605,6 +802,23 @@ pub async fn probe_available_encoders(ffmpeg_bin: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// Saída padrão do usuário (48 kHz, estéreo) e o destino AAC de transmissão que a usa.
+    const AUDIO_DEFAULT: AudioOutputSettings = AudioOutputSettings {
+        sample_rate: 48_000,
+        channel_layout: ChannelLayout::Stereo,
+        meter_decay: crate::protocol::MeterDecay::Fast,
+        peak_meter: crate::protocol::PeakMeter::Sample,
+    };
+
+    fn aac_stream_default() -> AudioTarget<'static> {
+        AudioTarget {
+            output: &AUDIO_DEFAULT,
+            codec: AudioCodec::Aac,
+            sink: AudioSink::Stream,
+            prefilter: None,
+        }
+    }
+
     fn settings(
         kind: EncoderKind,
         codec: EncoderCodec,
@@ -621,7 +835,7 @@ mod tests {
     }
 
     fn args_for(s: &EncoderSettings, detected: &str) -> Vec<String> {
-        av_encoder_args(s, detected, 60, 6000)
+        av_encoder_args(s, detected, 60, 6000, aac_stream_default())
     }
 
     fn value_of<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
@@ -751,7 +965,7 @@ mod tests {
         let mut s = EncoderSettings::default();
         s.rate_control = RateControl::Vbr;
         s.max_bitrate_kbps = 1000;
-        let args = av_encoder_args(&s, "libx264", 60, 6000);
+        let args = av_encoder_args(&s, "libx264", 60, 6000, aac_stream_default());
         assert!(has_pair(&args, "-maxrate", "6000k"));
     }
 
@@ -980,9 +1194,17 @@ mod tests {
 
         let mut s = s;
         s.cq = 0;
-        assert!(has_pair(&av_encoder_args(&s, "", 60, 6000), "-q:v", "100"));
+        assert!(has_pair(
+            &av_encoder_args(&s, "", 60, 6000, aac_stream_default()),
+            "-q:v",
+            "100"
+        ));
         s.cq = 51;
-        assert!(has_pair(&av_encoder_args(&s, "", 60, 6000), "-q:v", "1"));
+        assert!(has_pair(
+            &av_encoder_args(&s, "", 60, 6000, aac_stream_default()),
+            "-q:v",
+            "1"
+        ));
     }
 
     #[test]
@@ -1027,7 +1249,7 @@ mod tests {
     fn keyframe_interval_follows_fps_and_keyint() {
         let mut s = EncoderSettings::default();
         s.keyint_sec = 4;
-        let args = av_encoder_args(&s, "libx264", 30, 6000);
+        let args = av_encoder_args(&s, "libx264", 30, 6000, aac_stream_default());
         assert!(has_pair(&args, "-g", "120"));
         assert!(has_pair(&args, "-keyint_min", "120"));
         assert!(has_pair(&args, "-r", "30"));
@@ -1220,7 +1442,7 @@ mod tests {
             ColorSpace::Rec709,
             ColorRange::Limited,
         );
-        let args = av_encoder_args_video(&s, "", &v, 4000);
+        let args = av_encoder_args_video(&s, "", &v, 4000, aac_stream_default());
         assert!(has_pair(&args, "-r", "30000/1001"));
         // 29,97 × 2 s = 59,94 → 60 quadros de GOP.
         assert!(has_pair(&args, "-g", "60"));
@@ -1247,7 +1469,7 @@ mod tests {
             ColorSpace::Rec2100Hlg,
             ColorRange::Limited,
         );
-        let args = av_encoder_args_video(&hevc, "", &v, 12000);
+        let args = av_encoder_args_video(&hevc, "", &v, 12000, aac_stream_default());
         assert!(has_pair(&args, "-profile:v", "main10"));
         assert!(has_pair(&args, "-pix_fmt", "yuv420p10le"));
         assert!(has_pair(&args, "-color_trc", "arib-std-b67"));
@@ -1260,7 +1482,7 @@ mod tests {
             codec: EncoderCodec::Hevc,
             ..EncoderSettings::default()
         };
-        let args = av_encoder_args_video(&nvenc, "", &v, 12000);
+        let args = av_encoder_args_video(&nvenc, "", &v, 12000, aac_stream_default());
         assert!(has_pair(&args, "-pix_fmt", "p010le"));
     }
 
@@ -1278,7 +1500,7 @@ mod tests {
             ColorSpace::Rec2100Pq,
             ColorRange::Full,
         );
-        let args = av_encoder_args_video(&s, "", &v, 6000);
+        let args = av_encoder_args_video(&s, "", &v, 6000, aac_stream_default());
         assert!(has_pair(&args, "-color_trc", "bt709"));
         assert!(has_pair(&args, "-pix_fmt", "yuv420p"));
         assert!(!args.iter().any(|a| a == "smpte2084"));
@@ -1298,7 +1520,7 @@ mod tests {
             ColorSpace::Rec709,
             ColorRange::Limited,
         );
-        let args = av_encoder_args_video(&s, "h264_vaapi", &v, 3000);
+        let args = av_encoder_args_video(&s, "h264_vaapi", &v, 3000, aac_stream_default());
         let vf = value_of(&args, "-vf").unwrap();
         assert!(vf.starts_with("scale=640:360"), "{vf}");
         assert!(vf.ends_with(",format=nv12,hwupload"), "{vf}");
@@ -1308,8 +1530,287 @@ mod tests {
     #[test]
     fn legacy_args_keep_integer_fps_without_scale_or_tags() {
         let s = EncoderSettings::default();
-        let args = av_encoder_args(&s, "libx264", 60, 6000);
+        let args = av_encoder_args(&s, "libx264", 60, 6000, aac_stream_default());
         assert!(has_pair(&args, "-r", "60"));
         assert!(!args.iter().any(|a| a == "-vf" || a == "-color_range"));
+    }
+}
+
+#[cfg(test)]
+mod audio_output_tests {
+    use super::*;
+    use crate::protocol::{MeterDecay, PeakMeter};
+
+    const ALL_LAYOUTS: [ChannelLayout; 7] = [
+        ChannelLayout::Mono,
+        ChannelLayout::Stereo,
+        ChannelLayout::TwoPointOne,
+        ChannelLayout::Quad,
+        ChannelLayout::FourPointOne,
+        ChannelLayout::FivePointOne,
+        ChannelLayout::SevenPointOne,
+    ];
+
+    fn out(rate: u32, layout: ChannelLayout) -> AudioOutputSettings {
+        AudioOutputSettings {
+            sample_rate: rate,
+            channel_layout: layout,
+            meter_decay: MeterDecay::Fast,
+            peak_meter: PeakMeter::Sample,
+        }
+    }
+
+    fn target(o: &AudioOutputSettings, codec: AudioCodec, sink: AudioSink) -> AudioTarget<'_> {
+        AudioTarget {
+            output: o,
+            codec,
+            sink,
+            prefilter: None,
+        }
+    }
+
+    /// Valor que segue `flag` na lista de argumentos.
+    fn value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .map(String::as_str)
+    }
+
+    fn af(args: &[String]) -> Option<&str> {
+        value(args, "-af")
+    }
+
+    #[test]
+    fn default_bitrate_constant_matches_encoder_default() {
+        assert_eq!(
+            EncoderSettings::default().audio_bitrate_kbps,
+            DEFAULT_AUDIO_BITRATE_KBPS
+        );
+    }
+
+    #[test]
+    fn matrix_layout_codec_sink_sets_rate_channels_and_codec() {
+        for rate in [44_100u32, 48_000] {
+            for layout in ALL_LAYOUTS {
+                let o = out(rate, layout);
+                for codec in [AudioCodec::Aac, AudioCodec::Opus] {
+                    for sink in [AudioSink::Stream, AudioSink::Recording] {
+                        let args = audio_output_args(target(&o, codec, sink), 160);
+                        let eff = effective_layout(layout, sink);
+                        let ch = layout_channels(eff);
+                        let ctx =
+                            format!("rate={rate} layout={layout:?} codec={codec:?} sink={sink:?}");
+
+                        let want_codec = if codec == AudioCodec::Aac {
+                            "aac"
+                        } else {
+                            "libopus"
+                        };
+                        assert_eq!(value(&args, "-c:a"), Some(want_codec), "{ctx}");
+                        let want_rate = match codec {
+                            AudioCodec::Opus => "48000",
+                            AudioCodec::Aac if rate == 44_100 => "44100",
+                            AudioCodec::Aac => "48000",
+                        };
+                        assert_eq!(value(&args, "-ar"), Some(want_rate), "{ctx}");
+                        assert_eq!(value(&args, "-ac"), Some(ch.to_string().as_str()), "{ctx}");
+                        let coded = coded_layout(layout, codec, sink);
+                        assert_eq!(value(&args, "-channel_layout"), Some(coded.name), "{ctx}");
+                        assert_eq!(coded.channels, ch, "{ctx}");
+
+                        let mapping = value(&args, "-mapping_family");
+                        assert_eq!(
+                            mapping.is_some(),
+                            codec == AudioCodec::Opus && ch > 2,
+                            "{ctx}"
+                        );
+
+                        match audio_pan_filter(&o, codec, sink) {
+                            None => assert!(af(&args).is_none(), "{ctx}"),
+                            Some(pan) => {
+                                assert_eq!(af(&args), Some(pan.as_str()), "{ctx}");
+                                assert!(pan.starts_with("pan="), "{ctx}");
+                            }
+                        }
+                        // Estéreo de saída sem prefiltro não precisa de -af.
+                        assert_eq!(eff == ChannelLayout::Stereo, af(&args).is_none(), "{ctx}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pan_places_program_on_front_pair_and_silences_rest() {
+        let seven = audio_pan_filter(
+            &out(48_000, ChannelLayout::SevenPointOne),
+            AudioCodec::Aac,
+            AudioSink::Recording,
+        )
+        .unwrap();
+        assert_eq!(
+            seven,
+            "pan=7.1|c0=c0|c1=c1|c2=0*c0|c3=0*c0|c4=0*c0|c5=0*c0|c6=0*c0|c7=0*c0"
+        );
+        let five_one = audio_pan_filter(
+            &out(48_000, ChannelLayout::FivePointOne),
+            AudioCodec::Aac,
+            AudioSink::Recording,
+        )
+        .unwrap();
+        assert_eq!(
+            five_one,
+            "pan=5.1|c0=c0|c1=c1|c2=0*c0|c3=0*c0|c4=0*c0|c5=0*c0"
+        );
+        let mono = audio_pan_filter(
+            &out(48_000, ChannelLayout::Mono),
+            AudioCodec::Aac,
+            AudioSink::Recording,
+        )
+        .unwrap();
+        assert_eq!(mono, "pan=mono|c0=0.5*c0+0.5*c1");
+        assert!(audio_pan_filter(
+            &out(48_000, ChannelLayout::Stereo),
+            AudioCodec::Aac,
+            AudioSink::Recording
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn stream_clamps_multichannel_to_stereo_but_keeps_mono() {
+        let o = out(48_000, ChannelLayout::FivePointOne);
+        let args = audio_output_args(target(&o, AudioCodec::Aac, AudioSink::Stream), 160);
+        assert_eq!(value(&args, "-ac"), Some("2"));
+        assert!(af(&args).is_none());
+
+        let m = out(48_000, ChannelLayout::Mono);
+        let args = audio_output_args(target(&m, AudioCodec::Aac, AudioSink::Stream), 160);
+        assert_eq!(value(&args, "-ac"), Some("1"));
+        assert!(af(&args).unwrap().starts_with("pan=mono"));
+    }
+
+    #[test]
+    fn aac_bitrate_scales_only_when_default_and_multichannel() {
+        let o = out(48_000, ChannelLayout::FivePointOne);
+        let rec = |codec, kbps| audio_output_args(target(&o, codec, AudioSink::Recording), kbps);
+        // 5.1 = 3 pares: 160 × 3.
+        assert_eq!(value(&rec(AudioCodec::Aac, 160), "-b:a"), Some("480k"));
+        // Taxa escolhida pelo usuário é respeitada.
+        assert_eq!(value(&rec(AudioCodec::Aac, 256), "-b:a"), Some("256k"));
+        // Opus não escala.
+        assert_eq!(value(&rec(AudioCodec::Opus, 160), "-b:a"), Some("160k"));
+
+        let seven = out(48_000, ChannelLayout::SevenPointOne);
+        let args = audio_output_args(target(&seven, AudioCodec::Aac, AudioSink::Recording), 160);
+        assert_eq!(value(&args, "-b:a"), Some("640k"));
+
+        // Estéreo e mono ficam na taxa padrão.
+        let st = out(48_000, ChannelLayout::Stereo);
+        let args = audio_output_args(target(&st, AudioCodec::Aac, AudioSink::Recording), 160);
+        assert_eq!(value(&args, "-b:a"), Some("160k"));
+        // Transmissão em 5.1 vai como estéreo, então não escala.
+        let args = audio_output_args(target(&o, AudioCodec::Aac, AudioSink::Stream), 160);
+        assert_eq!(value(&args, "-b:a"), Some("160k"));
+    }
+
+    #[test]
+    fn prefilter_and_pan_share_one_af_chain() {
+        let o = out(44_100, ChannelLayout::FivePointOne);
+        let t = AudioTarget {
+            output: &o,
+            codec: AudioCodec::Aac,
+            sink: AudioSink::Recording,
+            prefilter: Some("aresample=async=1000"),
+        };
+        let args = audio_output_args(t, 160);
+        assert_eq!(args.iter().filter(|a| *a == "-af").count(), 1);
+        assert_eq!(
+            af(&args),
+            Some("aresample=async=1000,pan=5.1|c0=c0|c1=c1|c2=0*c0|c3=0*c0|c4=0*c0|c5=0*c0")
+        );
+        assert_eq!(value(&args, "-ar"), Some("44100"));
+    }
+
+    #[test]
+    fn opus_forces_48k_and_notes_explain_changes() {
+        let o = out(44_100, ChannelLayout::FivePointOne);
+        let notes = audio_output_notes(&o, AudioCodec::Opus, AudioSink::Recording);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("48 kHz"));
+
+        let notes = audio_output_notes(&o, AudioCodec::Aac, AudioSink::Stream);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("estéreo"));
+
+        let plain = out(48_000, ChannelLayout::Stereo);
+        assert!(audio_output_notes(&plain, AudioCodec::Aac, AudioSink::Stream).is_empty());
+        assert!(audio_output_notes(&o, AudioCodec::Aac, AudioSink::Recording).is_empty());
+    }
+
+    #[test]
+    fn default_stream_output_is_unchanged_stereo_48k() {
+        let o = AudioOutputSettings::default();
+        let args = audio_output_args(target(&o, AudioCodec::Aac, AudioSink::Stream), 160);
+        assert_eq!(
+            args,
+            [
+                "-c:a",
+                "aac",
+                "-b:a",
+                "160k",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-channel_layout",
+                "stereo"
+            ]
+            .map(String::from)
+            .to_vec()
+        );
+    }
+
+    #[test]
+    fn coded_layout_names_follow_what_each_codec_accepts() {
+        let names = |layout, codec| {
+            let c = coded_layout(layout, codec, AudioSink::Recording);
+            (c.name, c.channels)
+        };
+        // AAC aceita 2.1, 4.0 e 5.1; Opus usa 3.0 e quad no lugar deles.
+        assert_eq!(
+            names(ChannelLayout::TwoPointOne, AudioCodec::Aac),
+            ("2.1", 3)
+        );
+        assert_eq!(
+            names(ChannelLayout::TwoPointOne, AudioCodec::Opus),
+            ("3.0", 3)
+        );
+        assert_eq!(names(ChannelLayout::Quad, AudioCodec::Aac), ("4.0", 4));
+        assert_eq!(names(ChannelLayout::Quad, AudioCodec::Opus), ("quad", 4));
+        // 4.1 não existe em nenhum dos dois: vira 5.0 (cinco canais).
+        assert_eq!(
+            names(ChannelLayout::FourPointOne, AudioCodec::Aac),
+            ("5.0", 5)
+        );
+        assert_eq!(
+            names(ChannelLayout::FourPointOne, AudioCodec::Opus),
+            ("5.0", 5)
+        );
+        // O pan declara o nome que o encoder recebe.
+        let opus_2_1 = audio_pan_filter(
+            &out(48_000, ChannelLayout::TwoPointOne),
+            AudioCodec::Opus,
+            AudioSink::Recording,
+        );
+        assert_eq!(opus_2_1.as_deref(), Some("pan=3.0|c0=c0|c1=c1|c2=0*c0"));
+        // A transmissão cai para estéreo antes de chegar aqui.
+        let stream = coded_layout(
+            ChannelLayout::SevenPointOne,
+            AudioCodec::Aac,
+            AudioSink::Stream,
+        );
+        assert_eq!((stream.name, stream.channels), ("stereo", 2));
     }
 }
