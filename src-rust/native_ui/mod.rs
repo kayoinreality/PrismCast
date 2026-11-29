@@ -1695,6 +1695,9 @@ impl eframe::App for PrismCastNativeApp {
             panels::show_confirm_quit_modal(self, &ctx);
         }
 
+        // Projetores, Multiview e Estatísticas (janelas próprias)
+        panels::show_projectors(self, &ctx);
+
         // Toast flutuante glassmorphism
         if let Some(toast) = self.toast.clone() {
             if let Some(action) = panels::show_toast_overlay(&ctx, &toast) {
@@ -2107,6 +2110,9 @@ pub fn source_type_badge(t: SourceType) -> &'static str {
         SourceType::TextSource => "TXT",
         SourceType::AudioInput => "MIC",
         SourceType::AudioOutput => "AUD",
+        SourceType::MediaSource => "MÍDIA",
+        SourceType::ImageSlideshow => "SLIDES",
+        SourceType::SceneSource => "CENA",
     }
 }
 

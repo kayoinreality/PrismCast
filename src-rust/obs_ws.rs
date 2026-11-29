@@ -347,6 +347,9 @@ pub fn source_type_to_obs_input_kind(st: SourceType) -> &'static str {
         SourceType::TextSource => "text_gdiplus_v3",
         SourceType::AudioInput => "wasapi_input_capture",
         SourceType::AudioOutput => "wasapi_output_capture",
+        SourceType::MediaSource => "ffmpeg_source",
+        SourceType::ImageSlideshow => "slideshow_v2",
+        SourceType::SceneSource => "scene",
     }
 }
 

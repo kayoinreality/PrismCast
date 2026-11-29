@@ -336,6 +336,12 @@ pub enum SourceType {
     TextSource,
     AudioInput,
     AudioOutput,
+    /// Arquivo de vídeo/áudio local (loop, playlist), decodificado pelo FFmpeg.
+    MediaSource,
+    /// Sequência de imagens de uma pasta com tempo por imagem.
+    ImageSlideshow,
+    /// Outra cena usada como fonte (cena dentro de cena).
+    SceneSource,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -375,6 +381,10 @@ pub struct SourceTransform {
     pub crop_right: Option<f32>,
     pub flip_x: bool,
     pub opacity: f32,
+    /// Rotação em graus, no sentido horário, em torno do centro do item.
+    pub rotation_deg: f32,
+    pub flip_y: bool,
+    pub blend_mode: BlendMode,
 }
 
 impl Default for SourceTransform {
@@ -391,8 +401,25 @@ impl Default for SourceTransform {
             crop_right: None,
             flip_x: false,
             opacity: 1.0,
+            rotation_deg: 0.0,
+            flip_y: false,
+            blend_mode: BlendMode::Normal,
         }
     }
+}
+
+/// Modo de mesclagem do item com o que está abaixo dele.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Additive,
+    Subtract,
+    Screen,
+    Multiply,
+    Lighten,
+    Darken,
 }
 
 impl SourceTransform {
@@ -2084,6 +2111,88 @@ impl NetworkSettings {
     }
 }
 
+/// Filtro de redimensionamento da saída (canvas → resolução de saída).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScaleFilter {
+    Bilinear,
+    Area,
+    #[default]
+    Bicubic,
+    Lanczos,
+}
+
+/// Espaço de cor da saída.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColorSpace {
+    Rec601,
+    #[default]
+    Rec709,
+    /// HDR PQ (Rec.2100).
+    Rec2100Pq,
+    /// HDR HLG (Rec.2100).
+    Rec2100Hlg,
+}
+
+/// Faixa de cor: limitada (TV, padrão das plataformas) ou completa (PC).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColorRange {
+    #[default]
+    Limited,
+    Full,
+}
+
+/// Vídeo (equivalente a Ajustes → Vídeo e Avançado → Vídeo do OBS).
+/// `base_*` = canvas onde a cena é montada; `output_*` = resolução enviada/gravada.
+/// FPS como fração (`fps_num / fps_den`): 30/1, 60/1, 30000/1001 (29,97), 60000/1001 (59,94).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VideoSettings {
+    pub base_width: u32,
+    pub base_height: u32,
+    pub output_width: u32,
+    pub output_height: u32,
+    pub scale_filter: ScaleFilter,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    pub color_space: ColorSpace,
+    pub color_range: ColorRange,
+}
+
+impl Default for VideoSettings {
+    fn default() -> Self {
+        Self {
+            base_width: 1920,
+            base_height: 1080,
+            output_width: 1920,
+            output_height: 1080,
+            scale_filter: ScaleFilter::Bicubic,
+            fps_num: 30,
+            fps_den: 1,
+            color_space: ColorSpace::Rec709,
+            color_range: ColorRange::Limited,
+        }
+    }
+}
+
+impl VideoSettings {
+    pub fn normalize(&mut self) {
+        self.base_width = self.base_width.clamp(320, 7680) & !1;
+        self.base_height = self.base_height.clamp(240, 4320) & !1;
+        self.output_width = self.output_width.clamp(320, 7680) & !1;
+        self.output_height = self.output_height.clamp(240, 4320) & !1;
+        self.fps_den = self.fps_den.clamp(1, 1001);
+        self.fps_num = self.fps_num.clamp(self.fps_den, 240 * self.fps_den);
+    }
+
+    /// FPS como número real (29,97 para 30000/1001).
+    pub fn fps(&self) -> f64 {
+        f64::from(self.fps_num) / f64::from(self.fps_den.max(1))
+    }
+}
+
 /// Modo Ao Vivo: foco em troca de cena + chat enquanto a live está no ar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -2140,6 +2249,7 @@ pub struct AppSettings {
     /// Encoder da transmissão (codec, controle de taxa, preset, keyframe, perfil, B-frames).
     pub stream_encoder: EncoderSettings,
     pub network: NetworkSettings,
+    pub video: VideoSettings,
 }
 
 impl Default for AppSettings {
@@ -2181,6 +2291,7 @@ impl Default for AppSettings {
             live_mode: LiveModeSettings::default(),
             stream_encoder: EncoderSettings::default(),
             network: NetworkSettings::default(),
+            video: VideoSettings::default(),
         }
     }
 }
@@ -2205,6 +2316,7 @@ impl AppSettings {
         self.stream_encoder.normalize();
         self.recording.encoder.normalize();
         self.network.normalize();
+        self.video.normalize();
         for dest in &mut self.destinations {
             dest.normalize();
         }

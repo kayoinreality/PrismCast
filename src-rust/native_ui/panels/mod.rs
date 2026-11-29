@@ -18,6 +18,8 @@ mod inspector;
 mod onboarding;
 mod screens;
 mod settings_network;
+mod settings_video;
+mod projectors;
 mod settings_output;
 mod studio;
 
@@ -29,6 +31,7 @@ use docks::*;
 #[allow(unused_imports)]
 use inspector::*;
 pub(crate) use onboarding::show_onboarding;
+pub(crate) use projectors::show_projectors;
 pub(crate) use screens::{
     show_destinations_screen, show_lan_screen, show_settings_screen, show_widgets_screen,
 };
@@ -112,6 +115,9 @@ pub(crate) fn source_icon(t: SourceType) -> Icon {
         SourceType::CameraInput => Icon::Camera,
         SourceType::AudioInput => Icon::Mic,
         SourceType::AudioOutput => Icon::Volume,
+        SourceType::MediaSource => Icon::Replay,
+        SourceType::ImageSlideshow => Icon::Columns,
+        SourceType::SceneSource => Icon::Layers,
     }
 }
 
