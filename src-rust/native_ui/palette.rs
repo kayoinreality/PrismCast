@@ -7,6 +7,7 @@
 
 use crate::native_ui::i18n::tr;
 use crate::native_ui::icons::{paint_icon, Icon};
+use crate::native_ui::panels::projectors::ProjectorKind;
 use crate::native_ui::theme;
 use crate::native_ui::NavTab;
 use crate::protocol::{SourceKind, SourceType};
@@ -29,6 +30,8 @@ pub enum PaletteAction {
     Transition,
     TogglePolarity,
     Undo,
+    OpenProjector(ProjectorKind),
+    OpenStats,
 }
 
 /// Uma entrada da paleta.

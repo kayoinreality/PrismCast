@@ -188,6 +188,10 @@ pub struct PrismCastNativeApp {
     pub force_close: bool,
 
     pub toast: Option<ToastNotice>,
+    /// Janelas de projetor abertas (somente nesta sessão).
+    pub projectors: Vec<panels::projectors::ProjectorState>,
+    /// Janela de estatísticas visível.
+    pub stats_open: bool,
     /// Animações de início/fim de live e gravação, sparkline e modo ao vivo.
     pub motion: motion::MotionState,
     pub start_instant: Instant,
@@ -349,6 +353,8 @@ impl PrismCastNativeApp {
             confirm_quit_open: false,
             force_close: false,
             toast: None,
+            projectors: Vec::new(),
+            stats_open: false,
             motion: motion::MotionState::default(),
             start_instant: Instant::now(),
             last_status_poll: Instant::now() - Duration::from_secs(5),
@@ -678,6 +684,22 @@ impl PrismCastNativeApp {
             None,
             A::TogglePolarity,
         ));
+        for (kind, title) in panels::projectors::palette_entries() {
+            v.push(c(
+                title.into(),
+                tr("Visualização"),
+                Icon::Monitor,
+                None,
+                A::OpenProjector(kind),
+            ));
+        }
+        v.push(c(
+            tr("Estatísticas").into(),
+            tr("Visualização"),
+            Icon::Sliders,
+            None,
+            A::OpenStats,
+        ));
         v.push(c(
             tr("Desfazer").into(),
             tr("Edição"),
@@ -752,6 +774,8 @@ impl PrismCastNativeApp {
                 self.persist_appearance();
             }
             A::Undo => self.undo(),
+            A::OpenProjector(kind) => self.open_projector(kind, None),
+            A::OpenStats => self.stats_open = true,
         }
     }
 
@@ -1272,6 +1296,7 @@ impl PrismCastNativeApp {
                         self.selected_item_id = None;
                     }
                 }
+                StageAction::OpenProjector(stage_id) => self.open_projector_for_stage(&stage_id),
                 StageAction::OpenPickerForNewScreen => {
                     self.picker
                         .open(PickerPurpose::AddNewSource, SourceKind::Screen, None);

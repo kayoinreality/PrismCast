@@ -67,6 +67,8 @@ pub enum StageAction {
         vertical: bool,
     },
     ToggleLock(String),
+    /// Abre um projetor da origem deste palco (`id_salt` do `show_stage_viewport`).
+    OpenProjector(String),
     RemoveItem(String),
     OpenPickerForNewScreen,
     OpenPickerForNewWindow,
@@ -540,6 +542,14 @@ pub fn show_stage_viewport(
 
     // Menu de contexto (botão direito)
     resp.context_menu(|ui| {
+        if ui
+            .button(crate::native_ui::i18n::tr("Abrir projetor"))
+            .clicked()
+        {
+            actions.push(StageAction::OpenProjector(id_salt.to_string()));
+            ui.close();
+        }
+        ui.separator();
         let target_id = interaction
             .hover_id
             .clone()

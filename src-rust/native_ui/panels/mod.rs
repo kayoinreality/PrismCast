@@ -16,11 +16,11 @@ mod chrome;
 mod docks;
 mod inspector;
 mod onboarding;
+pub(crate) mod projectors;
 mod screens;
 mod settings_network;
-mod settings_video;
-mod projectors;
 mod settings_output;
+mod settings_video;
 mod studio;
 
 pub(crate) use chrome::{

@@ -250,6 +250,9 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 }
                                 app.persist_scenes();
                             }
+                            ui.menu_button(tr("Projetores"), |ui| {
+                                projectors::show_projector_menu(app, ui);
+                            });
                         });
                     });
                 });
