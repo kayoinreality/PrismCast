@@ -33,6 +33,8 @@ pub enum PaletteAction {
     OpenProjector(ProjectorKind),
     OpenStats,
     OpenAudioAdvanced,
+    SwitchProfile,
+    SwitchCollection,
 }
 
 /// Uma entrada da paleta.

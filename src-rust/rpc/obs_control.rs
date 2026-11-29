@@ -562,7 +562,7 @@ impl ObsControlHost for AppEngine {
                 .destinations
                 .into_iter()
                 .map(|d| {
-                    let key = self.store.get_secret(&stream_key_secret(&d.id));
+                    let key = self.store.destination_stream_key(&d.id);
                     (d, key)
                 })
                 .collect();

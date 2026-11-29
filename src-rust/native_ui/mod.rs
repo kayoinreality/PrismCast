@@ -132,6 +132,8 @@ pub struct PrismCastNativeApp {
     pub filter_channel_id: Option<String>,
     /// Janela "Propriedades avançadas de áudio" (mixer → engrenagem ou paleta de comandos).
     pub audio_advanced_open: bool,
+    /// Diálogos e janela de troca de Perfil / Coleção de cenas.
+    pub profiles_ui: panels::profiles_menu::ProfilesUi,
 
     pub picker: SourcePickerModal,
     pub palette: palette::CommandPalette,
@@ -319,6 +321,7 @@ impl PrismCastNativeApp {
             selected_item_id,
             filter_channel_id: None,
             audio_advanced_open: false,
+            profiles_ui: Default::default(),
             picker: SourcePickerModal::default(),
             palette: palette::CommandPalette::default(),
             stage_interaction: StageInteraction::default(),
@@ -848,6 +851,20 @@ impl PrismCastNativeApp {
             A::OpenAudioAdvanced,
         ));
         v.push(c(
+            tr("Trocar perfil…").into(),
+            tr("Perfil"),
+            Icon::Sliders,
+            None,
+            A::SwitchProfile,
+        ));
+        v.push(c(
+            tr("Trocar coleção de cenas…").into(),
+            tr("Perfil"),
+            Icon::Layers,
+            None,
+            A::SwitchCollection,
+        ));
+        v.push(c(
             tr("Desfazer").into(),
             tr("Edição"),
             Icon::Undo,
@@ -924,6 +941,12 @@ impl PrismCastNativeApp {
             A::OpenProjector(kind) => self.open_projector(kind, None),
             A::OpenStats => self.stats_open = true,
             A::OpenAudioAdvanced => self.audio_advanced_open = true,
+            A::SwitchProfile => {
+                self.profiles_ui.switcher = Some(panels::profiles_menu::LibraryTarget::Profile)
+            }
+            A::SwitchCollection => {
+                self.profiles_ui.switcher = Some(panels::profiles_menu::LibraryTarget::Collection)
+            }
         }
     }
 
@@ -2004,6 +2027,7 @@ impl eframe::App for PrismCastNativeApp {
 
         // Projetores, Multiview e Estatísticas (janelas próprias)
         panels::show_projectors(self, &ctx);
+        panels::show_profile_windows(self, &ctx);
 
         // Toast flutuante glassmorphism
         if let Some(toast) = self.toast.clone() {

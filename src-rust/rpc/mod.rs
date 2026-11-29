@@ -887,7 +887,10 @@ impl AppEngine {
     /// Aplica um patch parcial nas configurações, propaga mudanças para todos os
     /// subsistemas nativos (áudio, compositor/transições, GPU zero-copy, ABR, câmera virtual,
     /// hotkeys, multichat) e emite `settings:changed` + diffs `ObsEvent`.
-    async fn apply_settings_patch_internal(&self, patch: Value) -> (AppSettings, AppSettings) {
+    pub(crate) async fn apply_settings_patch_internal(
+        &self,
+        patch: Value,
+    ) -> (AppSettings, AppSettings) {
         let prev = self.store.snapshot();
         let next = self.store.apply_patch(patch);
 
@@ -1184,6 +1187,16 @@ impl AppEngine {
             "chat_is_popout_open" => Value::Bool(false),
 
             // ------------------------------------------------ Settings & Sistema
+            "profiles.list" | "profiles_list" | "profiles.create" | "profiles_create"
+            | "profiles.rename" | "profiles_rename" | "profiles.delete" | "profiles_delete"
+            | "profiles.switch" | "profiles_switch" | "profiles.export" | "profiles_export"
+            | "profiles.import" | "profiles_import" | "collections.list" | "collections_list"
+            | "collections.create" | "collections_create" | "collections.rename"
+            | "collections_rename" | "collections.delete" | "collections_delete"
+            | "collections.switch" | "collections_switch" | "collections.export"
+            | "collections_export" | "collections.import" | "collections_import" => {
+                self.profile_command(method, params).await
+            }
             "settings.get" | "settings_get" => {
                 serde_json::to_value(self.store.snapshot()).unwrap_or(Value::Null)
             }
@@ -1389,7 +1402,8 @@ impl AppEngine {
                 match validate_stream_key(dest.platform, raw_key) {
                     Err(e) => json!({ "ok": false, "error": e }),
                     Ok(None) => {
-                        let _ = self.store.set_secret(&stream_key_secret(id), None);
+                        let pid = self.store.active_profile_id();
+                        let _ = self.store.set_secret(&stream_key_secret(&pid, id), None);
                         let next = self.store.update_destination(id, |d| {
                             d.has_key = false;
                             d.enabled = false;
@@ -1398,9 +1412,10 @@ impl AppEngine {
                         json!({ "ok": true })
                     }
                     Ok(Some(clean_key)) => {
+                        let pid = self.store.active_profile_id();
                         if let Err(e) = self
                             .store
-                            .set_secret(&stream_key_secret(id), Some(&clean_key))
+                            .set_secret(&stream_key_secret(&pid, id), Some(&clean_key))
                         {
                             return json!({ "ok": false, "error": e });
                         }
@@ -1415,7 +1430,8 @@ impl AppEngine {
             }
             "destinations.unlink" | "dest_unlink" => {
                 let id = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                let _ = self.store.set_secret(&stream_key_secret(id), None);
+                let pid = self.store.active_profile_id();
+                let _ = self.store.set_secret(&stream_key_secret(&pid, id), None);
                 let _ = self.store.set_secret(&twitch_refresh_secret(id), None);
                 self.twitch_api.clear_cached_token().await;
                 let next = self.store.update_destination(id, |d| {
@@ -1433,6 +1449,8 @@ impl AppEngine {
                     .unwrap_or("twitch-main")
                     .to_string();
                 let custom_cid = self.store.snapshot().twitch_client_id;
+                // A chave pertence ao perfil ativo no momento em que o login começou.
+                let pid = self.store.active_profile_id();
                 let eng = self.clone();
                 tokio::spawn(async move {
                     let res = eng
@@ -1444,7 +1462,7 @@ impl AppEngine {
                     if let Ok(outcome) = res {
                         let _ = eng
                             .store
-                            .set_secret(&stream_key_secret(&id), Some(&outcome.stream_key));
+                            .set_secret(&stream_key_secret(&pid, &id), Some(&outcome.stream_key));
                         if let Some(ref rt) = outcome.refresh_token {
                             let _ = eng.store.set_secret(&twitch_refresh_secret(&id), Some(rt));
                         }
@@ -2211,7 +2229,7 @@ impl AppEngine {
                     .destinations
                     .into_iter()
                     .map(|d| {
-                        let key = self.store.get_secret(&stream_key_secret(&d.id));
+                        let key = self.store.destination_stream_key(&d.id);
                         (d, key)
                     })
                     .collect();

@@ -6,6 +6,7 @@
 //! - `SecretVault`: DPAPI (`CryptProtectData`/`CryptUnprotectData`) no Windows e
 //!   `keyring` (com fallback arquivo `0o600`) no Linux/macOS.
 
+use crate::profiles::ProfileLibrary;
 use crate::protocol::{
     AppSettings, AudioChannel, AudioChannelKind, AudioFilters, AudioMixerSettings,
     CanvasOrientation, Destination, MultistreamTarget, PlatformId, Scene, SceneItem,
@@ -35,7 +36,13 @@ const DEMO_SCENE_IDS: &[&str] = &[
     "scene-ending",
 ];
 
-pub fn stream_key_secret(destination_id: &str) -> String {
+/// Chave do cofre da transmissão de um destino dentro de um perfil (`profile_id:destination_id`).
+pub fn stream_key_secret(profile_id: &str, destination_id: &str) -> String {
+    format!("streamKey:{profile_id}:{destination_id}")
+}
+
+/// Formato anterior aos perfis (uma chave por destino). Usado só pela migração.
+pub fn legacy_stream_key_secret(destination_id: &str) -> String {
     format!("streamKey:{destination_id}")
 }
 
@@ -54,7 +61,7 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
     }
@@ -473,7 +480,7 @@ fn migrate_v2_json(raw: &mut Map<String, Value>, vault: &SecretVault) -> bool {
                         .unwrap_or("")
                         .trim();
                     if !key.is_empty() && !is_fake_v2_key(key) {
-                        let _ = vault.set(&stream_key_secret(&dest.id), Some(key));
+                        let _ = vault.set(&legacy_stream_key_secret(&dest.id), Some(key));
                         dest.has_key = true;
                         dest.enabled = t.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
                     }
@@ -673,12 +680,18 @@ pub fn sync_video_fps(prev: Option<&AppSettings>, next: &mut AppSettings) {
     next.studio.fps = (next.video.fps().round() as u32).clamp(1, 240);
 }
 
-fn validate_and_normalize(mut settings: AppSettings, vault: &SecretVault) -> AppSettings {
+fn validate_and_normalize(
+    mut settings: AppSettings,
+    vault: &SecretVault,
+    profile_id: &str,
+) -> AppSettings {
     if settings.destinations.is_empty() {
         settings.destinations = default_destinations();
     } else {
         for dest in &mut settings.destinations {
-            dest.has_key = vault.get(&stream_key_secret(&dest.id)).is_some();
+            dest.has_key = vault
+                .get(&stream_key_secret(profile_id, &dest.id))
+                .is_some();
         }
     }
 
@@ -760,9 +773,11 @@ impl Deref for StoreSnapshot {
 // ------------------------------------------------------------------ SettingsStore
 
 pub struct SettingsStore {
-    path: PathBuf,
-    vault: SecretVault,
-    cached: Mutex<AppSettings>,
+    pub(crate) path: PathBuf,
+    pub(crate) vault: SecretVault,
+    pub(crate) cached: Mutex<AppSettings>,
+    /// Perfis e coleções de cenas (`profiles.rs`).
+    pub(crate) library: ProfileLibrary,
 }
 
 impl SettingsStore {
@@ -786,7 +801,7 @@ impl SettingsStore {
             .ok()
             .or_else(|| fs::read_to_string(&legacy_path).ok());
 
-        let (initial, needs_persist) = match raw_text
+        let (parsed, migrated) = match raw_text
             .as_deref()
             .and_then(|t| serde_json::from_str::<Value>(t).ok())
         {
@@ -794,15 +809,21 @@ impl SettingsStore {
                 let migrated = migrate_v2_json(&mut map, &vault);
                 let parsed = serde_json::from_value::<AppSettings>(Value::Object(map))
                     .unwrap_or_else(|_| fresh_settings());
-                (
-                    validate_and_normalize(parsed, &vault),
-                    migrated || !path.exists(),
-                )
+                (parsed, migrated)
             }
             _ => (fresh_settings(), false),
         };
 
-        if needs_persist {
+        // Perfis e coleções: na primeira execução criam "Padrão" a partir destas configurações;
+        // depois, os arquivos do perfil e da coleção ativos são a fonte da verdade.
+        // Valida antes para que o perfil "Padrão" receba os destinos padrão (ids fixos).
+        let parsed = validate_and_normalize(parsed, &vault, "");
+        let (library, created) = ProfileLibrary::open(&base, &parsed, &vault);
+        let mut initial = parsed;
+        library.overlay(&mut initial);
+        let initial = validate_and_normalize(initial, &vault, &library.active_profile_id());
+
+        if migrated || created || !path.exists() {
             if let Ok(bytes) = serde_json::to_vec_pretty(&initial) {
                 let _ = atomic_write(&path, &bytes);
             }
@@ -812,6 +833,7 @@ impl SettingsStore {
             path,
             vault,
             cached: Mutex::new(initial),
+            library,
         }
     }
 
@@ -836,13 +858,17 @@ impl SettingsStore {
                 if !from_internal {
                     // `hasKey` e `account` são autoridade do motor Rust / cofre.
                     for d in &mut updated.destinations {
-                        d.has_key = self.vault.get(&stream_key_secret(&d.id)).is_some();
+                        d.has_key = self
+                            .vault
+                            .get(&stream_key_secret(&self.library.active_profile_id(), &d.id))
+                            .is_some();
                         if let Some(old) = prev.destinations.iter().find(|p| p.id == d.id) {
                             d.account = old.account.clone();
                         }
                     }
                 }
-                let mut next = validate_and_normalize(updated, &self.vault);
+                let mut next =
+                    validate_and_normalize(updated, &self.vault, &self.library.active_profile_id());
                 sync_video_fps(Some(&prev), &mut next);
                 *guard = next;
             }
@@ -851,6 +877,7 @@ impl SettingsStore {
         if let Ok(bytes) = serde_json::to_vec_pretty(&*guard) {
             let _ = atomic_write(&self.path, &bytes);
         }
+        self.sync_active_files(&guard);
         guard.clone()
     }
 
@@ -862,12 +889,25 @@ impl SettingsStore {
         if let Some(dest) = guard.destinations.iter_mut().find(|d| d.id == id) {
             mutator(dest);
         }
-        let next = validate_and_normalize(guard.clone(), &self.vault);
+        let next = validate_and_normalize(
+            guard.clone(),
+            &self.vault,
+            &self.library.active_profile_id(),
+        );
         *guard = next.clone();
         if let Ok(bytes) = serde_json::to_vec_pretty(&*guard) {
             let _ = atomic_write(&self.path, &bytes);
         }
+        self.sync_active_files(&guard);
         next
+    }
+
+    /// Chave de transmissão de um destino no perfil ativo (cofre).
+    pub fn destination_stream_key(&self, destination_id: &str) -> Option<String> {
+        self.vault.get(&stream_key_secret(
+            &self.library.active_profile_id(),
+            destination_id,
+        ))
     }
 
     pub fn get_secret(&self, name: &str) -> Option<String> {
@@ -885,7 +925,7 @@ impl SettingsStore {
             .destinations
             .into_iter()
             .filter_map(|d| {
-                let key = self.vault.get(&stream_key_secret(&d.id))?;
+                let key = self.destination_stream_key(&d.id)?;
                 Some(MultistreamTarget {
                     id: d.id,
                     provider: d.platform,
@@ -905,7 +945,7 @@ impl SettingsStore {
             .destinations
             .iter()
             .filter_map(|d| {
-                let key = self.vault.get(&stream_key_secret(&d.id))?;
+                let key = self.destination_stream_key(&d.id)?;
                 Some(MultistreamTarget {
                     id: d.id.clone(),
                     provider: d.platform,
@@ -1033,7 +1073,7 @@ mod tests {
         assert!(twitch.has_key);
         assert!(twitch.enabled);
         assert_eq!(
-            store.get_secret(&stream_key_secret(&twitch.id)).as_deref(),
+            store.destination_stream_key(&twitch.id).as_deref(),
             Some("live_123456_realkeyABCDEF123456")
         );
 

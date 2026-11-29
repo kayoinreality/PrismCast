@@ -253,6 +253,20 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             ui.menu_button(tr("Projetores"), |ui| {
                                 projectors::show_projector_menu(app, ui);
                             });
+                            ui.menu_button(tr("Perfil"), |ui| {
+                                profiles_menu::show_library_menu(
+                                    app,
+                                    ui,
+                                    profiles_menu::LibraryTarget::Profile,
+                                );
+                            });
+                            ui.menu_button(tr("Coleção de cenas"), |ui| {
+                                profiles_menu::show_library_menu(
+                                    app,
+                                    ui,
+                                    profiles_menu::LibraryTarget::Collection,
+                                );
+                            });
                         });
                     });
                 });

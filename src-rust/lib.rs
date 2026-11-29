@@ -50,6 +50,7 @@ pub mod native_recorder;
 pub mod native_ui;
 pub mod net;
 pub mod obs_ws;
+pub mod profiles;
 pub mod protocol;
 pub mod recorder;
 pub mod rpc;

@@ -55,6 +55,7 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
     let mut select_scene: Option<String> = None;
     let mut delete_scene: Option<String> = None;
+    let mut duplicate_scene: Option<String> = None;
     let mut start_rename: Option<(String, String)> = None;
     let mut scene_move: Option<(usize, usize)> = None;
     let mut commit_rename = false;
@@ -132,6 +133,12 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         });
                     });
                 reorder.track(idx, &resp);
+                resp.context_menu(|ui| {
+                    if ui.button(tr("Duplicar cena")).clicked() {
+                        duplicate_scene = Some(scene.id.clone());
+                        ui.close();
+                    }
+                });
                 if resp.clicked() {
                     select_scene = Some(scene.id.clone());
                 }
@@ -220,6 +227,10 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         app.select_scene(id);
     }
 
+    if let Some(id) = duplicate_scene {
+        duplicate_scene_in_place(app, &id);
+    }
+
     if let Some(id) = delete_scene {
         app.push_undo();
         app.settings.scenes.scenes.retain(|s| s.id != id);
@@ -262,6 +273,28 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 enum SourceRow {
     Group(SceneGroup),
     Item { idx: usize, indent: bool },
+}
+
+/// Cópia profunda da cena `id` logo após a original: ids novos para a cena e os itens, e
+/// grupos reassociados (`remap_for_duplicate`). A cópia não fica ativa.
+fn duplicate_scene_in_place(app: &mut PrismCastNativeApp, id: &str) {
+    let Some(pos) = app.settings.scenes.scenes.iter().position(|s| s.id == id) else {
+        return;
+    };
+    app.push_undo();
+    let mut copy = app.settings.scenes.scenes[pos].clone();
+    copy.id = format!("scene-{}", Uuid::new_v4());
+    copy.name = crate::native_ui::i18n::pick(
+        format!("{} (cópia)", copy.name),
+        format!("{} (copy)", copy.name),
+    );
+    copy.created_at = crate::native_ui::now_ms();
+    for item in &mut copy.items {
+        item.id = format!("item-{}", Uuid::new_v4());
+    }
+    crate::scene_groups::remap_for_duplicate(&mut copy);
+    app.settings.scenes.scenes.insert(pos + 1, copy);
+    app.persist_scenes();
 }
 
 pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {

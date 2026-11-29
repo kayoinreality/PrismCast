@@ -17,6 +17,7 @@ mod chrome;
 mod docks;
 mod inspector;
 mod onboarding;
+pub(crate) mod profiles_menu;
 pub(crate) mod projectors;
 mod screens;
 mod settings_audio;
@@ -34,6 +35,7 @@ use docks::*;
 #[allow(unused_imports)]
 use inspector::*;
 pub(crate) use onboarding::show_onboarding;
+pub(crate) use profiles_menu::show_profile_windows;
 pub(crate) use projectors::show_projectors;
 pub(crate) use screens::{
     show_destinations_screen, show_lan_screen, show_settings_screen, show_widgets_screen,
