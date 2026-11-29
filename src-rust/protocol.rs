@@ -2903,9 +2903,18 @@ mod audio_output_serde_tests {
 
     #[test]
     fn channel_layout_uses_obs_style_names() {
-        assert_eq!(serde_json::to_value(ChannelLayout::FivePointOne).unwrap(), "5.1");
-        assert_eq!(serde_json::to_value(ChannelLayout::SevenPointOne).unwrap(), "7.1");
-        assert_eq!(serde_json::to_value(ChannelLayout::Stereo).unwrap(), "stereo");
+        assert_eq!(
+            serde_json::to_value(ChannelLayout::FivePointOne).unwrap(),
+            "5.1"
+        );
+        assert_eq!(
+            serde_json::to_value(ChannelLayout::SevenPointOne).unwrap(),
+            "7.1"
+        );
+        assert_eq!(
+            serde_json::to_value(ChannelLayout::Stereo).unwrap(),
+            "stereo"
+        );
         let mut a = AudioOutputSettings {
             sample_rate: 32_000,
             ..Default::default()
