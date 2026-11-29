@@ -1,4 +1,5 @@
-use crate::protocol::RecorderStatus;
+use crate::multistream::resolve_ffmpeg_bin;
+use crate::protocol::{RecorderStatus, RecordingFormat};
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -41,22 +42,22 @@ pub fn unique_timestamp_stamp() -> String {
         .to_string()
 }
 
-/// Remuxa um `.webm` para `.mp4` (cópia de vídeo sem re-encode + áudio AAC `+faststart`).
-/// Só remove o `.webm` original se o FFmpeg terminar com exit code 0 e o `.mp4` existir com tamanho > 0.
-/// Retorna o caminho final real (`.mp4` em sucesso, `.webm` em caso de falha ou ausência de FFmpeg).
-pub async fn remux_to_mp4(webm_path: PathBuf, ffmpeg_path: Option<String>) -> PathBuf {
-    let mp4_path = webm_path.with_extension("mp4");
-    let bin = ffmpeg_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("ffmpeg")
-        .to_string();
+/// Extensão final do arquivo gravado para cada formato escolhido nas configurações.
+pub fn recording_extension(format: RecordingFormat) -> &'static str {
+    match format {
+        RecordingFormat::Mp4 => "mp4",
+        RecordingFormat::Mkv => "mkv",
+        RecordingFormat::Mov => "mov",
+        RecordingFormat::Webm => "webm",
+    }
+}
 
-    let mut cmd = Command::new(&bin);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
-        .arg(&webm_path)
-        .args([
+/// Monta os argumentos do FFmpeg para converter `input` (WebM) em `output`.
+/// MP4/MOV: vídeo copiado sem re-encode + áudio AAC `+faststart`. MKV: cópia total.
+/// WebM não precisa de conversão e devolve vetor vazio.
+pub fn remux_args(input: &Path, output: &Path, format: RecordingFormat) -> Vec<String> {
+    let codec_args: &[&str] = match format {
+        RecordingFormat::Mp4 | RecordingFormat::Mov => &[
             "-c:v",
             "copy",
             "-c:a",
@@ -65,8 +66,39 @@ pub async fn remux_to_mp4(webm_path: PathBuf, ffmpeg_path: Option<String>) -> Pa
             "160k",
             "-movflags",
             "+faststart",
-        ])
-        .arg(&mp4_path)
+        ],
+        RecordingFormat::Mkv => &["-c", "copy"],
+        RecordingFormat::Webm => return Vec::new(),
+    };
+    let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y", "-i"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    args.push(input.to_string_lossy().into_owned());
+    args.extend(codec_args.iter().map(|s| s.to_string()));
+    args.push(output.to_string_lossy().into_owned());
+    args
+}
+
+/// Converte o `.webm` gravado para o formato escolhido.
+/// - WebM: devolve o próprio caminho, sem FFmpeg.
+/// - Demais formatos: só remove o `.webm` se o FFmpeg terminar com sucesso e o arquivo novo tiver tamanho > 0.
+///
+/// Em falha, mantém o `.webm` e devolve `Err((webm, motivo))` com uma explicação em português.
+pub async fn remux_recording(
+    webm_path: PathBuf,
+    format: RecordingFormat,
+    ffmpeg_path: Option<String>,
+) -> Result<PathBuf, (PathBuf, String)> {
+    if format == RecordingFormat::Webm {
+        return Ok(webm_path);
+    }
+    let out_path = webm_path.with_extension(recording_extension(format));
+    let bin = resolve_ffmpeg_bin(ffmpeg_path.as_deref());
+    let args = remux_args(&webm_path, &out_path, format);
+
+    let mut cmd = Command::new(&bin);
+    cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -77,19 +109,34 @@ pub async fn remux_to_mp4(webm_path: PathBuf, ffmpeg_path: Option<String>) -> Pa
 
     match cmd.status().await {
         Ok(st) if st.success() => {
-            let valid_mp4 = fs::metadata(&mp4_path)
-                .map(|m| m.len() > 0)
-                .unwrap_or(false);
-            if valid_mp4 {
+            let valid = fs::metadata(&out_path).map(|m| m.len() > 0).unwrap_or(false);
+            if valid {
                 let _ = fs::remove_file(&webm_path);
-                return mp4_path;
+                return Ok(out_path);
             }
-            let _ = fs::remove_file(&mp4_path);
-            webm_path
+            let _ = fs::remove_file(&out_path);
+            Err((
+                webm_path,
+                "o FFmpeg não gerou um arquivo válido".to_string(),
+            ))
         }
-        _ => {
-            let _ = fs::remove_file(&mp4_path);
-            webm_path
+        Ok(_) => {
+            let _ = fs::remove_file(&out_path);
+            Err((
+                webm_path,
+                "o FFmpeg não conseguiu converter o arquivo".to_string(),
+            ))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err((
+            webm_path,
+            "FFmpeg não encontrado".to_string(),
+        )),
+        Err(_) => {
+            let _ = fs::remove_file(&out_path);
+            Err((
+                webm_path,
+                "o FFmpeg não conseguiu converter o arquivo".to_string(),
+            ))
         }
     }
 }
@@ -431,6 +478,51 @@ mod tests {
         ));
         let _ = fs::create_dir_all(&p);
         p
+    }
+
+    #[test]
+    fn remux_args_mp4_and_mov_copy_video_and_encode_audio_aac() {
+        let input = Path::new("/tmp/a.webm");
+        let output = Path::new("/tmp/a.mp4");
+        let args = remux_args(input, output, RecordingFormat::Mp4);
+        assert!(args.windows(2).any(|w| w == ["-c:v", "copy"]));
+        assert!(args.windows(2).any(|w| w == ["-c:a", "aac"]));
+        assert!(args.windows(2).any(|w| w == ["-movflags", "+faststart"]));
+        assert_eq!(args.last().map(String::as_str), Some("/tmp/a.mp4"));
+        assert!(args.windows(2).any(|w| w == ["-i", "/tmp/a.webm"]));
+
+        let mov = remux_args(input, Path::new("/tmp/a.mov"), RecordingFormat::Mov);
+        assert_eq!(mov[..mov.len() - 1], args[..args.len() - 1]);
+    }
+
+    #[test]
+    fn remux_args_mkv_is_plain_stream_copy() {
+        let args = remux_args(
+            Path::new("/tmp/a.webm"),
+            Path::new("/tmp/a.mkv"),
+            RecordingFormat::Mkv,
+        );
+        assert!(args.windows(2).any(|w| w == ["-c", "copy"]));
+        assert!(!args.iter().any(|a| a == "aac" || a == "-movflags"));
+        assert_eq!(args.last().map(String::as_str), Some("/tmp/a.mkv"));
+    }
+
+    #[test]
+    fn remux_args_webm_needs_no_conversion() {
+        assert!(remux_args(
+            Path::new("/tmp/a.webm"),
+            Path::new("/tmp/a.webm"),
+            RecordingFormat::Webm
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn recording_extension_matches_format() {
+        assert_eq!(recording_extension(RecordingFormat::Mp4), "mp4");
+        assert_eq!(recording_extension(RecordingFormat::Mkv), "mkv");
+        assert_eq!(recording_extension(RecordingFormat::Mov), "mov");
+        assert_eq!(recording_extension(RecordingFormat::Webm), "webm");
     }
 
     #[test]

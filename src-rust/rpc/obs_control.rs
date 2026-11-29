@@ -623,12 +623,29 @@ impl ObsControlHost for AppEngine {
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned());
             if let Some(webm) = finished_path {
-                let ffmpeg = self.store.snapshot().ffmpeg_path;
+                let snap = self.store.snapshot();
+                let (ffmpeg, format) = (snap.ffmpeg_path, snap.recording.format);
                 let rec_ref = self.recorder.clone();
                 let evt_tx = self.evt_tx.clone();
                 let obs_tx = self.obs_event_tx.clone();
                 tokio::spawn(async move {
-                    let final_path = remux_to_mp4(webm, ffmpeg).await;
+                    let final_path = match remux_recording(webm, format, ffmpeg).await {
+                        Ok(p) => p,
+                        Err((p, message)) => {
+                            let notice = RecorderNotice {
+                                message,
+                                is_error: true,
+                                path: p.to_string_lossy().into_owned(),
+                            };
+                            if let Ok(val) = serde_json::to_value(&notice) {
+                                let _ = evt_tx.send(RpcEvent {
+                                    event: "recorder:notice".to_string(),
+                                    payload: val,
+                                });
+                            }
+                            p
+                        }
+                    };
                     let st = {
                         let mut g = rec_ref.lock().unwrap_or_else(|e| e.into_inner());
                         g.mark_saved_replay_path(final_path);
@@ -718,8 +735,22 @@ impl ObsControlHost for AppEngine {
             };
             match save_res {
                 Ok((webm_path, _)) => {
-                    let ffmpeg = self.store.snapshot().ffmpeg_path;
-                    let final_path = remux_to_mp4(webm_path, ffmpeg).await;
+                    let snap = self.store.snapshot();
+                    let (ffmpeg, format) = (snap.ffmpeg_path, snap.recording.format);
+                    let final_path = match remux_recording(webm_path, format, ffmpeg).await {
+                        Ok(p) => p,
+                        Err((p, message)) => {
+                            self.emit_serializable(
+                                "recorder:notice",
+                                &RecorderNotice {
+                                    message,
+                                    is_error: true,
+                                    path: p.to_string_lossy().into_owned(),
+                                },
+                            );
+                            p
+                        }
+                    };
                     let status = {
                         let mut guard = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
                         guard.mark_saved_replay_path(final_path.clone());

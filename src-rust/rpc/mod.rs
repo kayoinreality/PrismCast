@@ -37,11 +37,11 @@ use crate::obs_ws::{
 use crate::protocol::{
     AppSettings, AudioChannel, CanvasOrientation, Destination, ExternalControlStatus,
     GpuPipelineStatus, HostToViewer, HotkeyAction, HotkeyBindings, KitConfig, LiveInfo,
-    MultiChatEvent, PlatformId, Scene, SourceKind, TelemetryStats, TransitionType,
+    MultiChatEvent, PlatformId, RecorderNotice, Scene, SourceKind, TelemetryStats, TransitionType,
     TwitchLoginState, UpdateState, ViewerToHost, MAX_DB, MAX_VIEWERS, MIN_DB, RUST_RPC_PORT,
     SIGNALING_PORT,
 };
-use crate::recorder::{remux_to_mp4, RecorderEngine};
+use crate::recorder::{remux_recording, RecorderEngine};
 use crate::rtc_host::{apply_codec_preference, prefer_opus_stereo, RtcHostState};
 use crate::signaling::{
     HostSessionConfig, SignalingClient, SignalingServer, ViewerClosedReason, ViewerConnectOutcome,
@@ -2036,11 +2036,25 @@ impl AppEngine {
                     .stop_recording_with_path();
                 self.emit_serializable("recorder:status", &status);
                 if let Some(webm) = finished_path {
-                    let ffmpeg = self.store.snapshot().ffmpeg_path;
+                    let snap = self.store.snapshot();
+                    let (ffmpeg, format) = (snap.ffmpeg_path, snap.recording.format);
                     let rec_ref = self.recorder.clone();
                     let eng = self.clone();
                     tokio::spawn(async move {
-                        let final_path = remux_to_mp4(webm, ffmpeg).await;
+                        let final_path = match remux_recording(webm, format, ffmpeg).await {
+                            Ok(p) => p,
+                            Err((p, message)) => {
+                                eng.emit_serializable(
+                                    "recorder:notice",
+                                    &RecorderNotice {
+                                        message,
+                                        is_error: true,
+                                        path: p.to_string_lossy().into_owned(),
+                                    },
+                                );
+                                p
+                            }
+                        };
                         let st = {
                             let mut g = rec_ref.lock().unwrap_or_else(|e| e.into_inner());
                             g.mark_saved_replay_path(final_path);
@@ -2091,8 +2105,22 @@ impl AppEngine {
                 };
                 match save_res {
                     Ok((webm_path, _)) => {
-                        let ffmpeg = self.store.snapshot().ffmpeg_path;
-                        let final_path = remux_to_mp4(webm_path, ffmpeg).await;
+                        let snap = self.store.snapshot();
+                        let (ffmpeg, format) = (snap.ffmpeg_path, snap.recording.format);
+                        let final_path = match remux_recording(webm_path, format, ffmpeg).await {
+                            Ok(p) => p,
+                            Err((p, message)) => {
+                                self.emit_serializable(
+                                    "recorder:notice",
+                                    &RecorderNotice {
+                                        message,
+                                        is_error: true,
+                                        path: p.to_string_lossy().into_owned(),
+                                    },
+                                );
+                                p
+                            }
+                        };
                         let status = {
                             let mut guard = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
                             guard.mark_saved_replay_path(final_path.clone());

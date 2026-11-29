@@ -1389,6 +1389,15 @@ pub struct RecorderStatus {
     pub replaySavedPath: Option<String>,
 }
 
+/// Aviso do gravador emitido como `recorder:notice` (ex.: falha ao converter para o formato escolhido).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecorderNotice {
+    pub message: String,
+    pub is_error: bool,
+    pub path: String,
+}
+
 // ------------------------------------------------------------------ Chat & Multichat (Twitch, YouTube, Kick)
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
