@@ -341,6 +341,7 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
         let mut vcam_frame: Option<(CanvasOrientation, u32, u32, Vec<u8>)> = None;
         let mut stream_frame_h: Option<Vec<u8>> = None;
         let mut stream_frame_v: Option<Vec<u8>> = None;
+        let mut record_frame: Option<Vec<u8>> = None;
 
         let vcam_req = engine.virtual_cam.lock().ok().and_then(|vc| {
             if vc.is_active() {
@@ -358,6 +359,13 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
                 None
             }
         });
+
+        // Gravação nativa: só o programa horizontal é gravado.
+        let record_req = engine
+            .native_recorder
+            .try_lock()
+            .map(|r| r.is_active())
+            .unwrap_or(false);
 
         if let (Ok(cm), Ok(mut comp)) = (engine.capture.lock(), engine.compositor.lock()) {
             comp.tick(&cm, ts_ms, None);
@@ -406,6 +414,10 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
                     stream_frame_v = Some(comp.vertical.bgra.clone());
                 }
             }
+
+            if record_req {
+                record_frame = Some(comp.program.bgra.clone());
+            }
         }
 
         previews.seq.store(frame_seq, Ordering::Release);
@@ -414,6 +426,11 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
         if let Some((_orient, w, h, bgra)) = vcam_frame {
             if let Ok(mut vc) = engine.virtual_cam.lock() {
                 let _ = vc.push_frame_bgra(w, h, &bgra);
+            }
+        }
+        if let Some(bgra) = record_frame {
+            if let Ok(nr) = engine.native_recorder.try_lock() {
+                nr.push_frame(&bgra);
             }
         }
         if stream_frame_h.is_some() || stream_frame_v.is_some() {

@@ -25,6 +25,7 @@ use crate::hotkeys::{detect_conflicts, HotkeyManager};
 use crate::kit;
 use crate::multichat::MultiChatHub;
 use crate::multistream::MultistreamEngine;
+use crate::native_recorder::{NativeRecorder, NativeRecorderConfig};
 use crate::net;
 use crate::obs_ws::{
     audio_channel_kind_to_obs_input_kind, obs_name_to_transition_type,
@@ -162,6 +163,8 @@ pub struct AppEngine {
     pub multichat: Arc<MultiChatHub>,
     pub multistream: Arc<AsyncMutex<MultistreamEngine>>,
     pub recorder: Arc<Mutex<RecorderEngine>>,
+    /// Gravador nativo (FFmpeg direto no arquivo final) alimentado pelo compositor.
+    pub native_recorder: Arc<AsyncMutex<NativeRecorder>>,
     pub audio_mixer: Arc<Mutex<AudioMixerEngine>>,
     pub audio_runtime: Arc<AudioRuntime>,
     pub capture: Arc<Mutex<CaptureManager>>,
@@ -282,6 +285,7 @@ impl AppEngine {
             multichat,
             multistream: Arc::new(AsyncMutex::new(multistream)),
             recorder: Arc::new(Mutex::new(recorder)),
+            native_recorder: Arc::new(AsyncMutex::new(NativeRecorder::new())),
             audio_mixer,
             audio_runtime,
             capture: Arc::new(Mutex::new(capture)),
@@ -330,6 +334,10 @@ impl AppEngine {
                                 ms.push_native_audio_pcm(&pcm);
                             }
                         };
+                        let rec_guard = eng.native_recorder.try_lock();
+                        if let Ok(nr) = rec_guard {
+                            nr.push_pcm(&pcm);
+                        }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
@@ -473,11 +481,7 @@ impl AppEngine {
                     if let Some(st) = live_status {
                         eng.emit_serializable("multistream:status", &st);
                     }
-                    let rec = eng
-                        .recorder
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .status();
+                    let rec = eng.recorder_status_snapshot().await;
                     if rec.recording || rec.replayBufferActive {
                         eng.emit_serializable("recorder:status", &rec);
                     }
@@ -612,6 +616,60 @@ impl AppEngine {
             .status(&backend, &adapter, &driver)
     }
 
+    /// Status do gravador para a UI: o Replay Buffer (`RecorderEngine`) com a gravação nativa
+    /// sobreposta quando ela está ativa.
+    pub async fn recorder_status_snapshot(&self) -> crate::protocol::RecorderStatus {
+        let mut st = self
+            .recorder
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .status();
+        let native = self.native_recorder.lock().await.status();
+        if native.recording {
+            st.recording = true;
+            st.recordingPath = native.path.map(|p| p.to_string_lossy().into_owned());
+            st.recordingDurationSec = native.elapsed_sec;
+        }
+        st
+    }
+
+    /// Dimensões e fps atuais para uma nova gravação nativa, com o encoder já detectado.
+    async fn native_recording_config(&self) -> Result<NativeRecorderConfig, String> {
+        let snap = self.store.snapshot();
+        let (width, height) = {
+            let comp = self.compositor.lock().unwrap_or_else(|e| e.into_inner());
+            (comp.program.width, comp.program.height)
+        };
+        let detected = {
+            let mut ms = self.multistream.lock().await;
+            if ms.detected_encoder().is_empty() {
+                ms.refresh_probe().await;
+            }
+            ms.detected_encoder().to_string()
+        };
+        let encoder = if snap.recording.use_stream_encoder {
+            snap.stream_encoder.clone()
+        } else {
+            snap.recording.encoder.clone()
+        };
+        let output_dir = self
+            .recorder
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .recording_dir()
+            .to_path_buf();
+        Ok(NativeRecorderConfig {
+            output_dir,
+            format: snap.recording.format,
+            encoder,
+            detected_encoder: detected,
+            ffmpeg_path: snap.ffmpeg_path.clone(),
+            width,
+            height,
+            fps: snap.studio.fps,
+        })
+    }
+
     pub fn is_busy(&self) -> bool {
         let rec_active = self
             .recorder
@@ -619,12 +677,17 @@ impl AppEngine {
             .unwrap_or_else(|e| e.into_inner())
             .status()
             .recording;
+        let native_rec_active = self
+            .native_recorder
+            .try_lock()
+            .map(|r| r.is_active())
+            .unwrap_or(false);
         let ms_active = self
             .multistream
             .try_lock()
             .map(|m| m.engine_status().active)
             .unwrap_or(false);
-        rec_active || ms_active
+        rec_active || native_rec_active || ms_active
     }
 
     pub async fn collect_telemetry(&self) -> TelemetryStats {
@@ -645,11 +708,7 @@ impl AppEngine {
             .unwrap_or_else(|e| e.into_inner())
             .telemetry();
         let gpu_st = self.gpu_pipeline_status();
-        let rec_status = self
-            .recorder
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .status();
+        let rec_status = self.recorder_status_snapshot().await;
         let muted_speaking = self
             .audio_mixer
             .lock()
@@ -2021,63 +2080,84 @@ impl AppEngine {
 
             // ------------------------------------------------ Recorder & Replay Buffer (sem deadlock!)
             "recorder.status" | "recorder_status" => {
-                let st = self
-                    .recorder
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .status();
+                let st = self.recorder_status_snapshot().await;
                 serde_json::to_value(st).unwrap_or(Value::Null)
             }
             "recorder.start" | "recorder_start" => {
-                let res = self
-                    .recorder
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .start_recording();
+                let cfg = match self.native_recording_config().await {
+                    Ok(cfg) => cfg,
+                    Err(error) => {
+                        self.emit_serializable(
+                            "recorder:notice",
+                            &RecorderNotice {
+                                message: error.clone(),
+                                is_error: true,
+                                path: String::new(),
+                            },
+                        );
+                        return json!({ "ok": false, "error": error });
+                    }
+                };
+                let res = self.native_recorder.lock().await.start(cfg).await;
                 match res {
-                    Ok(status) => {
+                    Ok(_) => {
+                        let status = self.recorder_status_snapshot().await;
                         self.emit_serializable("recorder:status", &status);
                         json!({ "ok": true, "status": status })
                     }
-                    Err(error) => json!({ "ok": false, "error": error }),
+                    Err(error) => {
+                        self.emit_serializable(
+                            "recorder:notice",
+                            &RecorderNotice {
+                                message: error.clone(),
+                                is_error: true,
+                                path: String::new(),
+                            },
+                        );
+                        json!({ "ok": false, "error": error })
+                    }
                 }
             }
             "recorder.stop" | "recorder_stop" => {
-                let (status, finished_path) = self
-                    .recorder
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .stop_recording_with_path();
+                // O lock é solto antes de esperar o FFmpeg finalizar (até 15 s).
+                let session = self.native_recorder.lock().await.take_session();
+                let Some(session) = session else {
+                    let status = self.recorder_status_snapshot().await;
+                    return serde_json::to_value(status).unwrap_or(Value::Null);
+                };
+                let path = session.path().to_path_buf();
+                let status = self.recorder_status_snapshot().await;
                 self.emit_serializable("recorder:status", &status);
-                if let Some(webm) = finished_path {
-                    let snap = self.store.snapshot();
-                    let (ffmpeg, format) = (snap.ffmpeg_path, snap.recording.format);
-                    let rec_ref = self.recorder.clone();
-                    let eng = self.clone();
-                    tokio::spawn(async move {
-                        let final_path = match remux_recording(webm, format, ffmpeg).await {
-                            Ok(p) => p,
-                            Err((p, message)) => {
-                                eng.emit_serializable(
-                                    "recorder:notice",
-                                    &RecorderNotice {
-                                        message,
-                                        is_error: true,
-                                        path: p.to_string_lossy().into_owned(),
-                                    },
-                                );
-                                p
-                            }
-                        };
-                        let st = {
-                            let mut g = rec_ref.lock().unwrap_or_else(|e| e.into_inner());
-                            g.mark_saved_replay_path(final_path);
-                            g.status()
-                        };
-                        eng.emit_serializable("recorder:status", &st);
-                    });
+                match session.finish().await {
+                    Ok(final_path) => {
+                        let name = final_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        self.emit_serializable(
+                            "recorder:notice",
+                            &RecorderNotice {
+                                message: format!("Gravação salva em {name}"),
+                                is_error: false,
+                                path: final_path.to_string_lossy().into_owned(),
+                            },
+                        );
+                        let status = self.recorder_status_snapshot().await;
+                        self.emit_serializable("recorder:status", &status);
+                        serde_json::to_value(status).unwrap_or(Value::Null)
+                    }
+                    Err(message) => {
+                        self.emit_serializable(
+                            "recorder:notice",
+                            &RecorderNotice {
+                                message: message.clone(),
+                                is_error: true,
+                                path: path.to_string_lossy().into_owned(),
+                            },
+                        );
+                        json!({ "ok": false, "error": message })
+                    }
                 }
-                serde_json::to_value(status).unwrap_or(Value::Null)
             }
             "recorder.setReplayBuffer" | "recorder_set_replay" => {
                 let enabled = params
@@ -2395,8 +2475,10 @@ impl AppEngine {
             let _ = ms.stop_async().await;
         }
         {
-            let mut rec = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = rec.stop_recording_with_path();
+            let session = self.native_recorder.lock().await.take_session();
+            if let Some(session) = session {
+                let _ = session.finish().await;
+            }
         }
         self.viewer_client.lock().await.disconnect();
         self.signaling.lock().await.stop().await;

@@ -1448,7 +1448,7 @@ async fn recv_opt_audio(opt: &mut Option<mpsc::Receiver<Vec<u8>>>) -> Option<Vec
 
 /// Abre um socket TCP loopback efêmero (`127.0.0.1:0`) para alimentar áudio PCM f32le 48kHz
 /// diretamente ao FFmpeg de forma 100% portável entre Windows e Linux.
-async fn start_native_audio_bridge(
+pub async fn start_native_audio_bridge(
     input_mode: MultistreamInputMode,
 ) -> (
     Option<String>,
