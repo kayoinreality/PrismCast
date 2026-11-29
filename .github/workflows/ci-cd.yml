@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
 
     steps:
       - name: Baixar o código
@@ -84,11 +84,6 @@ jobs:
       - name: Compilar binários nativos Windows (Release)
         run: cargo build --release --bins
 
-      # FFmpeg LGPL fixado (ver scripts/fetch-ffmpeg.sh). Vai junto do executável no instalador e no zip.
-      - name: Baixar FFmpeg LGPL (Windows x64)
-        shell: bash
-        run: bash scripts/fetch-ffmpeg.sh windows x64 ffmpeg-bundle
-
       - name: Gerar Portable .exe e Instalador NSIS
         shell: pwsh
         run: |
@@ -97,7 +92,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path release-windows | Out-Null
 
           Copy-Item "target/release/prismcast.exe" "release-windows/PrismCast-Studio-$version-windows-x64-portable.exe"
-          Compress-Archive -Path "target/release/prismcast.exe","target/release/prismcast-audio.exe","ffmpeg-bundle/ffmpeg.exe","ffmpeg-bundle/FFMPEG-LICENSE" -DestinationPath "release-windows/PrismCast-Studio-$version-windows-x64-portable.zip" -Force
+          Compress-Archive -Path "target/release/prismcast.exe","target/release/prismcast-audio.exe" -DestinationPath "release-windows/PrismCast-Studio-$version-windows-x64-portable.zip" -Force
 
           $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
           if (-not $makensis -and (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
@@ -141,20 +136,14 @@ jobs:
       - name: Compilar binários nativos Linux (Release)
         run: cargo build --release --bins
 
-      # FFmpeg LGPL fixado (ver scripts/fetch-ffmpeg.sh).
-      - name: Baixar FFmpeg LGPL (Linux x64)
-        run: bash scripts/fetch-ffmpeg.sh linux x64 ffmpeg-bundle
-
       - name: Empacotar .deb e .tar.gz
         run: |
           set -euo pipefail
           VERSION=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
           mkdir -p release-linux
 
-          # Pacote .tar.gz portátil (ffmpeg ao lado do executável)
-          tar -czf "release-linux/PrismCast-Studio-${VERSION}-linux-x64.tar.gz" \
-            -C target/release prismcast prismcast-audio \
-            -C "$PWD/ffmpeg-bundle" ffmpeg FFMPEG-LICENSE
+          # Pacote .tar.gz portátil
+          tar -czf "release-linux/PrismCast-Studio-${VERSION}-linux-x64.tar.gz" -C target/release prismcast prismcast-audio
 
           # Pacote .deb nativo com ícone e atalho de menu
           PKG_DIR="target/deb-pkg"
@@ -166,12 +155,6 @@ jobs:
 
           install -m 755 target/release/prismcast "${PKG_DIR}/usr/bin/prismcast"
           install -m 755 target/release/prismcast-audio "${PKG_DIR}/usr/bin/prismcast-audio"
-          # ffmpeg fica em /usr/lib/prismcast (não em /usr/bin, para não conflitar com o pacote ffmpeg do sistema).
-          # O resolver procura ../lib/prismcast/ffmpeg a partir de /usr/bin.
-          install -d -m 755 "${PKG_DIR}/usr/lib/prismcast" "${PKG_DIR}/usr/share/doc/prismcast-studio"
-          install -m 755 ffmpeg-bundle/ffmpeg "${PKG_DIR}/usr/lib/prismcast/ffmpeg"
-          install -m 644 ffmpeg-bundle/FFMPEG-LICENSE "${PKG_DIR}/usr/share/doc/prismcast-studio/FFMPEG-LICENSE"
-          install -m 644 THIRD_PARTY_NOTICES.md "${PKG_DIR}/usr/share/doc/prismcast-studio/THIRD_PARTY_NOTICES.md"
           install -m 644 build/128x128@2x.png "${PKG_DIR}/usr/share/icons/hicolor/256x256/apps/prismcast.png"
 
           cat > "${PKG_DIR}/usr/share/applications/prismcast-studio.desktop" <<'EOF'
