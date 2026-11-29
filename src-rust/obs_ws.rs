@@ -153,6 +153,9 @@ pub const AVAILABLE_REQUESTS: &[&str] = &[
     "StartRecord",
     "StopRecord",
     "ToggleRecord",
+    "PauseRecord",
+    "ResumeRecord",
+    "ToggleRecordPause",
     "GetReplayBufferStatus",
     "StartReplayBuffer",
     "StopReplayBuffer",
@@ -1034,6 +1037,8 @@ pub trait ObsControlHost: Send + Sync + 'static {
     fn get_record_status(&self) -> ObsFuture<'_, ObsResult<ObsRecordStatus>>;
     fn start_record(&self) -> ObsFuture<'_, ObsResult<()>>;
     fn stop_record(&self) -> ObsFuture<'_, ObsResult<Option<String>>>;
+    fn pause_record(&self) -> ObsFuture<'_, ObsResult<()>>;
+    fn resume_record(&self) -> ObsFuture<'_, ObsResult<()>>;
 
     fn get_replay_buffer_status(&self) -> ObsFuture<'_, ObsResult<ObsReplayBufferStatus>>;
     fn start_replay_buffer(&self) -> ObsFuture<'_, ObsResult<()>>;
@@ -1568,6 +1573,23 @@ async fn dispatch_obs_request(
                 host.start_record().await?;
                 Ok(Some(json!({ "outputActive": true })))
             }
+        }
+        "PauseRecord" => {
+            host.pause_record().await?;
+            Ok(None)
+        }
+        "ResumeRecord" => {
+            host.resume_record().await?;
+            Ok(None)
+        }
+        "ToggleRecordPause" => {
+            let st = host.get_record_status().await?;
+            if st.output_paused {
+                host.resume_record().await?;
+            } else {
+                host.pause_record().await?;
+            }
+            Ok(None)
         }
         "GetReplayBufferStatus" => {
             let st = host.get_replay_buffer_status().await?;
@@ -2743,6 +2765,14 @@ mod tests {
                 self.state.lock().unwrap().recording = false;
                 Ok(Some("/tmp/prismcast-rec.mp4".to_string()))
             })
+        }
+
+        fn pause_record(&self) -> ObsFuture<'_, ObsResult<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn resume_record(&self) -> ObsFuture<'_, ObsResult<()>> {
+            Box::pin(async { Ok(()) })
         }
 
         fn get_replay_buffer_status(&self) -> ObsFuture<'_, ObsResult<ObsReplayBufferStatus>> {

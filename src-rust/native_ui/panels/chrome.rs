@@ -132,7 +132,12 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             }
 
                             let rec_label = if app.recorder.recording {
-                                theme::format_hms(app.recorder.recordingDurationSec)
+                                let time = theme::format_hms(app.recorder.recordingDurationSec);
+                                if app.recorder.paused {
+                                    format!("{} {time}", tr("PAUSADO"))
+                                } else {
+                                    time
+                                }
                             } else {
                                 tr("Gravar").to_string()
                             };
@@ -152,6 +157,35 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             .clicked()
                             {
                                 app.toggle_recording();
+                            }
+
+                            if app.recorder.recording {
+                                let (pause_label, pause_icon, pause_hint) = if app.recorder.paused {
+                                    (
+                                        tr("Retomar"),
+                                        Icon::Record,
+                                        tr("Retoma a gravação em um arquivo novo."),
+                                    )
+                                } else {
+                                    (
+                                        tr("Pausar"),
+                                        Icon::Pause,
+                                        tr("Pausa a gravação; cada trecho vira um arquivo novo."),
+                                    )
+                                };
+                                if theme::button(
+                                    ui,
+                                    pause_label,
+                                    BtnOpts::new(Btn::Secondary)
+                                        .icon(pause_icon)
+                                        .selected(app.recorder.paused)
+                                        .height(32.0),
+                                )
+                                .on_hover_text(pause_hint)
+                                .clicked()
+                                {
+                                    app.toggle_recording_pause();
+                                }
                             }
 
                             if theme::button(

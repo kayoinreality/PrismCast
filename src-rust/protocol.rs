@@ -1139,6 +1139,8 @@ pub struct HotkeyBindings {
     pub save_replay_clip: String,
     pub toggle_vertical_preview: String,
     pub toggle_camera: String,
+    /// Vazio = sem atalho (o padrão de pausa da gravação não é atribuído).
+    pub toggle_pause_recording: String,
 }
 
 impl Default for HotkeyBindings {
@@ -1150,6 +1152,7 @@ impl Default for HotkeyBindings {
             save_replay_clip: "CommandOrControl+Shift+S".to_string(),
             toggle_vertical_preview: "CommandOrControl+Shift+V".to_string(),
             toggle_camera: "CommandOrControl+Shift+C".to_string(),
+            toggle_pause_recording: String::new(),
         }
     }
 }
@@ -1163,6 +1166,7 @@ pub enum HotkeyAction {
     SaveReplayClip,
     ToggleVerticalPreview,
     ToggleCamera,
+    TogglePauseRecording,
 }
 
 impl HotkeyAction {
@@ -1174,6 +1178,7 @@ impl HotkeyAction {
             HotkeyAction::SaveReplayClip => "save-replay-clip",
             HotkeyAction::ToggleVerticalPreview => "toggle-vertical-preview",
             HotkeyAction::ToggleCamera => "toggle-camera",
+            HotkeyAction::TogglePauseRecording => "toggle-pause-recording",
         }
     }
 }
@@ -1390,6 +1395,9 @@ pub struct TelemetryStats {
 #[serde(default, rename_all = "camelCase")]
 pub struct RecorderStatus {
     pub recording: bool,
+    /// Gravação pausada (o arquivo atual está fechado até a retomada).
+    #[serde(default)]
+    pub paused: bool,
     pub recordingPath: Option<String>,
     pub recordingDurationSec: u64,
     pub replayBufferActive: bool,

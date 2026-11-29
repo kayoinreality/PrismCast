@@ -472,6 +472,8 @@ impl RecorderEngine {
 
         RecorderStatus {
             recording: self.recording_writer.is_some(),
+            // A pausa só existe na gravação nativa (ver `native_recorder`).
+            paused: false,
             recordingPath: self
                 .recording_path
                 .as_ref()

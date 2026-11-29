@@ -62,6 +62,30 @@ fn canonical_hotkey_action(name: &str) -> Option<HotkeyAction> {
     }
 }
 
+impl AppEngine {
+    /// Publica o status do gravador após pausar ou retomar e converte o erro para o protocolo OBS.
+    async fn finish_record_control(&self, res: Result<(), String>) -> ObsResult<()> {
+        match res {
+            Ok(()) => {
+                let status = self.recorder_status_snapshot().await;
+                self.emit_serializable("recorder:status", &status);
+                Ok(())
+            }
+            Err(err) => {
+                self.emit_serializable(
+                    "recorder:notice",
+                    &RecorderNotice {
+                        message: err.clone(),
+                        is_error: true,
+                        path: String::new(),
+                    },
+                );
+                Err(ObsRequestError::action_failed(err))
+            }
+        }
+    }
+}
+
 impl ObsControlHost for AppEngine {
     fn get_stats(&self) -> ObsFuture<'_, ObsResult<ObsStats>> {
         Box::pin(async move {
@@ -574,11 +598,25 @@ impl ObsControlHost for AppEngine {
             let st = self.recorder_status_snapshot().await;
             Ok(ObsRecordStatus {
                 output_active: st.recording,
-                output_paused: false,
+                output_paused: st.paused,
                 output_duration_ms: st.recordingDurationSec.saturating_mul(1000),
                 output_bytes: 0,
                 output_path: st.recordingPath,
             })
+        })
+    }
+
+    fn pause_record(&self) -> ObsFuture<'_, ObsResult<()>> {
+        Box::pin(async move {
+            let res = self.native_recorder.lock().await.pause().await;
+            self.finish_record_control(res).await
+        })
+    }
+
+    fn resume_record(&self) -> ObsFuture<'_, ObsResult<()>> {
+        Box::pin(async move {
+            let res = self.native_recorder.lock().await.resume().await;
+            self.finish_record_control(res).await
         })
     }
 
@@ -628,15 +666,21 @@ impl ObsControlHost for AppEngine {
             let status = self.recorder_status_snapshot().await;
             self.emit_serializable("recorder:status", &status);
             match session.finish().await {
-                Ok(final_path) => {
+                Ok(files) => {
+                    let final_path = files.last().cloned().unwrap_or_else(|| path.clone());
                     let name = final_path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
+                    let message = if files.len() > 1 {
+                        format!("Gravação salva em {name} ({} arquivos)", files.len())
+                    } else {
+                        format!("Gravação salva em {name}")
+                    };
                     self.emit_serializable(
                         "recorder:notice",
                         &RecorderNotice {
-                            message: format!("Gravação salva em {name}"),
+                            message,
                             is_error: false,
                             path: final_path.to_string_lossy().into_owned(),
                         },

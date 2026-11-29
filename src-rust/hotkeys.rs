@@ -186,7 +186,7 @@ fn parse_key_vk(raw: &str) -> Option<(u32, String)> {
     Some((mapped.0, mapped.1.to_string()))
 }
 
-pub fn bindings_entries(bindings: &HotkeyBindings) -> [(HotkeyAction, &str); 6] {
+pub fn bindings_entries(bindings: &HotkeyBindings) -> [(HotkeyAction, &str); 7] {
     [
         (
             HotkeyAction::ToggleMicMute,
@@ -209,6 +209,10 @@ pub fn bindings_entries(bindings: &HotkeyBindings) -> [(HotkeyAction, &str); 6] 
             bindings.toggle_vertical_preview.as_str(),
         ),
         (HotkeyAction::ToggleCamera, bindings.toggle_camera.as_str()),
+        (
+            HotkeyAction::TogglePauseRecording,
+            bindings.toggle_pause_recording.as_str(),
+        ),
     ]
 }
 

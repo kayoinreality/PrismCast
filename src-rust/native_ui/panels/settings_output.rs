@@ -633,6 +633,63 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
             ui.add_space(12.0);
 
+            // ---- Nome do arquivo (padrão strftime) com prévia ao vivo
+            field_label(ui, color, tr("Nome do arquivo"));
+            let name_resp = ui.add(
+                egui::TextEdit::singleline(&mut app.settings.recording.filename_pattern)
+                    .desired_width(f32::INFINITY),
+            );
+            if name_resp.changed() {
+                let pattern = app.settings.recording.filename_pattern.clone();
+                app.persist_settings(json!({ "recording": { "filenamePattern": pattern } }));
+            }
+            let preview = crate::native_recorder::preview_file_name(
+                &app.settings.recording.filename_pattern,
+                app.settings.recording.format,
+            );
+            hint(
+                ui,
+                color,
+                tr("Padrão de data e hora: %Y ano, %m mês, %d dia, %H hora, %M minuto, %S segundo. Caracteres inválidos no Windows viram _."),
+            );
+            hint(ui, color, &format!("{} {preview}", tr("Prévia:")));
+
+            ui.add_space(12.0);
+
+            // ---- Divisão da gravação por tempo e/ou por tamanho
+            field_label(ui, color, tr("Dividir a gravação"));
+            ui.horizontal(|ui| {
+                ui.label(tr("Dividir a cada"));
+                let mut minutes = app.settings.recording.split_minutes;
+                if ui
+                    .add(egui::DragValue::new(&mut minutes).range(0..=1440).suffix(" min"))
+                    .changed()
+                {
+                    app.settings.recording.split_minutes = minutes;
+                    app.persist_settings(json!({ "recording": { "splitMinutes": minutes } }));
+                }
+                ui.label(tr("ou a cada"));
+                let mut megabytes = app.settings.recording.split_mb;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut megabytes)
+                            .range(0..=100_000)
+                            .suffix(" MB"),
+                    )
+                    .changed()
+                {
+                    app.settings.recording.split_mb = megabytes;
+                    app.persist_settings(json!({ "recording": { "splitMb": megabytes } }));
+                }
+            });
+            hint(
+                ui,
+                color,
+                tr("0 desliga a divisão. Cada trecho é um arquivo; a divisão acontece em quadros-chave."),
+            );
+
+            ui.add_space(12.0);
+
             // ---- Encoder da gravação (ou o mesmo da transmissão)
             let mut use_stream = app.settings.recording.use_stream_encoder;
             if ui

@@ -925,6 +925,16 @@ impl PrismCastNativeApp {
         self.run_command(cmd, Value::Null, Some(msg.to_string()));
     }
 
+    /// Pausa ou retoma a gravação conforme o estado atual exibido.
+    pub fn toggle_recording_pause(&mut self) {
+        let (cmd, msg) = if self.recorder.paused {
+            ("recorder_resume", tr("Gravação retomada."))
+        } else {
+            ("recorder_pause", tr("Gravação pausada."))
+        };
+        self.run_command(cmd, Value::Null, Some(msg.to_string()));
+    }
+
     pub fn save_replay(&mut self) {
         let engine = self.engine.clone();
         let tx = self.bg_tx.clone();

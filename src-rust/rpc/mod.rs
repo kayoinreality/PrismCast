@@ -628,6 +628,7 @@ impl AppEngine {
         let native = self.native_recorder.lock().await.status();
         if native.recording {
             st.recording = true;
+            st.paused = native.paused;
             st.recordingPath = native.path.map(|p| p.to_string_lossy().into_owned());
             st.recordingDurationSec = native.elapsed_sec;
         }
@@ -659,6 +660,13 @@ impl AppEngine {
             .unwrap_or_else(|e| e.into_inner())
             .recording_dir()
             .to_path_buf();
+        // Limite mínimo de 10 MB: uma divisão menor abriria arquivo novo a cada poucos segundos.
+        let split_mb = snap.recording.split_mb;
+        let split_bytes = if split_mb == 0 {
+            0
+        } else {
+            u64::from(split_mb.max(10)) * 1024 * 1024
+        };
         Ok(NativeRecorderConfig {
             output_dir,
             format: snap.recording.format,
@@ -668,6 +676,9 @@ impl AppEngine {
             width,
             height,
             fps: snap.studio.fps,
+            filename_pattern: snap.recording.filename_pattern.clone(),
+            split_secs: u64::from(snap.recording.split_minutes) * 60,
+            split_bytes,
         })
     }
 
@@ -2151,15 +2162,21 @@ impl AppEngine {
                 let status = self.recorder_status_snapshot().await;
                 self.emit_serializable("recorder:status", &status);
                 match session.finish().await {
-                    Ok(final_path) => {
+                    Ok(files) => {
+                        let final_path = files.last().cloned().unwrap_or_else(|| path.clone());
                         let name = final_path
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_default();
+                        let message = if files.len() > 1 {
+                            format!("Gravação salva em {name} ({} arquivos)", files.len())
+                        } else {
+                            format!("Gravação salva em {name}")
+                        };
                         self.emit_serializable(
                             "recorder:notice",
                             &RecorderNotice {
-                                message: format!("Gravação salva em {name}"),
+                                message,
                                 is_error: false,
                                 path: final_path.to_string_lossy().into_owned(),
                             },
@@ -2178,6 +2195,35 @@ impl AppEngine {
                             },
                         );
                         json!({ "ok": false, "error": message })
+                    }
+                }
+            }
+            "recorder.pause" | "recorder_pause" | "recorder.resume" | "recorder_resume" => {
+                let pausing = matches!(method, "recorder.pause" | "recorder_pause");
+                let res = {
+                    let rec = self.native_recorder.lock().await;
+                    if pausing {
+                        rec.pause().await
+                    } else {
+                        rec.resume().await
+                    }
+                };
+                match res {
+                    Ok(()) => {
+                        let status = self.recorder_status_snapshot().await;
+                        self.emit_serializable("recorder:status", &status);
+                        json!({ "ok": true, "status": status })
+                    }
+                    Err(error) => {
+                        self.emit_serializable(
+                            "recorder:notice",
+                            &RecorderNotice {
+                                message: error.clone(),
+                                is_error: true,
+                                path: String::new(),
+                            },
+                        );
+                        json!({ "ok": false, "error": error })
                     }
                 }
             }
