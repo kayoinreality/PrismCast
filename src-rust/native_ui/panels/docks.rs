@@ -2,6 +2,8 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::native_ui::GroupAction;
+use crate::protocol::SceneGroup;
 
 // ------------------------------------------------------------------ Dock: Cenas
 
@@ -256,6 +258,12 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
 // ------------------------------------------------------------------ Dock: Fontes
 
+/// Linha da lista de fontes: cabeçalho de grupo ou item (com recuo quando pertence a um grupo aberto).
+enum SourceRow {
+    Group(SceneGroup),
+    Item { idx: usize, indent: bool },
+}
+
 pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
     let count = app.editing_scene().map(|s| s.items.len()).unwrap_or(0);
@@ -272,21 +280,66 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         });
     }
 
-    let items_snapshot: Vec<SceneItem> = app
+    let (items_snapshot, groups): (Vec<SceneItem>, Vec<SceneGroup>) = app
         .editing_scene()
         .map(|sc| {
             let mut v = sc.items.clone();
             v.sort_by_key(|it| std::cmp::Reverse(it.transform.z_index));
-            v
+            (v, sc.groups.clone())
         })
         .unwrap_or_default();
+    let group_of = |it: &SceneItem| -> Option<SceneGroup> {
+        let gid = it.group_id.as_deref()?;
+        groups.iter().find(|g| g.id == gid).cloned()
+    };
 
-    let mut select_id: Option<String> = None;
+    // Ordem de exibição: itens soltos e grupos (no lugar do membro mais alto); membros sob o cabeçalho.
+    let mut rows: Vec<SourceRow> = Vec::new();
+    let mut emitted: Vec<String> = Vec::new();
+    for (idx, it) in items_snapshot.iter().enumerate() {
+        match group_of(it) {
+            None => rows.push(SourceRow::Item { idx, indent: false }),
+            Some(g) => {
+                if !emitted.contains(&g.id) {
+                    emitted.push(g.id.clone());
+                    let collapsed = g.collapsed;
+                    let gid = g.id.clone();
+                    rows.push(SourceRow::Group(g));
+                    if !collapsed {
+                        for (j, m) in items_snapshot.iter().enumerate() {
+                            if m.group_id.as_deref() == Some(gid.as_str()) {
+                                rows.push(SourceRow::Item {
+                                    idx: j,
+                                    indent: true,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let selection = app.effective_selection();
+    let members_of = |gid: &str| -> Vec<String> {
+        items_snapshot
+            .iter()
+            .filter(|m| m.group_id.as_deref() == Some(gid))
+            .map(|m| m.id.clone())
+            .collect()
+    };
+    let mut select_id: Option<(String, egui::Modifiers)> = None;
     let mut toggle_vis: Option<String> = None;
     let mut toggle_lock: Option<String> = None;
     let mut remove_id: Option<String> = None;
     let mut move_delta: Option<(String, i32)> = None;
     let mut source_move: Option<(usize, usize)> = None;
+    let mut group_actions: Vec<GroupAction> = Vec::new();
+    let mut begin_rename: Option<(String, String)> = None;
+    let mut ask_delete: Option<String> = None;
+    let mut rename_commit = false;
+    // Ids dos itens (linhas arrastáveis) na ordem exibida.
+    let mut item_rows: Vec<String> = Vec::new();
 
     egui::ScrollArea::vertical()
         .id_salt("sources_scroll")
@@ -303,8 +356,116 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 );
             }
             let mut reorder = theme::ReorderList::default();
-            for (idx, item) in items_snapshot.iter().enumerate() {
-                let selected = app.selected_item_id.as_deref() == Some(item.id.as_str());
+            for row in rows {
+                let (idx, indent) = match row {
+                    SourceRow::Group(g) => {
+                        let members = members_of(&g.id);
+                        let group_selected =
+                            !members.is_empty() && members.iter().all(|m| selection.contains(m));
+                        let renaming = app
+                            .renaming_group
+                            .as_ref()
+                            .is_some_and(|(id, _)| *id == g.id);
+                        let resp = theme::list_row(
+                            ui,
+                            group_selected,
+                            30.0,
+                            Some(prism.palette.accent),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let chev = if g.collapsed {
+                                    Icon::ChevronRight
+                                } else {
+                                    Icon::ChevronDown
+                                };
+                                if theme::icon_button(ui, chev, tr("Expandir / recolher")).clicked()
+                                {
+                                    group_actions.push(GroupAction::ToggleCollapsed(g.id.clone()));
+                                }
+                                let col = if !g.visible {
+                                    prism.palette.text_muted
+                                } else {
+                                    prism.palette.text_secondary
+                                };
+                                theme::icon(ui, Icon::Folder, 15.0, col);
+                                if renaming {
+                                    if let Some((_, buf)) = app.renaming_group.as_mut() {
+                                        let r = ui.add(
+                                            egui::TextEdit::singleline(buf)
+                                                .desired_width(ui.available_width() - 96.0),
+                                        );
+                                        r.request_focus();
+                                        if r.lost_focus() {
+                                            rename_commit = true;
+                                        }
+                                    }
+                                } else {
+                                    ui.label(theme::text(
+                                        ui,
+                                        format!("{} ({})", truncate(&g.name, 18), members.len()),
+                                        12.5,
+                                        if group_selected {
+                                            FontWeight::Medium
+                                        } else {
+                                            FontWeight::Regular
+                                        },
+                                        if !g.visible {
+                                            prism.palette.text_muted
+                                        } else {
+                                            prism.palette.text_primary
+                                        },
+                                    ));
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    if theme::icon_button(
+                                        ui,
+                                        if g.locked { Icon::Lock } else { Icon::Unlock },
+                                        tr("Travar / destravar grupo"),
+                                    )
+                                    .clicked()
+                                    {
+                                        group_actions.push(GroupAction::ToggleLock(g.id.clone()));
+                                    }
+                                    if theme::icon_button(
+                                        ui,
+                                        if g.visible { Icon::Eye } else { Icon::EyeOff },
+                                        tr("Mostrar / ocultar grupo"),
+                                    )
+                                    .clicked()
+                                    {
+                                        group_actions
+                                            .push(GroupAction::ToggleVisible(g.id.clone()));
+                                    }
+                                });
+                            },
+                        );
+                        if resp.clicked() {
+                            group_actions.push(GroupAction::SelectMembers(g.id.clone()));
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button(tr("Renomear grupo")).clicked() {
+                                begin_rename = Some((g.id.clone(), g.name.clone()));
+                                ui.close();
+                            }
+                            if ui.button(tr("Desagrupar")).clicked() {
+                                group_actions.push(GroupAction::Ungroup(g.id.clone()));
+                                ui.close();
+                            }
+                            if ui.button(tr("Remover grupo")).clicked() {
+                                ask_delete = Some(g.id.clone());
+                                ui.close();
+                            }
+                        });
+                        resp.on_hover_text(tr("Clique para selecionar os membros do grupo"));
+                        continue;
+                    }
+                    SourceRow::Item { idx, indent } => (idx, indent),
+                };
+
+                let item = &items_snapshot[idx];
+                let selected = selection.contains(&item.id);
+                let item_group = group_of(item);
                 let status = capture_key_for_item(item)
                     .and_then(|k| app.capture_statuses.get(&k))
                     .copied();
@@ -312,9 +473,13 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     item.source_type,
                     SourceType::ScreenCapture | SourceType::WindowCapture
                 );
+                item_rows.push(item.id.clone());
 
                 let resp = theme::list_row(ui, selected, 32.0, Some(prism.palette.accent), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
+                    if indent {
+                        ui.add_space(16.0);
+                    }
                     let icon_col = if !item.visible {
                         prism.palette.text_muted
                     } else if selected {
@@ -396,10 +561,40 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         }
                     });
                 });
-                reorder.track(idx, &resp);
+                reorder.track(item_rows.len() - 1, &resp);
                 if resp.clicked() {
-                    select_id = Some(item.id.clone());
+                    select_id = Some((item.id.clone(), ui.input(|i| i.modifiers)));
                 }
+                resp.context_menu(|ui| {
+                    if selection.len() >= 2 && ui.button(tr("Agrupar itens selecionados")).clicked()
+                    {
+                        group_actions.push(GroupAction::Create(selection.clone()));
+                        ui.close();
+                    }
+                    if !groups.is_empty() {
+                        ui.menu_button(tr("Mover para o grupo"), |ui| {
+                            for g in &groups {
+                                if item_group.as_ref().is_some_and(|cur| cur.id == g.id) {
+                                    continue;
+                                }
+                                if ui.button(truncate(&g.name, 24)).clicked() {
+                                    group_actions.push(GroupAction::SetItemGroup {
+                                        item_id: item.id.clone(),
+                                        group_id: Some(g.id.clone()),
+                                    });
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                    if item_group.is_some() && ui.button(tr("Remover do grupo")).clicked() {
+                        group_actions.push(GroupAction::SetItemGroup {
+                            item_id: item.id.clone(),
+                            group_id: None,
+                        });
+                        ui.close();
+                    }
+                });
                 resp.on_hover_text(format!(
                     "{} · arraste para mudar a camada",
                     source_type_badge(item.source_type)
@@ -409,23 +604,71 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         });
 
     if let Some((from, to)) = source_move {
-        // A lista exibe a camada mais alta primeiro: reatribui z-index pela nova ordem.
-        let mut order: Vec<String> = items_snapshot.iter().map(|i| i.id.clone()).collect();
-        theme::move_item(&mut order, from, to);
-        app.push_undo();
-        if let Some(sc) = app.editing_scene_mut() {
-            let n = order.len() as i32;
-            for (pos, id) in order.iter().enumerate() {
-                if let Some(it) = sc.items.iter_mut().find(|i| &i.id == id) {
-                    it.transform.z_index = n - 1 - pos as i32;
-                    it.vertical_transform.z_index = n - 1 - pos as i32;
+        // `from`/`to` são índices entre as linhas de itens exibidas (após remover `from`, como `move_item`).
+        // O item é reposicionado na lista visível; na ordem completa ele entra antes do vizinho que
+        // passou a seguí-lo, mantendo os itens ocultos pelo recolhimento de grupos no lugar.
+        if from < item_rows.len() {
+            let moved = item_rows[from].clone();
+            let mut visible_after = item_rows.clone();
+            theme::move_item(&mut visible_after, from, to);
+            let mut order: Vec<String> = items_snapshot.iter().map(|i| i.id.clone()).collect();
+            order.retain(|i| *i != moved);
+            let mpos = visible_after.iter().position(|i| *i == moved).unwrap_or(0);
+            let insert_at = if let Some(next) = visible_after.get(mpos + 1) {
+                order.iter().position(|i| i == next).unwrap_or(order.len())
+            } else if mpos > 0 {
+                let prev = &visible_after[mpos - 1];
+                order
+                    .iter()
+                    .position(|i| i == prev)
+                    .map_or(order.len(), |p| p + 1)
+            } else {
+                order.len()
+            };
+            order.insert(insert_at.min(order.len()), moved);
+            app.push_undo();
+            if let Some(sc) = app.editing_scene_mut() {
+                let n = order.len() as i32;
+                for (pos, id) in order.iter().enumerate() {
+                    if let Some(it) = sc.items.iter_mut().find(|i| &i.id == id) {
+                        it.transform.z_index = n - 1 - pos as i32;
+                        it.vertical_transform.z_index = n - 1 - pos as i32;
+                    }
                 }
             }
+            app.persist_scenes();
         }
-        app.persist_scenes();
     }
-    if let Some(id) = select_id {
-        app.selected_item_id = Some(id);
+    if let Some((id, mods)) = select_id {
+        // Ctrl/Cmd alterna o item na seleção; Shift seleciona do item de referência até ele.
+        let mut sel = app.effective_selection();
+        if mods.command {
+            if let Some(p) = sel.iter().position(|i| *i == id) {
+                sel.remove(p);
+            } else {
+                sel.push(id.clone());
+            }
+            let primary = if sel.contains(&id) {
+                Some(id.clone())
+            } else {
+                sel.last().cloned()
+            };
+            app.set_selection(sel, primary);
+        } else if mods.shift && app.selected_item_id.is_some() {
+            let anchor = app.selected_item_id.clone().unwrap_or_default();
+            match (
+                item_rows.iter().position(|i| *i == anchor),
+                item_rows.iter().position(|i| *i == id),
+            ) {
+                (Some(a), Some(b)) => {
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    app.set_selection(item_rows[lo..=hi].to_vec(), Some(id));
+                }
+                _ => app.set_selection(vec![id.clone()], Some(id)),
+            }
+        } else {
+            app.set_selection(vec![id.clone()], Some(id));
+        }
         app.right_tab = RightTab::Properties;
     }
     if let Some(id) = toggle_vis {
@@ -452,6 +695,66 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             }
         }
         app.persist_scenes();
+    }
+    if let Some((gid, name)) = begin_rename {
+        app.renaming_group = Some((gid, name));
+    }
+    if rename_commit {
+        if let Some((gid, name)) = app.renaming_group.take() {
+            group_actions.push(GroupAction::Rename {
+                group_id: gid,
+                name,
+            });
+        }
+    }
+    if let Some(gid) = ask_delete {
+        app.pending_group_delete = Some(gid);
+    }
+    app.apply_group_actions(group_actions);
+
+    // Confirmação ao remover grupo: remover os membros também, só desagrupar ou cancelar.
+    if let Some(gid) = app.pending_group_delete.clone() {
+        let name = groups
+            .iter()
+            .find(|g| g.id == gid)
+            .map(|g| g.name.clone())
+            .unwrap_or_default();
+        let mut open = true;
+        // `None` = cancelar; `Some(b)` = remover o grupo (com `b` para os membros).
+        let mut decision: Option<Option<bool>> = None;
+        egui::Window::new(tr("Remover grupo"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut open)
+            .show(ui.ctx(), |ui| {
+                ui.label(format!("“{name}”"));
+                ui.label(tr("Os itens do grupo devem ser removidos também?"));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(tr("Só desagrupar")).clicked() {
+                        decision = Some(Some(false));
+                    }
+                    if ui.button(tr("Remover itens também")).clicked() {
+                        decision = Some(Some(true));
+                    }
+                    if ui.button(tr("Cancelar")).clicked() {
+                        decision = Some(None);
+                    }
+                });
+            });
+        match decision {
+            Some(Some(delete_members)) => {
+                app.pending_group_delete = None;
+                app.apply_group_actions(vec![GroupAction::Delete {
+                    group_id: gid,
+                    delete_members,
+                }]);
+            }
+            Some(None) => app.pending_group_delete = None,
+            None if !open => app.pending_group_delete = None,
+            None => {}
+        }
     }
 
     // Rodapé: atalhos de captura nativa

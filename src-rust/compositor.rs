@@ -222,7 +222,10 @@ pub(crate) fn visible_items_sorted<'a>(
         .items
         .iter()
         .filter(|it| {
-            if !it.visible || it.source_type == SourceType::AudioInput {
+            // Visibilidade efetiva: um grupo oculto também oculta os seus membros.
+            if !crate::scene_groups::effective_visible(scene, it)
+                || it.source_type == SourceType::AudioInput
+            {
                 return false;
             }
             if vertical && !it.show_on_vertical {

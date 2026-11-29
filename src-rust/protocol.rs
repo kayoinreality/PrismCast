@@ -748,6 +748,8 @@ impl StudioScenesState {
             for item in &mut scene.items {
                 item.normalize();
             }
+            // Referências a grupos removidos viram "sem grupo".
+            crate::scene_groups::clean_dangling(scene);
         }
     }
 }

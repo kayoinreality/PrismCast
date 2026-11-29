@@ -12,6 +12,7 @@ use crate::compositor::{capture_key_for_item, CANVAS_H, CANVAS_V};
 use crate::native_ui::theme;
 use crate::native_ui::theme::RichTextWeight;
 use crate::protocol::{Scene, SceneItem, SourceTransform, SourceType};
+use crate::scene_groups;
 use egui::{
     Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle,
     Ui, Vec2,
@@ -49,6 +50,8 @@ enum DragOp {
         item_id: String,
         start_rel: Pos2,
         orig: SourceTransform,
+        /// Demais membros da seleção múltipla (grupo): recebem o mesmo deslocamento.
+        others: Vec<(String, SourceTransform)>,
     },
     Resize {
         item_id: String,
@@ -93,6 +96,8 @@ pub struct StageInteraction {
     snap_x: Option<f32>,
     snap_y: Option<f32>,
     hover_id: Option<String>,
+    /// Seleção múltipla vinda da Fontes (grupo). Com mais de um item: move juntos, sem alças.
+    pub multi_ids: Vec<String>,
 }
 
 fn snap_axis(val: f32, targets: &[(f32, f32)]) -> (f32, Option<f32>) {
@@ -277,7 +282,7 @@ pub fn show_stage_viewport(
                 .items
                 .iter()
                 .filter(|it| {
-                    it.visible
+                    scene_groups::effective_visible(sc, it)
                         && it.source_type != SourceType::AudioInput
                         && it.source_type != SourceType::AudioOutput
                         && if vertical {
@@ -291,6 +296,13 @@ pub fn show_stage_viewport(
             list
         })
         .unwrap_or_default();
+
+    // Trava efetiva: item travado ou grupo travado.
+    let is_locked =
+        |it: &SceneItem| scene.map_or(it.locked, |sc| scene_groups::effective_locked(sc, it));
+    let all_items: &[SceneItem] = scene.map_or(&[], |sc| sc.items.as_slice());
+    let multi_ids: Vec<String> = interaction.multi_ids.clone();
+    let multi = multi_ids.len() > 1;
 
     let has_any_visual_source = visible_items.iter().any(|it| match it.source_type {
         SourceType::ColorSource | SourceType::TextSource | SourceType::BrowserSource => true,
@@ -400,9 +412,9 @@ pub fn show_stage_viewport(
             ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.hover_pos()))
         {
             let mut started_handle = false;
-            if let Some(sel_id) = selected_id {
+            if let Some(sel_id) = selected_id.filter(|_| !multi) {
                 if let Some(sel_item) = visible_items.iter().find(|it| it.id == sel_id) {
-                    if !sel_item.locked {
+                    if !is_locked(sel_item) {
                         let tf = tf_of(sel_item, vertical);
                         let deg = rotation_of(tf);
                         let r = item_rect_in_stage(stage_rect, tf);
@@ -444,13 +456,37 @@ pub fn show_stage_viewport(
             }
             if !started_handle && stage_rect.contains(pointer) {
                 if let Some(hit_id) = hit_test(pointer, &visible_items) {
-                    actions.push(StageAction::Select(Some(hit_id.clone())));
+                    // Arrastar um membro da seleção de grupo move todos sem desfazer a seleção.
+                    let in_multi = multi && multi_ids.contains(&hit_id);
+                    if !in_multi {
+                        actions.push(StageAction::Select(Some(hit_id.clone())));
+                    }
                     if let Some(item) = visible_items.iter().find(|it| it.id == hit_id) {
-                        if !item.locked {
+                        if !is_locked(item) {
+                            let others: Vec<(String, SourceTransform)> = if in_multi {
+                                all_items
+                                    .iter()
+                                    .filter(|o| o.id != item.id && multi_ids.contains(&o.id))
+                                    .filter(|o| !is_locked(o))
+                                    .map(|o| (o.id.clone(), tf_of(o, vertical).clone()))
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            };
+                            if !others.is_empty() {
+                                // Registra o desfazer no início do arrasto (o fim não o repete).
+                                actions.push(StageAction::UpdateTransform {
+                                    item_id: item.id.clone(),
+                                    vertical,
+                                    transform: tf_of(item, vertical).clone(),
+                                    commit_undo: true,
+                                });
+                            }
                             interaction.drag = Some(DragOp::Move {
                                 item_id: item.id.clone(),
                                 start_rel: to_rel(pointer),
                                 orig: tf_of(item, vertical).clone(),
+                                others,
                             });
                         }
                     }
@@ -499,6 +535,7 @@ pub fn show_stage_viewport(
                     item_id,
                     start_rel,
                     orig,
+                    others,
                 } => {
                     let dx = cur_rel.x - start_rel.x;
                     let dy = cur_rel.y - start_rel.y;
@@ -527,6 +564,19 @@ pub fn show_stage_viewport(
                         transform: next,
                         commit_undo: false,
                     });
+                    // Os demais membros seguem o mesmo deslocamento (já com snap aplicado).
+                    let (ddx, ddy) = (nx - orig.x, ny - orig.y);
+                    for (oid, otf) in others {
+                        let mut o_next = otf.clone();
+                        o_next.x += ddx;
+                        o_next.y += ddy;
+                        actions.push(StageAction::UpdateTransform {
+                            item_id: oid.clone(),
+                            vertical,
+                            transform: o_next,
+                            commit_undo: false,
+                        });
+                    }
                 }
                 DragOp::Resize {
                     item_id,
@@ -637,17 +687,21 @@ pub fn show_stage_viewport(
 
     if resp.drag_stopped() {
         if let Some(drag) = interaction.drag.take() {
-            let item_id = match drag {
-                DragOp::Move { item_id, .. }
-                | DragOp::Resize { item_id, .. }
-                | DragOp::Rotate { item_id, .. } => item_id,
+            let (item_id, group_move) = match drag {
+                DragOp::Move {
+                    item_id, others, ..
+                } => {
+                    let g = !others.is_empty();
+                    (item_id, g)
+                }
+                DragOp::Resize { item_id, .. } | DragOp::Rotate { item_id, .. } => (item_id, false),
             };
             if let Some(it) = visible_items.iter().find(|i| i.id == item_id) {
                 actions.push(StageAction::UpdateTransform {
                     item_id,
                     vertical,
                     transform: tf_of(it, vertical).clone(),
-                    commit_undo: true,
+                    commit_undo: !group_move,
                 });
             }
         }
@@ -660,7 +714,7 @@ pub fn show_stage_viewport(
     if resp.hovered() && interaction.drag.is_none() && !ui.ctx().egui_wants_keyboard_input() {
         if let Some(sel_id) = selected_id {
             if let Some(sel_item) = visible_items.iter().find(|it| it.id == sel_id) {
-                if !sel_item.locked {
+                if !is_locked(sel_item) {
                     let (cw, ch) = if vertical {
                         (CANVAS_V.0 as f32, CANVAS_V.1 as f32)
                     } else {
@@ -687,15 +741,26 @@ pub fn show_stage_viewport(
                         }
                     });
                     if ddx != 0.0 || ddy != 0.0 {
-                        let mut next = tf_of(sel_item, vertical).clone();
-                        next.x += ddx / cw;
-                        next.y += ddy / ch;
-                        actions.push(StageAction::UpdateTransform {
-                            item_id: sel_item.id.clone(),
-                            vertical,
-                            transform: next,
-                            commit_undo: true,
-                        });
+                        // Com seleção múltipla (grupo), move todos os membros desbloqueados juntos.
+                        let targets: Vec<&SceneItem> = if multi {
+                            all_items
+                                .iter()
+                                .filter(|i| multi_ids.contains(&i.id) && !is_locked(i))
+                                .collect()
+                        } else {
+                            vec![sel_item]
+                        };
+                        for (idx, it) in targets.into_iter().enumerate() {
+                            let mut next = tf_of(it, vertical).clone();
+                            next.x += ddx / cw;
+                            next.y += ddy / ch;
+                            actions.push(StageAction::UpdateTransform {
+                                item_id: it.id.clone(),
+                                vertical,
+                                transform: next,
+                                commit_undo: idx == 0,
+                            });
+                        }
                     }
                 }
             }
@@ -755,7 +820,7 @@ pub fn show_stage_viewport(
                     actions.push(StageAction::SendBackward(tid.clone()));
                     ui.close();
                 }
-                let lock_txt = if item.locked {
+                let lock_txt = if is_locked(item) {
                     "Destravar posição"
                 } else {
                     "Travar posição"
@@ -822,6 +887,22 @@ pub fn show_stage_viewport(
         }
     }
 
+    // Contorno dos demais membros da seleção múltipla (grupo)
+    if multi {
+        for it in visible_items
+            .iter()
+            .filter(|it| multi_ids.contains(&it.id) && Some(it.id.as_str()) != selected_id)
+        {
+            let tf = tf_of(it, vertical);
+            let r = item_rect_in_stage(stage_rect, tf);
+            painter.add(rotated_outline(
+                r,
+                rotation_of(tf),
+                Stroke::new(1.2_f32, prism.palette.accent.gamma_multiply(0.7)),
+            ));
+        }
+    }
+
     // Seleção ativa + 4 alças de redimensionamento
     if let Some(sel_id) = selected_id {
         if let Some(sel_item) = visible_items.iter().find(|it| it.id == sel_id) {
@@ -832,7 +913,7 @@ pub fn show_stage_viewport(
                 .and_then(|k| capture_statuses.get(&k))
                 .copied()
                 == Some(CaptureStatus::Missing);
-            let border_col = if sel_item.locked {
+            let border_col = if is_locked(sel_item) {
                 prism.palette.text_secondary
             } else if is_missing {
                 theme::SPEC_RED
@@ -852,7 +933,7 @@ pub fn show_stage_viewport(
             painter.add(rotated_outline(r, deg, Stroke::new(1.8_f32, border_col)));
 
             let mut tag = sel_item.name.clone();
-            if sel_item.locked {
+            if is_locked(sel_item) {
                 tag.push_str(" · travada");
             } else if is_missing {
                 tag.push_str(" · janela fechada");
@@ -876,7 +957,7 @@ pub fn show_stage_viewport(
                 on_border,
             );
 
-            if !sel_item.locked {
+            if !is_locked(sel_item) && !multi {
                 // Haste e alça de rotação acima do topo do item
                 let top_mid = rotate_about(r.center(), Pos2::new(r.center().x, r.top()), deg);
                 let rot_handle = rotate_handle_pos(r, deg);

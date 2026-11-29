@@ -31,6 +31,7 @@ use crate::protocol::{
     VirtualCameraStatus,
 };
 use crate::rpc::{AppEngine, RpcEvent};
+use crate::scene_groups;
 use egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2, ViewportCommand};
 use egui_prismglass::{PrismContextExt, PrismTheme};
 use serde_json::{json, Value};
@@ -126,6 +127,8 @@ pub struct PrismCastNativeApp {
     pub right_tab: RightTab,
     pub edit_vertical: bool,
     pub selected_item_id: Option<String>,
+    /// Itens selecionados na Fontes (Ctrl/Shift+clique ou clique em grupo). Vazio = só `selected_item_id`.
+    pub selection_ids: Vec<String>,
     pub filter_channel_id: Option<String>,
 
     pub picker: SourcePickerModal,
@@ -180,6 +183,10 @@ pub struct PrismCastNativeApp {
     pub adding_scene: bool,
     /// Cena em renomeação inline (id, texto em edição) — duplo clique na lista de cenas.
     pub renaming_scene: Option<(String, String)>,
+    /// Grupo em renomeação inline (id, texto em edição).
+    pub renaming_group: Option<(String, String)>,
+    /// Grupo aguardando a escolha entre remover os membros ou só desagrupar.
+    pub pending_group_delete: Option<String>,
     pub new_dest_name: String,
     pub new_dest_server: String,
 
@@ -348,6 +355,9 @@ impl PrismCastNativeApp {
             new_scene_name: String::new(),
             adding_scene: false,
             renaming_scene: None,
+            renaming_group: None,
+            pending_group_delete: None,
+            selection_ids: Vec::new(),
             new_dest_name: String::new(),
             new_dest_server: "rtmp://".to_string(),
             confirm_quit_open: false,
@@ -521,11 +531,117 @@ impl PrismCastNativeApp {
             self.settings.scenes.active_scene_id = id.clone();
             self.settings.scenes.preview_scene_id = id;
         }
+        self.selection_ids.clear();
         self.selected_item_id = self
             .editing_scene()
             .and_then(|s| s.items.first())
             .map(|i| i.id.clone());
         self.persist_scenes();
+    }
+
+    /// Itens selecionados de fato: a seleção múltipla quando inclui o item principal; senão, só o principal.
+    pub fn effective_selection(&self) -> Vec<String> {
+        match self.selected_item_id.as_deref() {
+            Some(p) if self.selection_ids.iter().any(|i| i == p) => self.selection_ids.clone(),
+            Some(p) => vec![p.to_string()],
+            None => Vec::new(),
+        }
+    }
+
+    /// Define a seleção: `ids` são os itens selecionados e `primary` é o item de referência (propriedades).
+    pub fn set_selection(&mut self, ids: Vec<String>, primary: Option<String>) {
+        self.selection_ids = ids;
+        self.selected_item_id = primary;
+    }
+
+    /// Descarta da seleção os itens que não existem mais na cena em edição.
+    fn prune_selection(&mut self) {
+        let existing: Vec<String> = self
+            .editing_scene()
+            .map(|sc| sc.items.iter().map(|i| i.id.clone()).collect())
+            .unwrap_or_default();
+        self.selection_ids.retain(|i| existing.contains(i));
+        if self
+            .selected_item_id
+            .as_ref()
+            .is_some_and(|p| !existing.contains(p))
+        {
+            self.selected_item_id = None;
+        }
+    }
+
+    /// Aplica ações de grupo sobre a cena em edição. Toda alteração registra o desfazer antes.
+    pub fn apply_group_actions(&mut self, actions: Vec<GroupAction>) {
+        let mut dirty = false;
+        for act in actions {
+            match act {
+                GroupAction::SelectMembers(gid) => {
+                    let ids = self
+                        .editing_scene()
+                        .map(|sc| scene_groups::members(sc, &gid))
+                        .unwrap_or_default();
+                    let primary = ids.first().cloned();
+                    self.set_selection(ids, primary);
+                }
+                GroupAction::Create(ids) => {
+                    self.push_undo();
+                    let n = self.editing_scene().map_or(0, |sc| sc.groups.len()) + 1;
+                    let name =
+                        crate::native_ui::i18n::pick(format!("Grupo {n}"), format!("Group {n}"));
+                    let created = self
+                        .editing_scene_mut()
+                        .and_then(|sc| scene_groups::create_group(sc, &ids, &name));
+                    if let Some(gid) = created {
+                        let ids = self
+                            .editing_scene()
+                            .map(|sc| scene_groups::members(sc, &gid))
+                            .unwrap_or_default();
+                        let primary = ids.first().cloned();
+                        self.set_selection(ids, primary);
+                        dirty = true;
+                    }
+                }
+                other => {
+                    self.push_undo();
+                    if let Some(sc) = self.editing_scene_mut() {
+                        match other {
+                            GroupAction::Ungroup(gid) => scene_groups::ungroup(sc, &gid),
+                            GroupAction::Delete {
+                                group_id,
+                                delete_members,
+                            } => scene_groups::delete_group(sc, &group_id, delete_members),
+                            GroupAction::Rename { group_id, name } => {
+                                scene_groups::rename_group(sc, &group_id, &name);
+                            }
+                            GroupAction::ToggleVisible(gid) => {
+                                if let Some(g) = scene_groups::group_mut(sc, &gid) {
+                                    g.visible = !g.visible;
+                                }
+                            }
+                            GroupAction::ToggleLock(gid) => {
+                                if let Some(g) = scene_groups::group_mut(sc, &gid) {
+                                    g.locked = !g.locked;
+                                }
+                            }
+                            GroupAction::ToggleCollapsed(gid) => {
+                                if let Some(g) = scene_groups::group_mut(sc, &gid) {
+                                    g.collapsed = !g.collapsed;
+                                }
+                            }
+                            GroupAction::SetItemGroup { item_id, group_id } => {
+                                scene_groups::set_item_group(sc, &item_id, group_id.as_deref());
+                            }
+                            GroupAction::Create(_) | GroupAction::SelectMembers(_) => {}
+                        }
+                    }
+                    dirty = true;
+                }
+            }
+        }
+        self.prune_selection();
+        if dirty {
+            self.persist_scenes();
+        }
     }
 
     /// Leva a prévia para o programa (Modo Estúdio).
@@ -1329,7 +1445,7 @@ impl PrismCastNativeApp {
         for act in actions {
             match act {
                 StageAction::Select(id) => {
-                    self.selected_item_id = id;
+                    self.set_selection(id.iter().cloned().collect(), id);
                     if self.selected_item_id.is_some() {
                         self.right_tab = RightTab::Properties;
                     }
@@ -1422,6 +1538,7 @@ impl PrismCastNativeApp {
                         sc.items.retain(|i| i.id != id);
                         dirty = true;
                     }
+                    self.selection_ids.retain(|i| *i != id);
                     if self.selected_item_id.as_deref() == Some(id.as_str()) {
                         self.selected_item_id = None;
                     }
@@ -1766,6 +1883,32 @@ impl PrismCastNativeApp {
     }
 }
 
+/// Ações sobre grupos de itens da cena em edição (painel Fontes).
+#[derive(Debug, Clone)]
+pub enum GroupAction {
+    /// Agrupa os itens indicados em um grupo novo.
+    Create(Vec<String>),
+    Ungroup(String),
+    Delete {
+        group_id: String,
+        delete_members: bool,
+    },
+    Rename {
+        group_id: String,
+        name: String,
+    },
+    ToggleVisible(String),
+    ToggleLock(String),
+    ToggleCollapsed(String),
+    /// Coloca o item no grupo, ou tira-o do grupo quando `group_id` é `None`.
+    SetItemGroup {
+        item_id: String,
+        group_id: Option<String>,
+    },
+    /// Seleciona todos os membros do grupo no palco.
+    SelectMembers(String),
+}
+
 impl eframe::App for PrismCastNativeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -1780,6 +1923,7 @@ impl eframe::App for PrismCastNativeApp {
         }
 
         self.drain_events(&ctx);
+        self.stage_interaction.multi_ids = self.effective_selection();
         self.motion.observe_frame(
             self.multistream.active,
             self.recorder.recording,
