@@ -474,6 +474,8 @@ struct ScriptCtx {
     backend: Arc<dyn ScriptBackend>,
     now: Mutex<Instant>,
     deadline: Mutex<Option<Instant>>,
+    /// Prazo de parede por callback (padrão [`CALLBACK_TIMEOUT`]).
+    timeout: Duration,
     limiter: Mutex<RateLimiter>,
     timers: Mutex<TimerScheduler>,
     log: Mutex<VecDeque<String>>,
@@ -481,11 +483,17 @@ struct ScriptCtx {
 }
 
 impl ScriptCtx {
-    fn new(backend: Arc<dyn ScriptBackend>, kv_path: PathBuf, now: Instant) -> Self {
+    fn new(
+        backend: Arc<dyn ScriptBackend>,
+        kv_path: PathBuf,
+        now: Instant,
+        timeout: Duration,
+    ) -> Self {
         Self {
             backend,
             now: Mutex::new(now),
             deadline: Mutex::new(None),
+            timeout,
             limiter: Mutex::new(RateLimiter::new(ACTIONS_PER_SECOND)),
             timers: Mutex::new(TimerScheduler::default()),
             log: Mutex::new(VecDeque::new()),
@@ -688,10 +696,9 @@ fn violation_message(err: &EvalAltResult) -> Option<String> {
         EvalAltResult::ErrorStackOverflow(_) => Some(format!(
             "o script chamou funções em excesso (limite de {MAX_CALL_LEVELS} níveis)"
         )),
-        EvalAltResult::ErrorTerminated(..) => Some(format!(
-            "o script demorou mais de {} ms em um único evento",
-            CALLBACK_TIMEOUT.as_millis()
-        )),
+        EvalAltResult::ErrorTerminated(..) => {
+            Some("o script demorou demais em um único evento".to_string())
+        }
         _ => None,
     }
 }
@@ -875,6 +882,7 @@ pub struct ScriptRuntime {
     data_dir: PathBuf,
     slots: Vec<Slot>,
     view: Arc<Mutex<SharedView>>,
+    callback_timeout: Duration,
 }
 
 impl ScriptRuntime {
@@ -884,7 +892,14 @@ impl ScriptRuntime {
             data_dir,
             slots: Vec::new(),
             view: Arc::new(Mutex::new(SharedView::default())),
+            callback_timeout: CALLBACK_TIMEOUT,
         }
+    }
+
+    /// Troca o prazo de parede por callback (usado em testes para isolar cada limite).
+    pub fn with_callback_timeout(mut self, timeout: Duration) -> Self {
+        self.callback_timeout = timeout;
+        self
     }
 
     /// Alinha o registro com a configuração: carrega o que entrou ou mudou, descarrega o que saiu.
@@ -1041,7 +1056,12 @@ impl ScriptRuntime {
             }
         };
         let kv_path = self.data_dir.join(kv_file_name(&slot.entry.id));
-        let ctx = Arc::new(ScriptCtx::new(self.backend.clone(), kv_path, now));
+        let ctx = Arc::new(ScriptCtx::new(
+            self.backend.clone(),
+            kv_path,
+            now,
+            self.callback_timeout,
+        ));
         let engine = build_engine(&ctx);
         let ast = match engine.compile(&source) {
             Ok(ast) => ast,
@@ -1151,7 +1171,7 @@ fn guarded<T>(
     ctx: &Arc<ScriptCtx>,
     f: impl FnOnce() -> Result<T, Box<EvalAltResult>>,
 ) -> Result<T, Box<EvalAltResult>> {
-    *lock(&ctx.deadline) = Some(Instant::now() + CALLBACK_TIMEOUT);
+    *lock(&ctx.deadline) = Some(Instant::now() + ctx.timeout);
     let result = f();
     *lock(&ctx.deadline) = None;
     result
@@ -1359,7 +1379,9 @@ mod tests {
     fn infinite_loop_is_stopped_and_script_disabled() {
         let dir = temp_dir("loop");
         let backend = RecordingBackend::with_snapshot(studio_snapshot());
-        let mut rt = runtime(&backend, &dir);
+        // Prazo de parede folgado: este teste cobre só o limite de instruções. Com o prazo
+        // padrão (200 ms), uma máquina carregada estoura o tempo antes das instruções.
+        let mut rt = runtime(&backend, &dir).with_callback_timeout(Duration::from_secs(120));
         let now = Instant::now();
         rt.sync(
             &[script(&dir, "a", "fn on_stream_started() { loop {} }")],
@@ -1391,6 +1413,23 @@ mod tests {
             format!(r#"import "{target}" as o; fn on_load() {{ log(o::segredo().to_string()); }}"#);
         rt.sync(&[script(&dir, "a", &src)], Instant::now());
         assert_eq!(state_of(&rt, "a").state, "error");
+    }
+
+    /// O prazo de parede para um callback lento mesmo antes do limite de instruções.
+    #[test]
+    fn wall_clock_timeout_stops_slow_callback() {
+        let dir = temp_dir("timeout");
+        let backend = RecordingBackend::with_snapshot(studio_snapshot());
+        let mut rt = runtime(&backend, &dir).with_callback_timeout(Duration::from_millis(1));
+        let now = Instant::now();
+        rt.sync(
+            &[script(&dir, "a", "fn on_stream_started() { loop {} }")],
+            now,
+        );
+        rt.dispatch(&ScriptEvent::StreamStarted, now);
+        let status = state_of(&rt, "a");
+        assert_eq!(status.state, "error");
+        assert!(status.error.unwrap().contains("demorou demais"));
     }
 
     #[test]
