@@ -1,10 +1,10 @@
 use crate::protocol::{
     AudioApp, AudioChannel, AudioChannelKind, AudioChannelStatus, AudioLevelSample,
-    AudioMixerSettings, AudioMonitorMode, MAX_DB, MIN_DB,
+    AudioMixerSettings, AudioMonitorMode, MeterDecay, PeakMeter, MAX_DB, MIN_DB,
 };
 use crate::vst_host::PluginChain;
 use std::collections::HashMap;
-use std::f32::consts::PI;
+use std::f32::consts::{FRAC_PI_4, PI, SQRT_2};
 
 pub const SAMPLE_RATE: f32 = 48_000.0;
 pub const SAMPLE_RATE_HZ: usize = 48_000;
@@ -46,6 +46,103 @@ pub fn linear_to_db(v: f32) -> f32 {
         MIN_DB
     } else {
         (20.0 * v.log10()).clamp(MIN_DB, MAX_DB)
+    }
+}
+
+/// Ganhos (esquerda, direita) do balanço estéreo com lei de potência constante (seno/cosseno,
+/// como o OBS). Cada lado é limitado a 1: o centro é unitário nos dois lados e o lado oposto
+/// ao balanço é atenuado até silêncio em ±1.
+pub fn balance_gains(balance: f32) -> (f32, f32) {
+    let a = (balance.clamp(-1.0, 1.0) + 1.0) * FRAC_PI_4;
+    ((a.cos() * SQRT_2).min(1.0), (a.sin() * SQRT_2).min(1.0))
+}
+
+/// Mono: média de L e R, aplicada aos dois lados.
+#[inline]
+pub fn mono_downmix(l: f32, r: f32) -> f32 {
+    0.5 * (l + r)
+}
+
+/// Queda do medidor em dB por segundo (valores do OBS).
+pub fn meter_decay_db_per_s(decay: MeterDecay) -> f32 {
+    match decay {
+        MeterDecay::Fast => 23.53,
+        MeterDecay::Medium => 11.76,
+        MeterDecay::Slow => 8.57,
+    }
+}
+
+// ------------------------------------------------------------------ Pico verdadeiro (4x)
+
+const TP_PHASES: usize = 4;
+const TP_TAPS: usize = 12;
+const TP_RING: usize = 16;
+
+/// Detector de pico verdadeiro (inter-amostra) por interpolação polifásica 4×.
+/// Filtro sinc janelado (Hann) de 48 taps; cada fase tem 12 coeficientes. A fase 0 é a própria
+/// amostra (já coberta pelo pico de amostra), então só as fases 1..=3 são avaliadas.
+pub struct TruePeakDetector {
+    phases: [[f32; TP_TAPS]; TP_PHASES],
+    hist: [[f32; TP_RING]; 2],
+    pos: usize,
+}
+
+impl TruePeakDetector {
+    pub fn new() -> Self {
+        let total = TP_PHASES * TP_TAPS;
+        let center = (total as f64 - 1.0) / 2.0;
+        // Corte em fs/2 (Nyquist do programa), normalizado à taxa sobreamostrada 4·fs.
+        let fc = 0.125_f64;
+        let mut proto = vec![0.0_f64; total];
+        for (n, h) in proto.iter_mut().enumerate() {
+            let x = n as f64 - center;
+            let sinc = if x.abs() < 1e-12 {
+                1.0
+            } else {
+                (std::f64::consts::PI * 2.0 * fc * x).sin() / (std::f64::consts::PI * 2.0 * fc * x)
+            };
+            let win =
+                0.5 - 0.5 * (2.0 * std::f64::consts::PI * n as f64 / (total as f64 - 1.0)).cos();
+            *h = 2.0 * fc * sinc * win;
+        }
+        // Ganho CC unitário em cada fase (um interpolador correto reproduz a amostra constante).
+        let mut phases = [[0.0_f32; TP_TAPS]; TP_PHASES];
+        for (p, row) in phases.iter_mut().enumerate() {
+            let phase_sum: f64 = (0..TP_TAPS).map(|k| proto[p + TP_PHASES * k]).sum();
+            for (k, c) in row.iter_mut().enumerate() {
+                *c = (proto[p + TP_PHASES * k] / phase_sum) as f32;
+            }
+        }
+        Self {
+            phases,
+            hist: [[0.0; TP_RING]; 2],
+            pos: 0,
+        }
+    }
+
+    /// Insere um frame estéreo e devolve o maior pico (linear) entre as amostras e as
+    /// interpolações de fase 1..=3. Sem alocação.
+    pub fn push(&mut self, l: f32, r: f32) -> f32 {
+        self.pos = (self.pos + 1) & (TP_RING - 1);
+        self.hist[0][self.pos] = l;
+        self.hist[1][self.pos] = r;
+        let mut peak = l.abs().max(r.abs());
+        for phase in &self.phases[1..] {
+            for ch in &self.hist {
+                let mut acc = 0.0_f32;
+                for (k, c) in phase.iter().enumerate() {
+                    acc += c * ch[(self.pos + TP_RING - k) & (TP_RING - 1)];
+                }
+                peak = peak.max(acc.abs());
+            }
+        }
+        peak
+    }
+}
+
+impl Default for TruePeakDetector {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -632,8 +729,15 @@ struct ChannelStrip {
     right_buf: Vec<f32>,
     /// Bloco estéreo pós-fader deste canal, usado para as faixas (ver [`mix_into_tracks`]).
     post_buf: Vec<f32>,
+    /// Mono antes do balanço (`AudioChannel::mono`).
+    mono: bool,
+    /// Ganhos do balanço (esquerda, direita), já com a lei de potência constante.
+    balance_gains: (f32, f32),
+    true_peak: TruePeakDetector,
     last_input_db: f32,
     last_peak_db: f32,
+    /// Pico mostrado no medidor: amostra ou pico verdadeiro, conforme `PeakMeter`.
+    meter_peak_db: f32,
     muted_speech_quantums: u32,
     muted_speech_active: bool,
     status: AudioChannelStatus,
@@ -669,8 +773,12 @@ impl ChannelStrip {
             left_buf: vec![0.0; QUANTUM_FRAMES],
             right_buf: vec![0.0; QUANTUM_FRAMES],
             post_buf: vec![0.0; QUANTUM_SAMPLES],
+            mono: false,
+            balance_gains: (1.0, 1.0),
+            true_peak: TruePeakDetector::new(),
             last_input_db: MIN_DB,
             last_peak_db: MIN_DB,
+            meter_peak_db: MIN_DB,
             muted_speech_quantums: 0,
             muted_speech_active: false,
         };
@@ -711,6 +819,8 @@ impl ChannelStrip {
         self.pre_gain_lin = db_to_linear(ch.filters.gain_db);
         self.fader_lin = db_to_linear(ch.volume_db);
         self.duck_target_lin = db_to_linear(ch.filters.ducking_amount_db);
+        self.mono = ch.mono;
+        self.balance_gains = balance_gains(ch.balance);
         let rel_sec = (ch.filters.ducking_release_ms.clamp(50, 5000) as f32) / 1000.0;
         self.duck_release_coeff = 1.0 - (-1.0 / (rel_sec * SAMPLE_RATE)).exp();
         self.config = ch;
@@ -723,11 +833,13 @@ impl ChannelStrip {
         program_out: &mut [f32],
         monitor_out: &mut [f32],
         tracks: &mut TrackBuffers,
+        true_peak: bool,
     ) {
         let has_audio = self.ring.read_quantum(&mut self.quantum_buf);
         if !has_audio {
             self.last_input_db = MIN_DB;
             self.last_peak_db = MIN_DB;
+            self.meter_peak_db = MIN_DB;
             if self.muted_speech_quantums > 0 {
                 self.muted_speech_quantums = 0;
                 self.muted_speech_active = false;
@@ -760,6 +872,7 @@ impl ChannelStrip {
 
         let mut raw_peak = 0.0_f32;
         let mut out_peak = 0.0_f32;
+        let mut tp_peak = 0.0_f32;
 
         // Faixas só são preenchidas quando alguma delas tem assinante e este canal entra nelas.
         let want_tracks = tracks.mask & self.config.tracks != 0;
@@ -791,7 +904,8 @@ impl ChannelStrip {
             );
         }
 
-        // Pass 3: Limiter -> Sidechain Ducking -> Fader -> Mixagem nos barramentos
+        // Pass 3: Limiter -> Sidechain Ducking -> Fader -> Mono -> Balanço -> Barramentos
+        let (bal_l, bal_r) = self.balance_gains;
         for f in 0..QUANTUM_FRAMES {
             let (ll, lr) = self
                 .limiter
@@ -804,11 +918,21 @@ impl ChannelStrip {
             };
             self.duck_gain += (target_duck - self.duck_gain) * coeff;
 
-            let post_l = ll * self.fader_lin * self.duck_gain;
-            let post_r = lr * self.fader_lin * self.duck_gain;
+            let mut post_l = ll * self.fader_lin * self.duck_gain;
+            let mut post_r = lr * self.fader_lin * self.duck_gain;
+            if self.mono {
+                let m = mono_downmix(post_l, post_r);
+                post_l = m;
+                post_r = m;
+            }
+            post_l *= bal_l;
+            post_r *= bal_r;
 
             if !muted {
                 out_peak = out_peak.max(post_l.abs().max(post_r.abs()));
+            }
+            if true_peak {
+                tp_peak = tp_peak.max(self.true_peak.push(post_l, post_r));
             }
 
             program_out[f * 2] += post_l * to_program;
@@ -835,6 +959,11 @@ impl ChannelStrip {
             MIN_DB
         } else {
             linear_to_db(out_peak)
+        };
+        self.meter_peak_db = if muted {
+            MIN_DB
+        } else {
+            linear_to_db(out_peak.max(tp_peak))
         };
 
         if self.config.kind == AudioChannelKind::Mic
@@ -997,6 +1126,7 @@ pub struct AudioMixerEngine {
     live_mics: Vec<String>,
     used_mics: Vec<String>,
     duck_triggers: HashMap<String, bool>,
+    true_peak: bool,
 }
 
 impl AudioMixerEngine {
@@ -1009,6 +1139,7 @@ impl AudioMixerEngine {
             live_mics: Vec::new(),
             used_mics: Vec::new(),
             duck_triggers: HashMap::new(),
+            true_peak: false,
         };
         engine.apply_settings(initial);
         engine
@@ -1117,6 +1248,7 @@ impl AudioMixerEngine {
                     &mut program_out[..QUANTUM_SAMPLES],
                     &mut monitor_out[..QUANTUM_SAMPLES],
                     tracks,
+                    self.true_peak,
                 );
                 let speaking = strip.config.kind == AudioChannelKind::Mic
                     && !strip.config.muted
@@ -1144,6 +1276,7 @@ impl AudioMixerEngine {
                     &mut program_out[..QUANTUM_SAMPLES],
                     &mut monitor_out[..QUANTUM_SAMPLES],
                     tracks,
+                    self.true_peak,
                 );
             }
         }
@@ -1159,13 +1292,18 @@ impl AudioMixerEngine {
         tracks.finish();
     }
 
+    /// Escolhe o pico exibido nos medidores: amostra (padrão) ou pico verdadeiro 4×.
+    pub fn set_peak_meter(&mut self, mode: PeakMeter) {
+        self.true_peak = mode == PeakMeter::TruePeak;
+    }
+
     pub fn read_levels(&self) -> Vec<AudioLevelSample> {
         self.order
             .iter()
             .filter_map(|id| {
                 self.strips.get(id).map(|s| AudioLevelSample {
                     id: id.clone(),
-                    peak_db: s.last_peak_db,
+                    peak_db: s.meter_peak_db,
                     input_db: s.last_input_db,
                     muted_speech: s.muted_speech_active,
                     lufs_momentary: None,
@@ -1852,5 +1990,165 @@ mod track_routing_tests {
         tracks.mask = 0b0000_0001;
         run_quanta(&mut engine, &mut tracks, 4);
         assert!(tracks.track(3).iter().all(|&s| s == 0.0));
+    }
+
+    fn feed_stereo(engine: &mut AudioMixerEngine, id: &str, l: f32, r: f32) {
+        let frames = TARGET_RING_FRAMES + QUANTUM_FRAMES * 4;
+        let mut samples = Vec::with_capacity(frames * 2);
+        for _ in 0..frames {
+            samples.push(l);
+            samples.push(r);
+        }
+        engine.push_external_pcm(id, &samples);
+    }
+
+    /// Ganho de cada lado do balanço: centro é unitário, lado oposto cai até silêncio.
+    #[test]
+    fn balance_center_is_identity_and_extremes_silence_opposite_side() {
+        let (l, r) = balance_gains(0.0);
+        assert!(
+            (l - 1.0).abs() < 1e-6 && (r - 1.0).abs() < 1e-6,
+            "centro {l} {r}"
+        );
+        let (l, r) = balance_gains(-1.0);
+        assert!((l - 1.0).abs() < 1e-6, "esquerda intacta em -1: {l}");
+        assert!(r.abs() < 1e-6, "direita silenciada em -1: {r}");
+        let (l, r) = balance_gains(1.0);
+        assert!(l.abs() < 1e-6, "esquerda silenciada em +1: {l}");
+        assert!((r - 1.0).abs() < 1e-6, "direita intacta em +1: {r}");
+        // Nenhum lado passa de 1; o lado oposto ao balanço diminui monotonicamente.
+        let mut prev_l = 1.0_f32;
+        let mut prev_r = 0.0_f32;
+        for i in 0..=20 {
+            let b = -1.0 + i as f32 / 10.0;
+            let (l, r) = balance_gains(b);
+            assert!(l <= 1.0 + 1e-6 && r <= 1.0 + 1e-6, "sem ganho extra em {b}");
+            if b <= 0.0 {
+                assert!(r + 1e-6 >= prev_r, "direita cresce até o centro em {b}");
+                prev_r = r;
+            } else {
+                assert!(l <= prev_l + 1e-6, "esquerda cai após o centro em {b}");
+                prev_l = l;
+            }
+        }
+    }
+
+    #[test]
+    fn mono_downmix_averages_channels() {
+        assert_eq!(mono_downmix(1.0, 0.0), 0.5);
+        assert_eq!(mono_downmix(-0.5, 0.5), 0.0);
+    }
+
+    #[test]
+    fn mono_and_balance_apply_on_program_bus() {
+        let mut engine = AudioMixerEngine::new(AudioMixerSettings {
+            channels: vec![AudioChannel {
+                mono: true,
+                ..plain_channel("mic", AudioChannelKind::Mic, 0b0000_0001)
+            }],
+            party_voice_enabled: true,
+            monitor_device_id: None,
+        });
+        feed_stereo(&mut engine, "mic", 1.0, 0.0);
+        let mut tracks = TrackBuffers::new();
+        let prog = run_quanta(&mut engine, &mut tracks, 4);
+        assert!(
+            prog.iter().all(|&s| (s - 0.5).abs() < 1e-4),
+            "mono de (1,0) deve dar (0.5,0.5)"
+        );
+
+        let mut engine = AudioMixerEngine::new(AudioMixerSettings {
+            channels: vec![AudioChannel {
+                balance: -1.0,
+                ..plain_channel("desk", AudioChannelKind::Desktop, 0b0000_0001)
+            }],
+            party_voice_enabled: true,
+            monitor_device_id: None,
+        });
+        feed_stereo(&mut engine, "desk", 0.5, 0.5);
+        let prog = run_quanta(&mut engine, &mut tracks, 4);
+        assert!(prog
+            .chunks(2)
+            .all(|f| (f[0] - 0.5).abs() < 1e-4 && f[1].abs() < 1e-6));
+    }
+
+    /// Medidor de pico verdadeiro: seno de fs/4 defasado em 45° tem amostras em ±0,707 e pico
+    /// contínuo de 1,0, cerca de +3 dB acima do pico de amostra.
+    #[test]
+    fn true_peak_exceeds_sample_peak_by_three_db_on_quarter_rate_sine() {
+        let mut det = TruePeakDetector::new();
+        let mut sample_peak = 0.0_f32;
+        let mut true_peak = 0.0_f32;
+        for n in 0..960 {
+            let phase = std::f32::consts::FRAC_PI_2 * n as f32 + std::f32::consts::FRAC_PI_4;
+            let v = phase.sin();
+            sample_peak = sample_peak.max(v.abs());
+            true_peak = true_peak.max(det.push(v, v));
+        }
+        let diff_db = linear_to_db(true_peak) - linear_to_db(sample_peak);
+        assert!((diff_db - 3.0).abs() < 0.3, "diferença {diff_db} dB");
+        assert!(
+            true_peak <= 1.01,
+            "pico verdadeiro não ultrapassa 1,0: {true_peak}"
+        );
+    }
+
+    #[test]
+    fn true_peak_of_silence_and_dc_is_not_inflated() {
+        let mut det = TruePeakDetector::new();
+        for _ in 0..100 {
+            assert_eq!(det.push(0.0, 0.0), 0.0);
+        }
+        let mut last = 0.0;
+        for _ in 0..100 {
+            last = det.push(0.5, 0.5);
+        }
+        assert!(
+            (last - 0.5).abs() < 1e-3,
+            "CC mantém ganho unitário: {last}"
+        );
+    }
+
+    /// Ballística do medidor: taxas do OBS por segundo.
+    #[test]
+    fn meter_decay_rates_match_obs_values() {
+        assert!((meter_decay_db_per_s(MeterDecay::Fast) - 23.53).abs() < 1e-6);
+        assert!((meter_decay_db_per_s(MeterDecay::Medium) - 11.76).abs() < 1e-6);
+        assert!((meter_decay_db_per_s(MeterDecay::Slow) - 8.57).abs() < 1e-6);
+    }
+
+    #[test]
+    fn true_peak_mode_reports_inter_sample_peak_in_levels() {
+        let mut engine = AudioMixerEngine::new(AudioMixerSettings {
+            channels: vec![plain_channel(
+                "desk",
+                AudioChannelKind::Desktop,
+                0b0000_0001,
+            )],
+            party_voice_enabled: true,
+            monitor_device_id: None,
+        });
+        // Seno de fs/4 defasado em 45° como fonte de 2 canais (amplitude 1,0 após ganho).
+        let frames = TARGET_RING_FRAMES + QUANTUM_FRAMES * 8;
+        let mut samples = Vec::with_capacity(frames * 2);
+        for n in 0..frames {
+            let v = (std::f32::consts::FRAC_PI_2 * n as f32 + std::f32::consts::FRAC_PI_4).sin();
+            samples.push(v);
+            samples.push(v);
+        }
+        engine.push_external_pcm("desk", &samples);
+        engine.set_peak_meter(PeakMeter::TruePeak);
+        let mut tracks = TrackBuffers::new();
+        run_quanta(&mut engine, &mut tracks, 6);
+        let lvl = engine
+            .read_levels()
+            .into_iter()
+            .find(|l| l.id == "desk")
+            .unwrap();
+        assert!(
+            lvl.peak_db > -0.6,
+            "pico verdadeiro perto de 0 dBFS: {}",
+            lvl.peak_db
+        );
     }
 }

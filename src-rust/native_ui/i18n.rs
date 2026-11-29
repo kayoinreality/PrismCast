@@ -569,6 +569,18 @@ pub const EN: &[(&str, &str)] = &[
     ("Verde", "Green"),
     ("Azul", "Blue"),
     ("Magenta", "Magenta"),
+    ("Propriedades avançadas de áudio", "Advanced audio properties"),
+    ("Nome", "Name"),
+    ("Mono", "Mono"),
+    ("Balanço", "Balance"),
+    ("Sincronia", "Sync offset"),
+    ("Monitoramento", "Monitoring"),
+    ("Faixas 1–6", "Tracks 1–6"),
+    ("Mistura L e R em mono antes do balanço", "Mixes L and R to mono before the balance"),
+    ("Duplo clique centraliza o balanço", "Double-click to center the balance"),
+    ("E", "L"),
+    ("C", "C"),
+    ("D", "R"),
 ];
 
 #[cfg(test)]

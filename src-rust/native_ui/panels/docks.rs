@@ -866,7 +866,12 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let n = app.settings.audio_mixer.channels.len();
 
     let mut add_channel = false;
+    let mut open_advanced = false;
     theme::dock_header(ui, tr("Mixer"), Some(n), &prism, |ui| {
+        if theme::icon_button(ui, Icon::Settings, tr("Propriedades avançadas de áudio")).clicked()
+        {
+            open_advanced = true;
+        }
         if theme::button(
             ui,
             tr("Canal de app"),
@@ -879,6 +884,9 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         }
         theme::chip(ui, "48K", prism.palette.text_muted);
     });
+    if open_advanced {
+        app.audio_advanced_open = true;
+    }
     if add_channel {
         app.settings.audio_mixer.channels.push(AudioChannel {
             id: format!("app-{}", Uuid::new_v4()),
@@ -898,7 +906,9 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     // Saída (bus de programa): pico + pico retido + loudness BS.1770 (M = 400 ms, S = 3 s)
     let program = app.audio_levels.get(PROGRAM_BUS_LEVEL_ID).cloned();
     let prog_peak = program.as_ref().map(|l| l.peak_db).unwrap_or(-60.0);
-    let prog_hold = theme::update_peak_hold(&mut app.peak_holds, PROGRAM_BUS_LEVEL_ID, prog_peak);
+    let decay = crate::audio_mixer::meter_decay_db_per_s(app.settings.audio_output.meter_decay);
+    let (prog_bar, prog_hold) =
+        theme::update_meter(&mut app.peak_holds, PROGRAM_BUS_LEVEL_ID, prog_peak, decay);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         theme::icon(ui, Icon::Broadcast, 14.0, prism.palette.accent);
@@ -917,7 +927,7 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             ui.label(theme::text(ui, "M", 10.5, FontWeight::Medium, prism.palette.text_muted));
         });
     });
-    theme::paint_vu_meter_ex(ui, prog_peak, Some(prog_hold), false, avail_w, 8.0);
+    theme::paint_vu_meter_ex(ui, prog_bar, Some(prog_hold), false, avail_w, 8.0);
     ui.add_space(6.0);
     theme::hairline(ui, &prism);
     ui.add_space(6.0);
@@ -942,7 +952,7 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     .get(&ch.id)
                     .map(|l| l.peak_db)
                     .unwrap_or(-60.0);
-                let hold = theme::update_peak_hold(&mut app.peak_holds, &ch.id, peak);
+                let (bar, hold) = theme::update_meter(&mut app.peak_holds, &ch.id, peak, decay);
                 let has_dsp = ch.filters.gate.enabled
                     || ch.filters.compressor.enabled
                     || ch.filters.eq_enabled
@@ -1030,7 +1040,7 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     });
                 });
                 ui.add_space(2.0);
-                theme::paint_vu_meter_ex(ui, peak, Some(hold), ch.muted, avail_w - 22.0, 6.0);
+                theme::paint_vu_meter_ex(ui, bar, Some(hold), ch.muted, avail_w - 22.0, 6.0);
                 let fader_accent = if ch.muted {
                     prism.palette.text_muted
                 } else {
@@ -1248,6 +1258,29 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                                 ch.sync_offset_ms = sync_f.round() as i32;
                                 dirty = true;
                             }
+                            ui.add_space(6.0);
+
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(GlassToggle::new(&mut ch.mono).label(tr("Mono")))
+                                    .on_hover_text(tr("Mistura L e R em mono antes do balanço"))
+                                    .changed()
+                                {
+                                    dirty = true;
+                                }
+                            });
+                            let balance_resp = ui.add(
+                                GlassSlider::new(&mut ch.balance, -1.0..=1.0)
+                                    .label(tr("Balanço"))
+                                    .decimals(2),
+                            );
+                            if balance_resp.double_clicked() {
+                                ch.balance = 0.0;
+                                dirty = true;
+                            } else if balance_resp.changed() {
+                                dirty = true;
+                            }
+                            balance_resp.on_hover_text(tr("Duplo clique centraliza o balanço"));
                         });
 
                     ui.add_space(8.0);

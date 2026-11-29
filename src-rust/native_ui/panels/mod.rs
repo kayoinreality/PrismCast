@@ -12,6 +12,7 @@
 //!
 //! Organização: `chrome` (moldura), `studio` (workspace), `docks`, `inspector` e `screens`.
 
+mod audio_advanced;
 mod chrome;
 mod docks;
 mod inspector;
@@ -23,6 +24,7 @@ mod settings_output;
 mod settings_video;
 mod studio;
 
+pub(crate) use audio_advanced::show_audio_advanced_window;
 pub(crate) use chrome::{
     show_confirm_quit_modal, show_nav_rail, show_status_bar, show_toast_overlay, show_top_bar,
 };

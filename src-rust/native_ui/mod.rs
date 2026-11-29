@@ -130,6 +130,8 @@ pub struct PrismCastNativeApp {
     /// Itens selecionados na Fontes (Ctrl/Shift+clique ou clique em grupo). Vazio = só `selected_item_id`.
     pub selection_ids: Vec<String>,
     pub filter_channel_id: Option<String>,
+    /// Janela "Propriedades avançadas de áudio" (mixer → engrenagem ou paleta de comandos).
+    pub audio_advanced_open: bool,
 
     pub picker: SourcePickerModal,
     pub palette: palette::CommandPalette,
@@ -316,6 +318,7 @@ impl PrismCastNativeApp {
             edit_vertical: false,
             selected_item_id,
             filter_channel_id: None,
+            audio_advanced_open: false,
             picker: SourcePickerModal::default(),
             palette: palette::CommandPalette::default(),
             stage_interaction: StageInteraction::default(),
@@ -838,6 +841,13 @@ impl PrismCastNativeApp {
             A::OpenStats,
         ));
         v.push(c(
+            tr("Propriedades avançadas de áudio").into(),
+            tr("Áudio"),
+            Icon::Sliders,
+            None,
+            A::OpenAudioAdvanced,
+        ));
+        v.push(c(
             tr("Desfazer").into(),
             tr("Edição"),
             Icon::Undo,
@@ -913,6 +923,7 @@ impl PrismCastNativeApp {
             A::Undo => self.undo(),
             A::OpenProjector(kind) => self.open_projector(kind, None),
             A::OpenStats => self.stats_open = true,
+            A::OpenAudioAdvanced => self.audio_advanced_open = true,
         }
     }
 

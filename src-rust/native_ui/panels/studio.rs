@@ -406,4 +406,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     if let Some(ch_id) = app.filter_channel_id.clone() {
         show_audio_filters_modal(app, &ctx, &ch_id);
     }
+    if app.audio_advanced_open {
+        show_audio_advanced_window(app, &ctx);
+    }
 }

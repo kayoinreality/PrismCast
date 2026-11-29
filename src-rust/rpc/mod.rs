@@ -274,6 +274,10 @@ impl AppEngine {
         let audio_mixer = Arc::new(Mutex::new(AudioMixerEngine::new(
             initial.audio_mixer.clone(),
         )));
+        audio_mixer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_peak_meter(initial.audio_output.peak_meter);
         let audio_runtime = Arc::new(AudioRuntime::new(audio_mixer.clone()));
         let capture = CaptureManager::new(initial.studio.fps);
         let gpu_capture = if init_gpu_eagerly {
@@ -908,6 +912,12 @@ impl AppEngine {
                 .lock()
                 .await
                 .set_encoder_settings(next.stream_encoder.clone());
+        }
+        if next.audio_output.peak_meter != prev.audio_output.peak_meter {
+            self.audio_mixer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_peak_meter(next.audio_output.peak_meter);
         }
         if serde_json::to_string(&next.audio_mixer).ok()
             != serde_json::to_string(&prev.audio_mixer).ok()

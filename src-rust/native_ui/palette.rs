@@ -32,6 +32,7 @@ pub enum PaletteAction {
     Undo,
     OpenProjector(ProjectorKind),
     OpenStats,
+    OpenAudioAdvanced,
 }
 
 /// Uma entrada da paleta.
