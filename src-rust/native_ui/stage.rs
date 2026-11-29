@@ -8,7 +8,7 @@
 //! - Nunca desenha botão flutuante sobre fontes ativas no palco.
 
 use crate::capture::CaptureStatus;
-use crate::compositor::capture_key_for_item;
+use crate::compositor::{capture_key_for_item, CANVAS_H, CANVAS_V};
 use crate::native_ui::theme;
 use crate::native_ui::theme::RichTextWeight;
 use crate::protocol::{Scene, SceneItem, SourceTransform, SourceType};
@@ -31,8 +31,20 @@ pub enum CornerHandle {
     Se,
 }
 
+/// Distância (px) da alça de rotação acima do topo do item.
+const ROTATE_HANDLE_OFFSET: f32 = 26.0;
+/// Passo de snap da rotação com Shift (graus).
+const ROTATE_SNAP_DEG: f32 = 15.0;
+
 #[derive(Debug, Clone)]
 enum DragOp {
+    Rotate {
+        item_id: String,
+        center: Pos2,
+        start_pointer_deg: f32,
+        start_rot: f32,
+        orig: SourceTransform,
+    },
     Move {
         item_id: String,
         start_rel: Pos2,
@@ -111,6 +123,66 @@ fn item_rect_in_stage(stage: Rect, tf: &SourceTransform) -> Rect {
             (tf.height * stage.height()).max(8.0),
         ),
     )
+}
+
+/// Rotação do item em graus, sempre finita e em `0..360`.
+fn rotation_of(tf: &SourceTransform) -> f32 {
+    if tf.rotation_deg.is_finite() {
+        tf.rotation_deg.rem_euclid(360.0)
+    } else {
+        0.0
+    }
+}
+
+/// Gira `p` em torno de `c` pelo ângulo em graus (sentido horário na tela).
+fn rotate_about(c: Pos2, p: Pos2, deg: f32) -> Pos2 {
+    let (s, co) = deg.to_radians().sin_cos();
+    let d = p - c;
+    c + Vec2::new(d.x * co - d.y * s, d.x * s + d.y * co)
+}
+
+/// Verdadeiro se `p` cai dentro do retângulo `r` girado em torno do centro por `deg`.
+fn rotated_contains(r: Rect, deg: f32, p: Pos2) -> bool {
+    r.contains(rotate_about(r.center(), p, -deg))
+}
+
+/// Posição de um canto do retângulo já girado.
+fn corner_pos_rotated(r: Rect, c: CornerHandle, deg: f32) -> Pos2 {
+    rotate_about(r.center(), corner_pos(r, c), deg)
+}
+
+/// Posição da alça de rotação: acima do topo do item, acompanhando a rotação.
+fn rotate_handle_pos(r: Rect, deg: f32) -> Pos2 {
+    rotate_about(
+        r.center(),
+        Pos2::new(r.center().x, r.top() - ROTATE_HANDLE_OFFSET),
+        deg,
+    )
+}
+
+/// Converte um deslocamento normalizado do palco para o espaço local do item (sem rotação),
+/// também normalizado. Usado para que as alças de redimensionamento sigam o item girado.
+fn local_delta(dx: f32, dy: f32, stage: Rect, deg: f32) -> (f32, f32) {
+    let px = dx * stage.width();
+    let py = dy * stage.height();
+    let (s, co) = (-deg).to_radians().sin_cos();
+    let lx = px * co - py * s;
+    let ly = px * s + py * co;
+    (lx / stage.width().max(1.0), ly / stage.height().max(1.0))
+}
+
+/// Contorno do retângulo girado (quatro cantos ligados).
+fn rotated_outline(r: Rect, deg: f32, stroke: Stroke) -> egui::Shape {
+    let pts: Vec<Pos2> = [
+        r.left_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+    ]
+    .into_iter()
+    .map(|p| rotate_about(r.center(), p, deg))
+    .collect();
+    egui::Shape::closed_line(pts, stroke)
 }
 
 fn corner_pos(r: Rect, c: CornerHandle) -> Pos2 {
@@ -306,8 +378,9 @@ pub fn show_stage_viewport(
 
     let hit_test = |pos: Pos2, items: &[&SceneItem]| -> Option<String> {
         for it in items.iter().rev() {
-            let r = item_rect_in_stage(stage_rect, tf_of(it, vertical));
-            if r.contains(pos) {
+            let tf = tf_of(it, vertical);
+            let r = item_rect_in_stage(stage_rect, tf);
+            if rotated_contains(r, rotation_of(tf), pos) {
                 return Some(it.id.clone());
             }
         }
@@ -330,7 +403,19 @@ pub fn show_stage_viewport(
             if let Some(sel_id) = selected_id {
                 if let Some(sel_item) = visible_items.iter().find(|it| it.id == sel_id) {
                     if !sel_item.locked {
-                        let r = item_rect_in_stage(stage_rect, tf_of(sel_item, vertical));
+                        let tf = tf_of(sel_item, vertical);
+                        let deg = rotation_of(tf);
+                        let r = item_rect_in_stage(stage_rect, tf);
+                        if rotate_handle_pos(r, deg).distance(pointer) <= 12.0 {
+                            interaction.drag = Some(DragOp::Rotate {
+                                item_id: sel_item.id.clone(),
+                                center: r.center(),
+                                start_pointer_deg: (pointer - r.center()).angle().to_degrees(),
+                                start_rot: deg,
+                                orig: tf.clone(),
+                            });
+                            started_handle = true;
+                        }
                         let corners = [
                             CornerHandle::Nw,
                             CornerHandle::Ne,
@@ -338,7 +423,10 @@ pub fn show_stage_viewport(
                             CornerHandle::Se,
                         ];
                         for corner in corners {
-                            if corner_pos(r, corner).distance(pointer) <= 12.0 {
+                            if started_handle {
+                                break;
+                            }
+                            if corner_pos_rotated(r, corner, deg).distance(pointer) <= 12.0 {
                                 let alt = ui.input(|i| i.modifiers.alt);
                                 interaction.drag = Some(DragOp::Resize {
                                     item_id: sel_item.id.clone(),
@@ -386,6 +474,27 @@ pub fn show_stage_viewport(
             let cur_rel = to_rel(pointer);
             let shift = ui.input(|i| i.modifiers.shift);
             match drag {
+                DragOp::Rotate {
+                    item_id,
+                    center,
+                    start_pointer_deg,
+                    start_rot,
+                    orig,
+                } => {
+                    let cur_deg = (pointer - *center).angle().to_degrees();
+                    let mut deg = start_rot + (cur_deg - start_pointer_deg);
+                    if shift {
+                        deg = (deg / ROTATE_SNAP_DEG).round() * ROTATE_SNAP_DEG;
+                    }
+                    let mut next = orig.clone();
+                    next.rotation_deg = deg.rem_euclid(360.0);
+                    actions.push(StageAction::UpdateTransform {
+                        item_id: item_id.clone(),
+                        vertical,
+                        transform: next,
+                        commit_undo: false,
+                    });
+                }
                 DragOp::Move {
                     item_id,
                     start_rel,
@@ -426,8 +535,12 @@ pub fn show_stage_viewport(
                     orig,
                     crop_mode,
                 } => {
-                    let dx = cur_rel.x - start_rel.x;
-                    let dy = cur_rel.y - start_rel.y;
+                    let (dx, dy) = local_delta(
+                        cur_rel.x - start_rel.x,
+                        cur_rel.y - start_rel.y,
+                        stage_rect,
+                        rotation_of(orig),
+                    );
                     let mut next = orig.clone();
                     if *crop_mode {
                         let ow = orig.width.max(0.05);
@@ -525,7 +638,9 @@ pub fn show_stage_viewport(
     if resp.drag_stopped() {
         if let Some(drag) = interaction.drag.take() {
             let item_id = match drag {
-                DragOp::Move { item_id, .. } | DragOp::Resize { item_id, .. } => item_id,
+                DragOp::Move { item_id, .. }
+                | DragOp::Resize { item_id, .. }
+                | DragOp::Rotate { item_id, .. } => item_id,
             };
             if let Some(it) = visible_items.iter().find(|i| i.id == item_id) {
                 actions.push(StageAction::UpdateTransform {
@@ -538,6 +653,53 @@ pub fn show_stage_viewport(
         }
         interaction.snap_x = None;
         interaction.snap_y = None;
+    }
+
+    // Setas do teclado movem a fonte selecionada (1 px do canvas; Shift = 10 px).
+    // Só atua com o ponteiro sobre o palco e sem campo de texto em foco.
+    if resp.hovered() && interaction.drag.is_none() && !ui.ctx().egui_wants_keyboard_input() {
+        if let Some(sel_id) = selected_id {
+            if let Some(sel_item) = visible_items.iter().find(|it| it.id == sel_id) {
+                if !sel_item.locked {
+                    let (cw, ch) = if vertical {
+                        (CANVAS_V.0 as f32, CANVAS_V.1 as f32)
+                    } else {
+                        (CANVAS_H.0 as f32, CANVAS_H.1 as f32)
+                    };
+                    let step = if ui.input(|i| i.modifiers.shift) {
+                        10.0
+                    } else {
+                        1.0
+                    };
+                    let (mut ddx, mut ddy) = (0.0f32, 0.0f32);
+                    ui.input(|i| {
+                        if i.key_pressed(egui::Key::ArrowLeft) {
+                            ddx -= step;
+                        }
+                        if i.key_pressed(egui::Key::ArrowRight) {
+                            ddx += step;
+                        }
+                        if i.key_pressed(egui::Key::ArrowUp) {
+                            ddy -= step;
+                        }
+                        if i.key_pressed(egui::Key::ArrowDown) {
+                            ddy += step;
+                        }
+                    });
+                    if ddx != 0.0 || ddy != 0.0 {
+                        let mut next = tf_of(sel_item, vertical).clone();
+                        next.x += ddx / cw;
+                        next.y += ddy / ch;
+                        actions.push(StageAction::UpdateTransform {
+                            item_id: sel_item.id.clone(),
+                            vertical,
+                            transform: next,
+                            commit_undo: true,
+                        });
+                    }
+                }
+            }
+        }
     }
 
     // Menu de contexto (botão direito)
@@ -649,13 +811,13 @@ pub fn show_stage_viewport(
     if let Some(ref hid) = interaction.hover_id {
         if Some(hid.as_str()) != selected_id {
             if let Some(it) = visible_items.iter().find(|i| &i.id == hid) {
-                let r = item_rect_in_stage(stage_rect, tf_of(it, vertical));
-                painter.rect_stroke(
+                let tf = tf_of(it, vertical);
+                let r = item_rect_in_stage(stage_rect, tf);
+                painter.add(rotated_outline(
                     r,
-                    CornerRadius::same(4),
+                    rotation_of(tf),
                     Stroke::new(1.2_f32, prism.palette.accent.gamma_multiply(0.7)),
-                    StrokeKind::Inside,
-                );
+                ));
             }
         }
     }
@@ -664,6 +826,7 @@ pub fn show_stage_viewport(
     if let Some(sel_id) = selected_id {
         if let Some(sel_item) = visible_items.iter().find(|it| it.id == sel_id) {
             let tf = tf_of(sel_item, vertical);
+            let deg = rotation_of(tf);
             let r = item_rect_in_stage(stage_rect, tf);
             let is_missing = capture_key_for_item(sel_item)
                 .and_then(|k| capture_statuses.get(&k))
@@ -686,12 +849,7 @@ pub fn show_stage_viewport(
                 }
             };
 
-            painter.rect_stroke(
-                r,
-                CornerRadius::same(4),
-                Stroke::new(1.8_f32, border_col),
-                StrokeKind::Inside,
-            );
+            painter.add(rotated_outline(r, deg, Stroke::new(1.8_f32, border_col)));
 
             let mut tag = sel_item.name.clone();
             if sel_item.locked {
@@ -719,13 +877,24 @@ pub fn show_stage_viewport(
             );
 
             if !sel_item.locked {
+                // Haste e alça de rotação acima do topo do item
+                let top_mid = rotate_about(r.center(), Pos2::new(r.center().x, r.top()), deg);
+                let rot_handle = rotate_handle_pos(r, deg);
+                painter.line_segment([top_mid, rot_handle], Stroke::new(1.4_f32, border_col));
+                painter.circle(
+                    rot_handle,
+                    6.0,
+                    Color32::WHITE,
+                    Stroke::new(1.4_f32, border_col),
+                );
+
                 for corner in [
                     CornerHandle::Nw,
                     CornerHandle::Ne,
                     CornerHandle::Sw,
                     CornerHandle::Se,
                 ] {
-                    let cp = corner_pos(r, corner);
+                    let cp = corner_pos_rotated(r, corner, deg);
                     let hr = Rect::from_center_size(cp, Vec2::splat(9.5));
                     painter.rect_filled(hr, CornerRadius::same(3), Color32::WHITE);
                     painter.rect_stroke(

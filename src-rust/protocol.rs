@@ -363,6 +363,8 @@ pub struct SourceSettings {
     pub rounded: Option<bool>,
     pub restart_on_show: Option<bool>,
     pub audio_channel_id: Option<String>,
+    /// Id da cena referenciada por `SourceType::SceneSource` (serializado como `sceneId`).
+    pub scene_id: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -429,6 +431,11 @@ impl SourceTransform {
         self.x = self.x.clamp(-2.0, 2.0);
         self.y = self.y.clamp(-2.0, 2.0);
         self.opacity = self.opacity.clamp(0.0, 1.0);
+        self.rotation_deg = if self.rotation_deg.is_finite() {
+            self.rotation_deg.rem_euclid(360.0)
+        } else {
+            0.0
+        };
         self.crop_top = self.crop_top.map(|v| v.clamp(0.0, 0.9));
         self.crop_bottom = self.crop_bottom.map(|v| v.clamp(0.0, 0.9));
         self.crop_left = self.crop_left.map(|v| v.clamp(0.0, 0.9));

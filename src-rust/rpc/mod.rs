@@ -303,6 +303,7 @@ impl AppEngine {
             .iter()
             .find(|s| s.id == initial.scenes.preview_scene_id)
             .cloned();
+        compositor.set_scene_library(&initial.scenes.scenes);
         compositor.set_scenes_with_config(
             prog_scene,
             prev_scene,
@@ -967,17 +968,16 @@ impl AppEngine {
                 .iter()
                 .find(|s| s.id == next.scenes.preview_scene_id)
                 .cloned();
-            self.compositor
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .set_scenes_with_config(
-                    prog_scene,
-                    prev_scene,
-                    next.scenes.transition_type,
-                    next.scenes.transition_duration_ms,
-                    Some(next.scenes.custom_transition.clone()),
-                    now_ms(),
-                );
+            let mut comp = self.compositor.lock().unwrap_or_else(|e| e.into_inner());
+            comp.set_scene_library(&next.scenes.scenes);
+            comp.set_scenes_with_config(
+                prog_scene,
+                prev_scene,
+                next.scenes.transition_type,
+                next.scenes.transition_duration_ms,
+                Some(next.scenes.custom_transition.clone()),
+                now_ms(),
+            );
         }
         if serde_json::to_string(&next.gpu_pipeline).ok()
             != serde_json::to_string(&prev.gpu_pipeline).ok()
@@ -2524,17 +2524,16 @@ impl AppEngine {
                     .iter()
                     .find(|s| s.id == prev_id)
                     .cloned();
-                self.compositor
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .set_scenes_with_config(
-                        prog,
-                        prev,
-                        transition,
-                        duration_ms,
-                        Some(settings.scenes.custom_transition.clone()),
-                        now_ms(),
-                    );
+                let mut comp = self.compositor.lock().unwrap_or_else(|e| e.into_inner());
+                comp.set_scene_library(&settings.scenes.scenes);
+                comp.set_scenes_with_config(
+                    prog,
+                    prev,
+                    transition,
+                    duration_ms,
+                    Some(settings.scenes.custom_transition.clone()),
+                    now_ms(),
+                );
                 json!({ "ok": true })
             }
             "studio.setSceneItemEnabled" | "studio_set_scene_item_enabled" => {

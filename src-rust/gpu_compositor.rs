@@ -3,7 +3,8 @@
 //! Recursos principais:
 //! - Inicialização segura com fallback automático para adaptador software (`WgpuBackend::try_new`).
 //! - Shaders WGSL compilados nativamente:
-//!   - [`LAYER_COMPOSITE_WGSL`]: quad por camada com transform, crop UV, `flip_x`, `opacity`,
+//!   - [`LAYER_COMPOSITE_WGSL`]: quad por camada com transform, rotação, crop UV, `flip_x`/`flip_y`, `opacity`,
+//!     modos de mesclagem (um pipeline por modo, blend state fixo-função),
 //!     máscara SDF anti-aliased de cantos arredondados e premultiplied alpha blending.
 //!   - [`TRANSITION_WGSL`]: transições `Cut`, `Fade`, `FadeToBlack`, `Slide`, `Stinger`
 //!     (alpha overlay + corte exato em `stinger_transition_point_ms`), `LumaWipe` (matte customizado
@@ -13,7 +14,9 @@
 //! - Renderização pura GPU-para-GPU (`render_to_gpu_texture`) com readback CPU sob demanda.
 
 use crate::capture::{CaptureManager, FrameBuffer};
-use crate::compositor::{compute_scene_layers, CompositorBackend, ComputedLayerLayout};
+use crate::compositor::{
+    compute_scene_layers, CompositorBackend, ComputedLayerLayout, SceneLibrary,
+};
 use crate::protocol::{
     CustomShaderPreset, CustomTransitionConfig, Scene, StudioCompositorSettings, TransitionType,
 };
@@ -36,6 +39,8 @@ struct LayerUniforms {
     params: vec4<f32>,
     rect_px: vec4<f32>,
     draw_px: vec4<f32>,
+    affine: vec4<f32>,
+    blend: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: LayerUniforms;
@@ -59,15 +64,17 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VertexOutput {
         vec2<f32>(0.0, 1.0)
     );
     let corner = corners[vid];
-    let cx = u.dst_rect.x + corner.x * u.dst_rect.z;
-    let cy = u.dst_rect.y + corner.y * u.dst_rect.w;
+    // Quad girado: origem em dst_rect.xy e eixos X/Y já rotacionados em `affine` (normalizados).
+    let cx = u.dst_rect.x + corner.x * u.affine.x + corner.y * u.affine.z;
+    let cy = u.dst_rect.y + corner.x * u.affine.y + corner.y * u.affine.w;
 
     var out: VertexOutput;
     out.pos = vec4<f32>(cx * 2.0 - 1.0, 1.0 - cy * 2.0, 0.0, 1.0);
     let ux = select(corner.x, 1.0 - corner.x, u.params.y > 0.5);
+    let uy = select(corner.y, 1.0 - corner.y, u.blend.y > 0.5);
     out.uv = vec2<f32>(
         u.uv_rect.x + ux * u.uv_rect.z,
-        u.uv_rect.y + corner.y * u.uv_rect.w
+        u.uv_rect.y + uy * u.uv_rect.w
     );
     out.local_uv = corner;
     return out;
@@ -97,7 +104,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     let final_a = clamp(base_a * u.params.x * aa, 0.0, 1.0);
-    return vec4<f32>(base_rgb * final_a, final_a);
+    // Modos por código (u.blend.x): 0 Normal, 1 Additive, 2 Subtract, 3 Screen, 4 Multiply, 5 Lighten, 6 Darken.
+    // Multiply e Darken usam o fator `mix(1, s, k)` multiplicado/minimizado no destino via blend state;
+    // os demais recebem a contribuição premultiplicada `k * s`.
+    let mode = u.blend.x;
+    let uses_mix = (abs(mode - 4.0) < 0.5) || (abs(mode - 6.0) < 0.5);
+    let premul = base_rgb * final_a;
+    let mixed = mix(vec3<f32>(1.0, 1.0, 1.0), base_rgb, final_a);
+    return vec4<f32>(select(premul, mixed, uses_mix), final_a);
 }
 "#;
 
@@ -316,7 +330,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// Uniforms de uma camada no shader `LAYER_COMPOSITE_WGSL` (96 bytes, alinhado a 16 bytes).
+/// Uniforms de uma camada no shader `LAYER_COMPOSITE_WGSL` (128 bytes, alinhado a 16 bytes).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct LayerUniforms {
@@ -332,6 +346,10 @@ pub struct LayerUniforms {
     pub rect_px: [f32; 4],
     /// `(draw_w_px, draw_h_px, 0.0, 0.0)`.
     pub draw_px: [f32; 4],
+    /// Eixos X/Y do conteúdo girado, normalizados: `(ex.x, ex.y, ey.x, ey.y)`.
+    pub affine: [f32; 4],
+    /// `(blend_code, flip_y, 0.0, 0.0)`.
+    pub blend: [f32; 4],
 }
 
 /// Uniforms do shader de transição `TRANSITION_WGSL` (48 bytes, alinhado a 16 bytes).
@@ -560,6 +578,54 @@ struct GpuRenderTarget {
     height: u32,
 }
 
+/// Quantidade de modos de mesclagem de camadas (códigos `0..LAYER_BLEND_MODE_COUNT`).
+pub const LAYER_BLEND_MODE_COUNT: u32 = 7;
+
+/// Estado de mistura fixo-função de cada modo, equivalente à fórmula de `compositor::blend_channel`.
+///
+/// O shader entrega `k*s` (premultiplicado) para Additive/Subtract/Screen/Lighten, e `mix(1, s, k)`
+/// para Multiply/Darken. O alfa do destino é sempre preservado (opaco).
+pub(crate) fn layer_blend_state(code: u32) -> wgpu::BlendState {
+    use wgpu::{BlendComponent, BlendFactor as F, BlendOperation as O, BlendState};
+    let keep_alpha = BlendComponent {
+        src_factor: F::Zero,
+        dst_factor: F::One,
+        operation: O::Add,
+    };
+    let color = |src_factor, dst_factor, operation| BlendComponent {
+        src_factor,
+        dst_factor,
+        operation,
+    };
+    match code {
+        1 => BlendState {
+            color: color(F::One, F::One, O::Add),
+            alpha: keep_alpha,
+        },
+        2 => BlendState {
+            color: color(F::One, F::One, O::ReverseSubtract),
+            alpha: keep_alpha,
+        },
+        3 => BlendState {
+            color: color(F::One, F::OneMinusSrc, O::Add),
+            alpha: keep_alpha,
+        },
+        4 => BlendState {
+            color: color(F::Zero, F::Src, O::Add),
+            alpha: keep_alpha,
+        },
+        5 => BlendState {
+            color: color(F::One, F::One, O::Max),
+            alpha: keep_alpha,
+        },
+        6 => BlendState {
+            color: color(F::One, F::One, O::Min),
+            alpha: keep_alpha,
+        },
+        _ => wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+    }
+}
+
 /// Backend GPU nativo (`wgpu 30`: DX12 / Vulkan / Metal / fallback software) implementando [`CompositorBackend`].
 pub struct WgpuBackend {
     device: wgpu::Device,
@@ -568,7 +634,7 @@ pub struct WgpuBackend {
     driver_info: String,
 
     layer_bind_group_layout: wgpu::BindGroupLayout,
-    layer_pipeline: wgpu::RenderPipeline,
+    layer_pipelines: Vec<wgpu::RenderPipeline>,
     layer_uniform_buffer: wgpu::Buffer,
     layer_uniform_capacity: usize,
     uniform_align: usize,
@@ -850,39 +916,44 @@ impl WgpuBackend {
                 immediate_size: 0,
             });
 
-        let layer_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("prismcast-layer-pipeline"),
-            layout: Some(&layer_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &layer_shader,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &layer_shader,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: TARGET_FORMAT,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        // Um pipeline por modo de mesclagem (índice = código do modo), mesmo módulo de shader.
+        let layer_pipelines: Vec<wgpu::RenderPipeline> = (0..LAYER_BLEND_MODE_COUNT)
+            .map(|code| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("prismcast-layer-pipeline"),
+                    layout: Some(&layer_pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &layer_shader,
+                        entry_point: Some("vs_main"),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        buffers: &[],
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        strip_index_format: None,
+                        front_face: wgpu::FrontFace::Ccw,
+                        cull_mode: None,
+                        unclipped_depth: false,
+                        polygon_mode: wgpu::PolygonMode::Fill,
+                        conservative: false,
+                    },
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &layer_shader,
+                        entry_point: Some("fs_main"),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: TARGET_FORMAT,
+                            blend: Some(layer_blend_state(code)),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            })
+            .collect();
 
         let initial_layer_capacity = 32usize;
         let layer_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1015,7 +1086,7 @@ impl WgpuBackend {
             adapter_name,
             driver_info,
             layer_bind_group_layout,
-            layer_pipeline,
+            layer_pipelines,
             layer_uniform_buffer,
             layer_uniform_capacity: initial_layer_capacity,
             uniform_align,
@@ -1295,6 +1366,8 @@ impl WgpuBackend {
         vertical: bool,
         captures: &CaptureManager,
         studio: &StudioCompositorSettings,
+        scenes: &SceneLibrary,
+        chain: &[String],
     ) -> Result<&wgpu::Texture, String> {
         if width == 0 || height == 0 {
             return Err("Dimensões do render target GPU inválidas (0).".to_string());
@@ -1302,8 +1375,42 @@ impl WgpuBackend {
 
         self.ensure_render_target(slot, width, height);
 
-        let layouts: Vec<ComputedLayerLayout> =
-            compute_scene_layers(width, height, scene, vertical, captures, studio);
+        let mut layouts: Vec<ComputedLayerLayout> = compute_scene_layers(
+            width, height, scene, vertical, captures, studio, scenes, chain,
+        );
+
+        // Cenas aninhadas (SceneSource): renderiza cada uma em seu próprio render target antes
+        // das camadas desta cena, para que o shader amostre a textura resultante.
+        for (idx, layer) in layouts.iter_mut().enumerate() {
+            let Some(nested_id) = layer.source_scene_id.clone() else {
+                continue;
+            };
+            let Some(nested) = scenes.get(&nested_id) else {
+                continue;
+            };
+            let mut next_chain = chain.to_vec();
+            next_chain.push(nested_id);
+            let nested_slot = format!("{slot}#scene{idx}");
+            let nw = layer.rect_px[0].round().max(1.0) as u32;
+            let nh = layer.rect_px[1].round().max(1.0) as u32;
+            if self
+                .render_to_gpu_texture(
+                    &nested_slot,
+                    nw,
+                    nh,
+                    nested,
+                    vertical,
+                    captures,
+                    studio,
+                    scenes,
+                    &next_chain,
+                )
+                .is_ok()
+            {
+                layer.source_slot = Some(nested_slot);
+            }
+        }
+        layouts.retain(|l| l.source_scene_id.is_none() || l.source_slot.is_some());
 
         // Faz upload incremental apenas de fontes cujo seq mudou
         for layer in &layouts {
@@ -1331,6 +1438,13 @@ impl WgpuBackend {
                 ],
                 rect_px: layer.rect_px,
                 draw_px: layer.draw_px,
+                affine: layer.affine,
+                blend: [
+                    layer.blend_code as f32,
+                    if layer.flip_y { 1.0 } else { 0.0 },
+                    0.0,
+                    0.0,
+                ],
             };
             let bytes = bytemuck::bytes_of(&uniform);
             let off = idx * self.uniform_align;
@@ -1344,12 +1458,15 @@ impl WgpuBackend {
         let uniform_size = NonZeroU64::new(std::mem::size_of::<LayerUniforms>() as u64);
         let mut bind_groups = Vec::with_capacity(draw_count);
         for layer in &layouts {
-            let tex_view = layer
-                .source_key
-                .as_deref()
-                .and_then(|k| self.texture_cache.get(k))
-                .map(|c| &c.view)
-                .unwrap_or(&self.white_1x1_view);
+            let tex_view = match layer.source_slot.as_deref() {
+                Some(nested_slot) => self.render_targets.get(nested_slot).map(|rt| &rt.view),
+                None => layer
+                    .source_key
+                    .as_deref()
+                    .and_then(|k| self.texture_cache.get(k))
+                    .map(|c| &c.view),
+            }
+            .unwrap_or(&self.white_1x1_view);
 
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("prismcast-layer-bg"),
@@ -1409,13 +1526,12 @@ impl WgpuBackend {
                 multiview_mask: None,
             });
 
-            if !bind_groups.is_empty() {
-                rpass.set_pipeline(&self.layer_pipeline);
-                for (idx, bg) in bind_groups.iter().enumerate() {
-                    let dyn_offset = (idx * self.uniform_align) as u32;
-                    rpass.set_bind_group(0, bg, &[dyn_offset]);
-                    rpass.draw(0..6, 0..1);
-                }
+            for (idx, (bg, layer)) in bind_groups.iter().zip(layouts.iter()).enumerate() {
+                let pipeline_idx = (layer.blend_code as usize).min(self.layer_pipelines.len() - 1);
+                rpass.set_pipeline(&self.layer_pipelines[pipeline_idx]);
+                let dyn_offset = (idx * self.uniform_align) as u32;
+                rpass.set_bind_group(0, bg, &[dyn_offset]);
+                rpass.draw(0..6, 0..1);
             }
         }
 
@@ -1814,6 +1930,7 @@ impl CompositorBackend for WgpuBackend {
         vertical: bool,
         captures: &CaptureManager,
         studio: &StudioCompositorSettings,
+        scenes: &SceneLibrary,
     ) {
         let w = target.width;
         let h = target.height;
@@ -1821,8 +1938,11 @@ impl CompositorBackend for WgpuBackend {
             return;
         }
         let slot = if vertical { "__rt_vert" } else { "__rt_horiz" };
+        let chain = [scene.id.clone()];
         if self
-            .render_to_gpu_texture(slot, w, h, scene, vertical, captures, studio)
+            .render_to_gpu_texture(
+                slot, w, h, scene, vertical, captures, studio, scenes, &chain,
+            )
             .is_ok()
         {
             let _ = self.readback_slot_to_framebuffer(slot, w, h, target);
@@ -2038,7 +2158,14 @@ mod tests {
                 let scene = Scene::default();
                 let captures = CaptureManager::new(60);
                 let studio = StudioCompositorSettings::default();
-                backend.compose_scene(&mut target, &scene, false, &captures, &studio);
+                backend.compose_scene(
+                    &mut target,
+                    &scene,
+                    false,
+                    &captures,
+                    &studio,
+                    &SceneLibrary::new(),
+                );
                 assert_eq!(target.bgra.len(), 4 * 4 * 4);
                 assert_eq!(&target.bgra[0..4], &[0, 0, 0, 255]);
             }
@@ -2066,5 +2193,94 @@ mod tests {
         }
         let desc = build_wgpu_instance_descriptor(candidates[0]);
         assert_eq!(desc.backends, candidates[0]);
+    }
+
+    /// Paridade CPU x GPU para os modos de mesclagem de camadas. Sem adaptador `wgpu`, o teste é pulado.
+    #[test]
+    fn test_layer_blend_modes_cpu_gpu_parity() {
+        use crate::compositor::SoftwareBackend;
+        use crate::protocol::{BlendMode, SceneItem, SourceSettings, SourceTransform, SourceType};
+        let mut gpu = match WgpuBackend::try_new() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        let modes = [
+            BlendMode::Normal,
+            BlendMode::Additive,
+            BlendMode::Subtract,
+            BlendMode::Screen,
+            BlendMode::Multiply,
+            BlendMode::Lighten,
+            BlendMode::Darken,
+        ];
+        let item = |id: &str, color: &str, z: i32, mode: BlendMode, opacity: f32| SceneItem {
+            id: id.to_string(),
+            source_id: id.to_string(),
+            name: id.to_string(),
+            source_type: SourceType::ColorSource,
+            visible: true,
+            locked: false,
+            transform: SourceTransform {
+                width: 1.0,
+                height: 1.0,
+                z_index: z,
+                opacity,
+                blend_mode: mode,
+                ..Default::default()
+            },
+            vertical_transform: SourceTransform::default(),
+            show_on_horizontal: true,
+            show_on_vertical: true,
+            settings: SourceSettings {
+                color: Some(color.to_string()),
+                ..Default::default()
+            },
+        };
+        let captures = CaptureManager::new(60);
+        let studio = StudioCompositorSettings::default();
+        let library = SceneLibrary::new();
+        for mode in modes {
+            for opacity in [1.0f32, 0.5] {
+                let scene = Scene {
+                    id: "p".to_string(),
+                    name: "P".to_string(),
+                    items: vec![
+                        item("bg", "#808040", 0, BlendMode::Normal, 1.0),
+                        item("top", "#c08040", 1, mode, opacity),
+                    ],
+                    created_at: 0,
+                    transition_override: None,
+                };
+                let mut cpu = FrameBuffer::new(4, 4);
+                let mut gpu_out = FrameBuffer::new(4, 4);
+                SoftwareBackend
+                    .compose_scene(&mut cpu, &scene, false, &captures, &studio, &library);
+                gpu.compose_scene(&mut gpu_out, &scene, false, &captures, &studio, &library);
+                for (i, (a, b)) in cpu.bgra.iter().zip(gpu_out.bgra.iter()).enumerate() {
+                    assert!(
+                        (*a as i32 - *b as i32).abs() <= 2,
+                        "{mode:?} opacidade {opacity}: byte {i} CPU={a} GPU={b}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Valida o WGSL de camadas com naga (sem precisar de adaptador GPU).
+    #[test]
+    fn test_layer_shader_wgsl_validates_with_naga() {
+        use wgpu::naga::front::wgsl;
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+        let module =
+            wgsl::parse_str(LAYER_COMPOSITE_WGSL).expect("WGSL de camadas deve interpretar");
+        Validator::new(ValidationFlags::all(), Capabilities::empty())
+            .validate(&module)
+            .expect("WGSL de camadas deve validar");
+        let entries: Vec<&str> = module
+            .entry_points
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert!(entries.contains(&"vs_main") && entries.contains(&"fs_main"));
     }
 }

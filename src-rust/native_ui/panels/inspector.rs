@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::protocol::{BlendMode, SourceTransform};
 
 // ------------------------------------------------------------------ Sidebar Direita: Propriedades
 
@@ -64,6 +65,18 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let mut open_picker = false;
     let mut pick_image = false;
     let mut add_window_audio = false;
+    // Mudanças de transformação aplicadas após o palco (com desfazer) e troca de cena de origem.
+    let mut pending_tf: Option<(SourceTransform, bool)> = None;
+    let mut pending_scene: Option<String> = None;
+    let editing_id = app.editing_scene().map(|s| s.id.clone());
+    let scene_options: Vec<(String, String)> = app
+        .settings
+        .scenes
+        .scenes
+        .iter()
+        .filter(|s| Some(&s.id) != editing_id.as_ref())
+        .map(|s| (s.id.clone(), s.name.clone()))
+        .collect();
 
     egui::ScrollArea::vertical()
         .id_salt("props_scroll")
@@ -185,6 +198,34 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
             if let Some(sc) = app.editing_scene_mut() {
                 if let Some(it) = sc.items.iter_mut().find(|i| i.id == sel_id) {
+                    if it.source_type == SourceType::SceneSource {
+                        GlassCard::new()
+                            .elevation(GlassElevation::Subtle)
+                            .padding(Margin::same(10))
+                            .fill_width(true)
+                            .show(ui, |ui| {
+                                ui.label(tr("Cena de origem"));
+                                let current = it.settings.scene_id.clone().unwrap_or_default();
+                                let current_name = scene_options
+                                    .iter()
+                                    .find(|(id, _)| *id == current)
+                                    .map(|(_, name)| name.as_str())
+                                    .unwrap_or(tr("Escolher cena…"));
+                                egui::ComboBox::from_id_salt("scene_source_pick")
+                                    .selected_text(current_name)
+                                    .show_ui(ui, |ui| {
+                                        if scene_options.is_empty() {
+                                            ui.label(tr("Nenhuma outra cena disponível"));
+                                        }
+                                        for (id, name) in &scene_options {
+                                            if ui.selectable_label(*id == current, name).clicked() {
+                                                pending_scene = Some(id.clone());
+                                            }
+                                        }
+                                    });
+                            });
+                        ui.add_space(8.0);
+                    }
                     if it.source_type == SourceType::ColorSource {
                         GlassCard::new()
                             .elevation(GlassElevation::Subtle)
@@ -329,6 +370,199 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
                     ui.add_space(8.0);
 
+                    // Cartão de Transformação: rotação, espelhamento, mesclagem e alinhamento.
+                    // Trabalha numa cópia e aplica depois do palco, para que o desfazer guarde o estado anterior.
+                    let mut ntf = tf.clone();
+                    let mut tf_changed: Option<bool> = None;
+                    GlassCard::new()
+                        .elevation(GlassElevation::Subtle)
+                        .padding(Margin::same(11))
+                        .fill_width(true)
+                        .show(ui, |ui| {
+                            theme::section_heading(ui, tr("TRANSFORMAÇÃO"), &prism);
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(tr("Rotação (°)"));
+                                let mut rot = norm_deg(ntf.rotation_deg);
+                                let r = ui.add(
+                                    egui::DragValue::new(&mut rot)
+                                        .range(0.0..=360.0)
+                                        .speed(1.0)
+                                        .max_decimals(1)
+                                        .suffix("°"),
+                                );
+                                if r.changed() {
+                                    ntf.rotation_deg = norm_deg(rot);
+                                    // Arrastar gera um único passo de desfazer, ao soltar
+                                    tf_changed = Some(!r.dragged());
+                                }
+                                if theme::button(
+                                    ui,
+                                    tr("Girar -90°"),
+                                    BtnOpts::new(Btn::Secondary).small(),
+                                )
+                                .clicked()
+                                {
+                                    ntf.rotation_deg = norm_deg(ntf.rotation_deg - 90.0);
+                                    tf_changed = Some(true);
+                                }
+                                if theme::button(
+                                    ui,
+                                    tr("Girar +90°"),
+                                    BtnOpts::new(Btn::Secondary).small(),
+                                )
+                                .clicked()
+                                {
+                                    ntf.rotation_deg = norm_deg(ntf.rotation_deg + 90.0);
+                                    tf_changed = Some(true);
+                                }
+                            });
+                            ui.add_space(6.0);
+                            if ui
+                                .add(
+                                    GlassToggle::new(&mut ntf.flip_x)
+                                        .label(tr("Espelhar horizontal")),
+                                )
+                                .changed()
+                            {
+                                tf_changed = Some(true);
+                            }
+                            ui.add_space(4.0);
+                            if ui
+                                .add(
+                                    GlassToggle::new(&mut ntf.flip_y)
+                                        .label(tr("Espelhar vertical")),
+                                )
+                                .changed()
+                            {
+                                tf_changed = Some(true);
+                            }
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(tr("Modo de mesclagem"));
+                                let before = ntf.blend_mode;
+                                egui::ComboBox::from_id_salt("tf_blend_mode")
+                                    .selected_text(blend_label(ntf.blend_mode))
+                                    .show_ui(ui, |ui| {
+                                        for mode in BLEND_MODES {
+                                            ui.selectable_value(
+                                                &mut ntf.blend_mode,
+                                                mode,
+                                                blend_label(mode),
+                                            );
+                                        }
+                                    });
+                                if ntf.blend_mode != before {
+                                    tf_changed = Some(true);
+                                }
+                            });
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(tr("ALINHAMENTO"))
+                                    .size(10.5)
+                                    .color(prism.palette.text_secondary),
+                            );
+                            let anchors = [
+                                ("TL", tr("Superior esquerdo")),
+                                ("T", tr("Superior")),
+                                ("TR", tr("Superior direito")),
+                                ("L", tr("Esquerda")),
+                                ("•", tr("Centro")),
+                                ("R", tr("Direita")),
+                                ("BL", tr("Inferior esquerdo")),
+                                ("B", tr("Inferior")),
+                                ("BR", tr("Inferior direito")),
+                            ];
+                            egui::Grid::new("tf_anchor_grid")
+                                .num_columns(3)
+                                .spacing(Vec2::new(4.0, 4.0))
+                                .show(ui, |ui| {
+                                    for (idx, (label, tip)) in anchors.iter().enumerate() {
+                                        let ax = (idx % 3) as f32 * 0.5;
+                                        let ay = (idx / 3) as f32 * 0.5;
+                                        if theme::button(
+                                            ui,
+                                            label,
+                                            BtnOpts::new(Btn::Ghost).small().min_width(40.0),
+                                        )
+                                        .on_hover_text(*tip)
+                                        .clicked()
+                                        {
+                                            ntf.x = ax * (1.0 - ntf.width);
+                                            ntf.y = ay * (1.0 - ntf.height);
+                                            tf_changed = Some(true);
+                                        }
+                                        if idx % 3 == 2 {
+                                            ui.end_row();
+                                        }
+                                    }
+                                });
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if theme::button(
+                                    ui,
+                                    tr("Ajustar à tela"),
+                                    BtnOpts::new(Btn::Secondary).small(),
+                                )
+                                .clicked()
+                                {
+                                    // Mantém a proporção atual da caixa e a centraliza no canvas
+                                    let (wpx, hpx) = (ntf.width * cw, ntf.height * ch);
+                                    if wpx > 0.0 && hpx > 0.0 {
+                                        let scale = (cw / wpx).min(ch / hpx);
+                                        ntf.width = wpx * scale / cw;
+                                        ntf.height = hpx * scale / ch;
+                                        ntf.x = (1.0 - ntf.width) * 0.5;
+                                        ntf.y = (1.0 - ntf.height) * 0.5;
+                                        tf_changed = Some(true);
+                                    }
+                                }
+                                if theme::button(
+                                    ui,
+                                    tr("Esticar à tela"),
+                                    BtnOpts::new(Btn::Secondary).small(),
+                                )
+                                .clicked()
+                                {
+                                    ntf.x = 0.0;
+                                    ntf.y = 0.0;
+                                    ntf.width = 1.0;
+                                    ntf.height = 1.0;
+                                    tf_changed = Some(true);
+                                }
+                                if theme::button(
+                                    ui,
+                                    tr("Centralizar"),
+                                    BtnOpts::new(Btn::Secondary).small(),
+                                )
+                                .clicked()
+                                {
+                                    ntf.x = (1.0 - ntf.width) * 0.5;
+                                    ntf.y = (1.0 - ntf.height) * 0.5;
+                                    tf_changed = Some(true);
+                                }
+                                if theme::button(
+                                    ui,
+                                    tr("Redefinir transformação"),
+                                    BtnOpts::new(Btn::Ghost).small(),
+                                )
+                                .clicked()
+                                {
+                                    // Volta ao estado padrão da fonte: tela cheia, sem giro, espelho,
+                                    // recorte, opacidade cheia e mesclagem normal (z-index preservado).
+                                    let z = ntf.z_index;
+                                    ntf = SourceTransform {
+                                        z_index: z,
+                                        ..SourceTransform::default()
+                                    };
+                                    tf_changed = Some(true);
+                                }
+                            });
+                        });
+                    if let Some(commit) = tf_changed {
+                        pending_tf = Some((ntf, commit));
+                    }
+                    ui.add_space(8.0);
                     // Cartão de Recorte
                     GlassCard::new()
                         .elevation(GlassElevation::Subtle)
@@ -423,16 +657,6 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 dirty = true;
                             }
                             ui.add_space(4.0);
-                            if ui
-                                .add(
-                                    GlassToggle::new(&mut tf.flip_x)
-                                        .label(tr("Espelhar horizontal")),
-                                )
-                                .changed()
-                            {
-                                dirty = true;
-                            }
-                            ui.add_space(4.0);
                             let mut rounded = it.settings.rounded.unwrap_or(false);
                             if ui
                                 .add(
@@ -448,6 +672,24 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             }
         });
 
+    if let Some((transform, commit_undo)) = pending_tf {
+        app.apply_stage_actions(vec![StageAction::UpdateTransform {
+            item_id: sel_id.clone(),
+            vertical,
+            transform,
+            commit_undo,
+        }]);
+        dirty = true;
+    }
+    if let Some(scene_id) = pending_scene {
+        app.push_undo();
+        if let Some(sc) = app.editing_scene_mut() {
+            if let Some(it) = sc.items.iter_mut().find(|i| i.id == sel_id) {
+                it.settings.scene_id = Some(scene_id);
+                dirty = true;
+            }
+        }
+    }
     if open_picker {
         app.apply_stage_actions(vec![StageAction::OpenPickerForItem(sel_id.clone())]);
     }
@@ -477,6 +719,38 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     }
     if dirty {
         app.persist_scenes();
+    }
+}
+
+/// Modos de mesclagem oferecidos no inspetor, na ordem do menu.
+const BLEND_MODES: [BlendMode; 7] = [
+    BlendMode::Normal,
+    BlendMode::Additive,
+    BlendMode::Subtract,
+    BlendMode::Screen,
+    BlendMode::Multiply,
+    BlendMode::Lighten,
+    BlendMode::Darken,
+];
+
+fn blend_label(mode: BlendMode) -> &'static str {
+    match mode {
+        BlendMode::Normal => tr("Normal"),
+        BlendMode::Additive => tr("Aditivo"),
+        BlendMode::Subtract => tr("Subtrair"),
+        BlendMode::Screen => tr("Clarear (Tela)"),
+        BlendMode::Multiply => tr("Multiplicar"),
+        BlendMode::Lighten => tr("Clarear (máximo)"),
+        BlendMode::Darken => tr("Escurecer (mínimo)"),
+    }
+}
+
+/// Normaliza um ângulo para `0..360` (valores não finitos viram 0).
+fn norm_deg(v: f32) -> f32 {
+    if v.is_finite() {
+        v.rem_euclid(360.0)
+    } else {
+        0.0
     }
 }
 

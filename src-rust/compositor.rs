@@ -1,16 +1,27 @@
 use crate::capture::{CaptureManager, FrameBuffer};
 use crate::gpu_compositor::{eval_luma_mask, eval_luma_preset, WgpuBackend};
 use crate::protocol::{
-    CustomShaderPreset, CustomTransitionConfig, GpuPipelineStatus, Scene, SceneItem,
+    BlendMode, CustomShaderPreset, CustomTransitionConfig, GpuPipelineStatus, Scene, SceneItem,
     SourceTransform, SourceType, StudioCompositorSettings, TelemetryStats, TransitionType,
 };
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::f32::consts::{PI, TAU};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const CANVAS_H: (u32, u32) = (1920, 1080);
 pub const CANVAS_V: (u32, u32) = (1080, 1920);
 pub const PREVIEW_H: (u32, u32) = (960, 540);
 pub const PREVIEW_V: (u32, u32) = (360, 640);
+
+/// Profundidade máxima de cenas encadeadas por `SceneSource`: a cena raiz conta como 1,
+/// então no máximo 4 níveis aninhados são renderizados (a cadeia nunca passa de 5 cenas).
+pub const MAX_SCENE_CHAIN: usize = 5;
+
+/// Biblioteca de cenas indexada pelo id, usada para resolver itens `SourceType::SceneSource`.
+pub type SceneLibrary = HashMap<String, Scene>;
+
+/// Garante que o aviso de referência de cena inválida seja registrado uma única vez.
+static SCENE_SOURCE_WARNED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FitMode {
@@ -27,37 +38,186 @@ fn fit_for(item: &SceneItem) -> FitMode {
     }
 }
 
+/// Código do modo de mesclagem usado pelo shader `LAYER_COMPOSITE_WGSL` (e índice do pipeline).
+pub(crate) fn blend_mode_code(mode: BlendMode) -> u32 {
+    match mode {
+        BlendMode::Normal => 0,
+        BlendMode::Additive => 1,
+        BlendMode::Subtract => 2,
+        BlendMode::Screen => 3,
+        BlendMode::Multiply => 4,
+        BlendMode::Lighten => 5,
+        BlendMode::Darken => 6,
+    }
+}
+
 /// Layout normalizado de uma camada pronto para consumo pelo shader `LAYER_COMPOSITE_WGSL`.
 #[derive(Debug, Clone)]
 pub(crate) struct ComputedLayerLayout {
+    /// Origem (canto do conteúdo antes de girar, após rotação em torno do centro da caixa),
+    /// em coordenadas normalizadas do canvas: `(x, y, _, _)`.
     pub dst_rect: [f32; 4],
+    /// Eixos do conteúdo já girados, normalizados: `(ex.x, ex.y, ey.x, ey.y)`.
+    pub affine: [f32; 4],
     pub uv_rect: [f32; 4],
     pub color_rgba: [f32; 4],
     pub opacity: f32,
     pub flip_x: bool,
+    pub flip_y: bool,
+    pub blend_code: u32,
     pub corner_radius_px: f32,
     pub is_solid_color: bool,
     pub rect_px: [f32; 4],
     pub draw_px: [f32; 4],
     pub source_key: Option<String>,
+    /// Id da cena aninhada (`SceneSource`) que deve ser renderizada antes desta camada.
+    pub source_scene_id: Option<String>,
+    /// Render target preenchido pelo backend GPU com a cena aninhada já composta.
+    pub source_slot: Option<String>,
 }
 
-/// Calcula todas as camadas visíveis ordenadas por `z_index` com crop, `FitMode` e cantos arredondados
-/// para o backend GPU `wgpu` com a mesma semântica exata do `SoftwareBackend`.
-pub(crate) fn compute_scene_layers(
-    width: u32,
-    height: u32,
-    scene: &Scene,
-    vertical: bool,
-    captures: &CaptureManager,
-    studio: &StudioCompositorSettings,
-) -> Vec<ComputedLayerLayout> {
-    if width == 0 || height == 0 {
-        return Vec::new();
-    }
-    let cw = width as f32;
-    let ch = height as f32;
+/// Geometria de um item já em pixels do canvas.
+#[derive(Debug, Clone, Copy)]
+struct ItemGeometry {
+    /// Caixa do item: `(x0, y0, dw, dh)`.
+    pub box_px: [f32; 4],
+    /// Retângulo do conteúdo após `fit`, antes de girar: `(x, y, w, h)`.
+    pub draw_px: [f32; 4],
+    /// Sub-retângulo da fonte (após crop) em pixels da fonte: `(x, y, w, h)`.
+    pub sub_px: [f32; 4],
+    cos: f32,
+    sin: f32,
+    rotated: bool,
+    pivot: [f32; 2],
+}
 
+impl ItemGeometry {
+    /// Leva um ponto do espaço local (sem rotação) para o canvas, girando em torno do centro da caixa.
+    fn canvas_point(&self, x: f32, y: f32) -> (f32, f32) {
+        let dx = x - self.pivot[0];
+        let dy = y - self.pivot[1];
+        (
+            self.pivot[0] + dx * self.cos - dy * self.sin,
+            self.pivot[1] + dx * self.sin + dy * self.cos,
+        )
+    }
+
+    /// Inverso de [`ItemGeometry::canvas_point`]: leva um ponto do canvas ao espaço local do item.
+    fn local_point(&self, x: f32, y: f32) -> (f32, f32) {
+        let dx = x - self.pivot[0];
+        let dy = y - self.pivot[1];
+        (
+            self.pivot[0] + dx * self.cos + dy * self.sin,
+            self.pivot[1] - dx * self.sin + dy * self.cos,
+        )
+    }
+}
+
+/// `(cos, sin, rotacionado)` para a rotação em graus no sentido horário (eixo Y para baixo).
+fn rotation_terms(deg: f32) -> (f32, f32, bool) {
+    let d = if deg.is_finite() {
+        deg.rem_euclid(360.0)
+    } else {
+        0.0
+    };
+    if d.abs() < 1e-4 || (d - 360.0).abs() < 1e-4 {
+        return (1.0, 0.0, false);
+    }
+    let r = d.to_radians();
+    (r.cos(), r.sin(), true)
+}
+
+/// Transformação ativa do item (horizontal ou vertical).
+fn transform_for(item: &SceneItem, vertical: bool) -> &SourceTransform {
+    if vertical {
+        &item.vertical_transform
+    } else {
+        &item.transform
+    }
+}
+
+/// Crop normalizado `[esquerda, topo, direita, base]` limitado a `0.0..0.9`.
+fn crop_of(tf: &SourceTransform) -> [f32; 4] {
+    [
+        tf.crop_left.unwrap_or(0.0).clamp(0.0, 0.9),
+        tf.crop_top.unwrap_or(0.0).clamp(0.0, 0.9),
+        tf.crop_right.unwrap_or(0.0).clamp(0.0, 0.9),
+        tf.crop_bottom.unwrap_or(0.0).clamp(0.0, 0.9),
+    ]
+}
+
+/// Calcula a geometria do item: caixa, retângulo do conteúdo (fit + crop) e rotação.
+/// `src` são as dimensões da fonte em pixels. Retorna `None` se a caixa for vazia ou o crop inválido.
+fn item_geometry(
+    fit: FitMode,
+    tf: &SourceTransform,
+    cw: f32,
+    ch: f32,
+    src: (f32, f32),
+    crop: [f32; 4],
+) -> Option<ItemGeometry> {
+    let x0 = (tf.x * cw).round();
+    let y0 = (tf.y * ch).round();
+    let dw = (tf.width * cw).round();
+    let dh = (tf.height * ch).round();
+    if dw <= 0.0 || dh <= 0.0 {
+        return None;
+    }
+    let [cl, ct, cr, cb] = crop;
+    if cl + cr >= 0.99 || ct + cb >= 0.99 {
+        return None;
+    }
+    let (sw, sh) = src;
+    let crop_x0 = cl * sw;
+    let crop_y0 = ct * sh;
+    let crop_w = ((1.0 - cl - cr) * sw).max(1.0);
+    let crop_h = ((1.0 - ct - cb) * sh).max(1.0);
+
+    let (draw, sub) = match fit {
+        FitMode::Stretch => ([x0, y0, dw, dh], [crop_x0, crop_y0, crop_w, crop_h]),
+        FitMode::Cover => {
+            let scale = (dw / crop_w).max(dh / crop_h);
+            let vw = dw / scale;
+            let vh = dh / scale;
+            (
+                [x0, y0, dw, dh],
+                [
+                    crop_x0 + (crop_w - vw) * 0.5,
+                    crop_y0 + (crop_h - vh) * 0.5,
+                    vw,
+                    vh,
+                ],
+            )
+        }
+        FitMode::Contain => {
+            let scale = (dw / crop_w).min(dh / crop_h);
+            let rw = crop_w * scale;
+            let rh = crop_h * scale;
+            (
+                [x0 + (dw - rw) * 0.5, y0 + (dh - rh) * 0.5, rw, rh],
+                [crop_x0, crop_y0, crop_w, crop_h],
+            )
+        }
+    };
+
+    let (cos, sin, rotated) = rotation_terms(tf.rotation_deg);
+    Some(ItemGeometry {
+        box_px: [x0, y0, dw, dh],
+        draw_px: draw,
+        sub_px: sub,
+        cos,
+        sin,
+        rotated,
+        pivot: [x0 + dw * 0.5, y0 + dh * 0.5],
+    })
+}
+
+/// Itens visíveis da cena para a orientação pedida, ordenados por `z_index`.
+pub(crate) fn visible_items_sorted<'a>(
+    scene: &'a Scene,
+    vertical: bool,
+    studio: &StudioCompositorSettings,
+) -> Vec<&'a SceneItem> {
     let mut items: Vec<&SceneItem> = scene
         .items
         .iter()
@@ -78,54 +238,131 @@ pub(crate) fn compute_scene_layers(
         })
         .collect();
 
-    items.sort_by_key(|it| {
-        if vertical {
-            it.vertical_transform.z_index
-        } else {
-            it.transform.z_index
-        }
-    });
+    items.sort_by_key(|it| transform_for(it, vertical).z_index);
+    items
+}
 
+/// Resolve a cena referenciada por um `SceneSource`.
+///
+/// Retorna `None` quando o item não tem referência, quando a cena não existe, quando a referência
+/// fecharia um ciclo (a cena já está na cadeia) ou quando a profundidade máxima foi atingida.
+/// Os casos de erro registram um aviso único no log.
+pub(crate) fn resolve_scene_source<'a>(
+    item: &SceneItem,
+    scenes: &'a SceneLibrary,
+    chain: &[String],
+) -> Option<&'a Scene> {
+    if item.source_type != SourceType::SceneSource {
+        return None;
+    }
+    let id = item.settings.scene_id.as_deref()?.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let problem = if chain.iter().any(|c| c == id) {
+        "referência circular entre cenas"
+    } else if chain.len() >= MAX_SCENE_CHAIN {
+        "cenas aninhadas além da profundidade máxima"
+    } else {
+        match scenes.get(id) {
+            Some(scene) => return Some(scene),
+            None => "cena referenciada não encontrada",
+        }
+    };
+    if !SCENE_SOURCE_WARNED.swap(true, Ordering::Relaxed) {
+        log::warn!("Fonte de cena '{id}' ignorada: {problem}.");
+    }
+    None
+}
+
+/// Calcula todas as camadas visíveis ordenadas por `z_index` com crop, `FitMode`, rotação,
+/// espelhamento, modo de mesclagem e cantos arredondados para o backend GPU `wgpu`
+/// com a mesma semântica do `SoftwareBackend`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_scene_layers(
+    width: u32,
+    height: u32,
+    scene: &Scene,
+    vertical: bool,
+    captures: &CaptureManager,
+    studio: &StudioCompositorSettings,
+    scenes: &SceneLibrary,
+    chain: &[String],
+) -> Vec<ComputedLayerLayout> {
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let cw = width as f32;
+    let ch = height as f32;
+
+    let items = visible_items_sorted(scene, vertical, studio);
     let mut out = Vec::with_capacity(items.len());
     for item in items {
-        let tf = if vertical {
-            &item.vertical_transform
-        } else {
-            &item.transform
-        };
-        let x0 = (tf.x * cw).round();
-        let y0 = (tf.y * ch).round();
-        let dw = (tf.width * cw).round();
-        let dh = (tf.height * ch).round();
-        if dw <= 0.0 || dh <= 0.0 {
-            continue;
-        }
+        let tf = transform_for(item, vertical);
         let opacity = tf.opacity.clamp(0.0, 1.0);
         if opacity <= 0.001 {
             continue;
         }
         let rounded = item.settings.rounded.unwrap_or(false);
-        let corner_radius_px = if rounded { dw.min(dh) * 0.06 } else { 0.0 };
 
         if item.source_type == SourceType::ColorSource {
+            let Some(g) = item_geometry(FitMode::Stretch, tf, cw, ch, (1.0, 1.0), [0.0; 4]) else {
+                continue;
+            };
             let col = parse_hex_bgra(item.settings.color.as_deref(), [0, 0, 0, 255]);
-            out.push(ComputedLayerLayout {
-                dst_rect: [x0 / cw, y0 / ch, dw / cw, dh / ch],
-                uv_rect: [0.0, 0.0, 1.0, 1.0],
-                color_rgba: [
-                    col[2] as f32 / 255.0,
-                    col[1] as f32 / 255.0,
-                    col[0] as f32 / 255.0,
-                    col[3] as f32 / 255.0,
-                ],
+            let color_rgba = [
+                col[2] as f32 / 255.0,
+                col[1] as f32 / 255.0,
+                col[0] as f32 / 255.0,
+                col[3] as f32 / 255.0,
+            ];
+            out.push(layer_for(
+                &g,
+                cw,
+                ch,
+                (1.0, 1.0),
+                tf,
                 opacity,
-                flip_x: false,
-                corner_radius_px,
-                is_solid_color: true,
-                rect_px: [dw, dh, 0.0, 0.0],
-                draw_px: [dw, dh, 0.0, 0.0],
-                source_key: None,
-            });
+                rounded,
+                color_rgba,
+                true,
+                None,
+                None,
+            ));
+            continue;
+        }
+
+        if item.source_type == SourceType::SceneSource {
+            if resolve_scene_source(item, scenes, chain).is_none() {
+                continue;
+            }
+            // A cena aninhada é renderizada no tamanho da caixa do item e tratada como fonte esticada.
+            let Some(boxed) = item_geometry(FitMode::Stretch, tf, cw, ch, (1.0, 1.0), [0.0; 4])
+            else {
+                continue;
+            };
+            let (bw, bh) = (boxed.box_px[2], boxed.box_px[3]);
+            let Some(g) = item_geometry(FitMode::Stretch, tf, cw, ch, (bw, bh), crop_of(tf)) else {
+                continue;
+            };
+            let scene_id = item
+                .settings
+                .scene_id
+                .as_deref()
+                .map(|s| s.trim().to_string());
+            out.push(layer_for(
+                &g,
+                cw,
+                ch,
+                (bw, bh),
+                tf,
+                opacity,
+                rounded,
+                [1.0, 1.0, 1.0, 1.0],
+                false,
+                None,
+                scene_id,
+            ));
             continue;
         }
 
@@ -138,71 +375,68 @@ pub(crate) fn compute_scene_layers(
         if src.width == 0 || src.height == 0 {
             continue;
         }
-
-        let cl = tf.crop_left.unwrap_or(0.0).clamp(0.0, 0.9);
-        let cr = tf.crop_right.unwrap_or(0.0).clamp(0.0, 0.9);
-        let ct = tf.crop_top.unwrap_or(0.0).clamp(0.0, 0.9);
-        let cb = tf.crop_bottom.unwrap_or(0.0).clamp(0.0, 0.9);
-        if cl + cr >= 0.99 || ct + cb >= 0.99 {
+        let src_dims = (src.width as f32, src.height as f32);
+        let Some(g) = item_geometry(fit_for(item), tf, cw, ch, src_dims, crop_of(tf)) else {
             continue;
-        }
-
-        let sw = src.width as f32;
-        let sh = src.height as f32;
-        let crop_x0 = cl * sw;
-        let crop_y0 = ct * sh;
-        let crop_w = ((1.0 - cl - cr) * sw).max(1.0);
-        let crop_h = ((1.0 - ct - cb) * sh).max(1.0);
-
-        let (draw_x, draw_y, draw_w, draw_h, sub_x, sub_y, sub_w, sub_h) = match fit_for(item) {
-            FitMode::Stretch => (x0, y0, dw, dh, crop_x0, crop_y0, crop_w, crop_h),
-            FitMode::Cover => {
-                let scale = (dw / crop_w).max(dh / crop_h);
-                let vw = dw / scale;
-                let vh = dh / scale;
-                (
-                    x0,
-                    y0,
-                    dw,
-                    dh,
-                    crop_x0 + (crop_w - vw) * 0.5,
-                    crop_y0 + (crop_h - vh) * 0.5,
-                    vw,
-                    vh,
-                )
-            }
-            FitMode::Contain => {
-                let scale = (dw / crop_w).min(dh / crop_h);
-                let rw = crop_w * scale;
-                let rh = crop_h * scale;
-                (
-                    x0 + (dw - rw) * 0.5,
-                    y0 + (dh - rh) * 0.5,
-                    rw,
-                    rh,
-                    crop_x0,
-                    crop_y0,
-                    crop_w,
-                    crop_h,
-                )
-            }
         };
-
-        out.push(ComputedLayerLayout {
-            dst_rect: [draw_x / cw, draw_y / ch, draw_w / cw, draw_h / ch],
-            uv_rect: [sub_x / sw, sub_y / sh, sub_w / sw, sub_h / sh],
-            color_rgba: [1.0, 1.0, 1.0, 1.0],
+        out.push(layer_for(
+            &g,
+            cw,
+            ch,
+            src_dims,
+            tf,
             opacity,
-            flip_x: tf.flip_x,
-            corner_radius_px,
-            is_solid_color: false,
-            rect_px: [dw, dh, draw_x - x0, draw_y - y0],
-            draw_px: [draw_w, draw_h, 0.0, 0.0],
-            source_key: Some(key),
-        });
+            rounded,
+            [1.0, 1.0, 1.0, 1.0],
+            false,
+            Some(key),
+            None,
+        ));
     }
 
     out
+}
+
+/// Monta o layout normalizado de uma camada a partir da geometria do item.
+#[allow(clippy::too_many_arguments)]
+fn layer_for(
+    g: &ItemGeometry,
+    cw: f32,
+    ch: f32,
+    src_dims: (f32, f32),
+    tf: &SourceTransform,
+    opacity: f32,
+    rounded: bool,
+    color_rgba: [f32; 4],
+    is_solid_color: bool,
+    source_key: Option<String>,
+    source_scene_id: Option<String>,
+) -> ComputedLayerLayout {
+    let [x0, y0, bw, bh] = g.box_px;
+    let [dx, dy, dw, dh] = g.draw_px;
+    let [sx, sy, sw, sh] = g.sub_px;
+    let origin = g.canvas_point(dx, dy);
+    // Eixos do conteúdo girado: X = R(dw, 0), Y = R(0, dh).
+    let ex = (dw * g.cos, dw * g.sin);
+    let ey = (-dh * g.sin, dh * g.cos);
+    let (fw, fh) = src_dims;
+    ComputedLayerLayout {
+        dst_rect: [origin.0 / cw, origin.1 / ch, dw / cw, dh / ch],
+        affine: [ex.0 / cw, ex.1 / ch, ey.0 / cw, ey.1 / ch],
+        uv_rect: [sx / fw, sy / fh, sw / fw, sh / fh],
+        color_rgba,
+        opacity,
+        flip_x: tf.flip_x,
+        flip_y: tf.flip_y,
+        blend_code: blend_mode_code(tf.blend_mode),
+        corner_radius_px: if rounded { bw.min(bh) * 0.06 } else { 0.0 },
+        is_solid_color,
+        rect_px: [bw, bh, dx - x0, dy - y0],
+        draw_px: [dw, dh, 0.0, 0.0],
+        source_key,
+        source_scene_id,
+        source_slot: None,
+    }
 }
 
 /// Normaliza `z_index` mantendo ordenação independente entre horizontal e vertical
@@ -218,6 +452,7 @@ pub fn normalize_z(scene: &mut Scene, preserve_vertical_z: bool) {
 
 /// Backend abstrato de composição (permite acoplar `wgpu` GPU sem alterar a API do compositor).
 pub trait CompositorBackend {
+    /// Compõe `scene` em `target`. `scenes` resolve as referências de `SceneSource`.
     fn compose_scene(
         &mut self,
         target: &mut FrameBuffer,
@@ -225,6 +460,7 @@ pub trait CompositorBackend {
         vertical: bool,
         captures: &CaptureManager,
         studio: &StudioCompositorSettings,
+        scenes: &SceneLibrary,
     );
 
     /// Executa transição entre `outgoing` e `incoming` gravando em `target`.
@@ -341,43 +577,89 @@ impl CompositorBackend for SoftwareBackend {
         vertical: bool,
         captures: &CaptureManager,
         studio: &StudioCompositorSettings,
+        scenes: &SceneLibrary,
     ) {
-        clear_bgra(&mut target.bgra, [0, 0, 0, 255]);
-        let mut items: Vec<&SceneItem> = scene
-            .items
-            .iter()
-            .filter(|it| {
-                if !it.visible || it.source_type == SourceType::AudioInput {
-                    return false;
-                }
-                if vertical && !it.show_on_vertical {
-                    return false;
-                }
-                if !vertical && !it.show_on_horizontal {
-                    return false;
-                }
-                if !studio.camera_enabled && it.source_type == SourceType::CameraInput {
-                    return false;
-                }
-                true
-            })
-            .collect();
+        compose_scene_into(
+            target,
+            scene,
+            vertical,
+            captures,
+            studio,
+            scenes,
+            std::slice::from_ref(&scene.id),
+        );
+    }
+}
 
-        items.sort_by_key(|it| {
-            if vertical {
-                it.vertical_transform.z_index
-            } else {
-                it.transform.z_index
+/// Composição CPU de uma cena em `target`. `chain` lista as cenas já abertas (raiz incluída)
+/// e serve de guarda contra ciclos e profundidade excessiva em `SceneSource`.
+fn compose_scene_into(
+    target: &mut FrameBuffer,
+    scene: &Scene,
+    vertical: bool,
+    captures: &CaptureManager,
+    studio: &StudioCompositorSettings,
+    scenes: &SceneLibrary,
+    chain: &[String],
+) {
+    clear_bgra(&mut target.bgra, [0, 0, 0, 255]);
+    let cw = target.width as f32;
+    let ch = target.height as f32;
+
+    for item in visible_items_sorted(scene, vertical, studio) {
+        let tf = transform_for(item, vertical);
+        let rounded = item.settings.rounded.unwrap_or(false);
+
+        match item.source_type {
+            SourceType::ColorSource => {
+                let col = parse_hex_bgra(item.settings.color.as_deref(), [0, 0, 0, 255]);
+                draw_layer(
+                    target,
+                    LayerSource::Solid(col),
+                    tf,
+                    FitMode::Stretch,
+                    rounded,
+                );
             }
-        });
-
-        for item in items {
-            let tf = if vertical {
-                &item.vertical_transform
-            } else {
-                &item.transform
-            };
-            draw_item_bgra(target, item, tf, captures);
+            SourceType::SceneSource => {
+                let Some(nested) = resolve_scene_source(item, scenes, chain) else {
+                    continue;
+                };
+                let Some(boxed) = item_geometry(FitMode::Stretch, tf, cw, ch, (1.0, 1.0), [0.0; 4])
+                else {
+                    continue;
+                };
+                let bw = boxed.box_px[2] as u32;
+                let bh = boxed.box_px[3] as u32;
+                let mut temp = FrameBuffer::new(bw, bh);
+                let mut next_chain = chain.to_vec();
+                next_chain.push(nested.id.clone());
+                compose_scene_into(
+                    &mut temp,
+                    nested,
+                    vertical,
+                    captures,
+                    studio,
+                    scenes,
+                    &next_chain,
+                );
+                draw_layer(
+                    target,
+                    LayerSource::Frame(&temp),
+                    tf,
+                    FitMode::Stretch,
+                    rounded,
+                );
+            }
+            _ => {
+                let Some(key) = capture_key_for_item(item) else {
+                    continue;
+                };
+                let Some(src) = captures.get_frame(&key) else {
+                    continue;
+                };
+                draw_layer(target, LayerSource::Frame(src), tf, fit_for(item), rounded);
+            }
         }
     }
 }
@@ -413,6 +695,51 @@ fn blend_pixel(dst: &mut [u8], src: [u8; 4], alpha_mul: f32) {
     dst[3] = 255;
 }
 
+/// Fórmula de um canal para o modo de mesclagem. `d` é o destino, `s` a cor da fonte (ambos em
+/// `0..1`, cor straight) e `k = alfa_fonte * opacidade` é a contribuição da fonte.
+///
+/// - Normal: `d*(1-k) + s*k`
+/// - Additive: `min(d + k*s, 1)`
+/// - Subtract: `max(d - k*s, 0)`
+/// - Screen: `c + d - c*d` com `c = k*s`
+/// - Multiply: `d * (1 - k + k*s)`
+/// - Lighten: `max(d, k*s)`
+/// - Darken: `min(d, 1 - k + k*s)`
+///
+/// Com `k = 0` todos os modos deixam o destino inalterado. O alfa do destino permanece opaco.
+pub(crate) fn blend_channel(mode: BlendMode, d: f32, s: f32, k: f32) -> f32 {
+    let c = k * s;
+    match mode {
+        BlendMode::Normal => d * (1.0 - k) + s * k,
+        BlendMode::Additive => (d + c).min(1.0),
+        BlendMode::Subtract => (d - c).max(0.0),
+        BlendMode::Screen => c + d - c * d,
+        BlendMode::Multiply => d * (1.0 - k + c),
+        BlendMode::Lighten => d.max(c),
+        BlendMode::Darken => d.min(1.0 - k + c),
+    }
+}
+
+/// Mescla um pixel BGRA de fonte sobre `dst` usando o modo de mesclagem.
+fn blend_pixel_mode(dst: &mut [u8], src: [u8; 4], alpha_mul: f32, mode: BlendMode) {
+    if mode == BlendMode::Normal {
+        blend_pixel(dst, src, alpha_mul);
+        return;
+    }
+    let k = (src[3] as f32 / 255.0) * alpha_mul;
+    if k <= 0.001 {
+        return;
+    }
+    for c in 0..3 {
+        let d = dst[c] as f32 / 255.0;
+        let s = src[c] as f32 / 255.0;
+        dst[c] = (blend_channel(mode, d, s, k) * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+    }
+    dst[3] = 255;
+}
+
 fn rounded_corner_mask(px: f32, py: f32, w: f32, h: f32, r: f32) -> bool {
     if r <= 0.5 {
         return true;
@@ -434,155 +761,165 @@ fn rounded_corner_mask(px: f32, py: f32, w: f32, h: f32, r: f32) -> bool {
     cx * cx + cy * cy <= r * r
 }
 
-fn draw_item_bgra(
+/// Fonte de uma camada: cor sólida (ColorSource) ou quadro BGRA (captura, imagem ou cena).
+enum LayerSource<'a> {
+    Solid([u8; 4]),
+    Frame(&'a FrameBuffer),
+}
+
+/// Amostragem bilinear em espaço de pixels da fonte (`sx`, `sy` contínuos, pixel `i` cobre `[i, i+1)`).
+/// A média é feita premultiplicada pelo alfa e desfeita ao final.
+fn sample_bilinear_bgra(src: &FrameBuffer, sx: f32, sy: f32) -> [u8; 4] {
+    let w = src.width as i32;
+    let h = src.height as i32;
+    let fx = sx - 0.5;
+    let fy = sy - 0.5;
+    let x0f = fx.floor();
+    let y0f = fy.floor();
+    let tx = fx - x0f;
+    let ty = fy - y0f;
+    let x0 = (x0f as i32).clamp(0, w - 1);
+    let x1 = (x0f as i32 + 1).clamp(0, w - 1);
+    let y0 = (y0f as i32).clamp(0, h - 1);
+    let y1 = (y0f as i32 + 1).clamp(0, h - 1);
+    let taps = [
+        (x0, y0, (1.0 - tx) * (1.0 - ty)),
+        (x1, y0, tx * (1.0 - ty)),
+        (x0, y1, (1.0 - tx) * ty),
+        (x1, y1, tx * ty),
+    ];
+    let stride = src.width as usize * 4;
+    let mut acc = [0.0f32; 4];
+    for (x, y, wt) in taps {
+        let off = y as usize * stride + x as usize * 4;
+        let a = src.bgra[off + 3] as f32 / 255.0 * wt;
+        acc[0] += src.bgra[off] as f32 * a;
+        acc[1] += src.bgra[off + 1] as f32 * a;
+        acc[2] += src.bgra[off + 2] as f32 * a;
+        acc[3] += a;
+    }
+    if acc[3] <= 0.0 {
+        return [0, 0, 0, 0];
+    }
+    [
+        (acc[0] / acc[3]).round().clamp(0.0, 255.0) as u8,
+        (acc[1] / acc[3]).round().clamp(0.0, 255.0) as u8,
+        (acc[2] / acc[3]).round().clamp(0.0, 255.0) as u8,
+        (acc[3] * 255.0).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+/// Desenha uma camada no `target` aplicando caixa, fit, crop, rotação (em torno do centro da caixa),
+/// espelhamento, opacidade, cantos arredondados e modo de mesclagem.
+///
+/// Sem rotação a amostragem é nearest (igual ao caminho histórico); com rotação é bilinear.
+fn draw_layer(
     target: &mut FrameBuffer,
-    item: &SceneItem,
+    source: LayerSource,
     tf: &SourceTransform,
-    captures: &CaptureManager,
+    fit: FitMode,
+    rounded: bool,
 ) {
     let cw = target.width as f32;
     let ch = target.height as f32;
-    let x0 = (tf.x * cw).round() as i32;
-    let y0 = (tf.y * ch).round() as i32;
-    let dw = (tf.width * cw).round() as i32;
-    let dh = (tf.height * ch).round() as i32;
-    if dw <= 0 || dh <= 0 {
-        return;
-    }
     let opacity = tf.opacity.clamp(0.0, 1.0);
     if opacity <= 0.001 {
         return;
     }
-
-    let dx_start = x0.max(0);
-    let dy_start = y0.max(0);
-    let dx_end = (x0 + dw).min(target.width as i32);
-    let dy_end = (y0 + dh).min(target.height as i32);
-    if dx_start >= dx_end || dy_start >= dy_end {
-        return;
-    }
-
-    let rounded = item.settings.rounded.unwrap_or(false);
-    let radius = if rounded {
-        (dw.min(dh) as f32) * 0.06
-    } else {
-        0.0
-    };
-
-    if item.source_type == SourceType::ColorSource {
-        let col = parse_hex_bgra(item.settings.color.as_deref(), [0, 0, 0, 255]);
-        let stride = target.width as usize * 4;
-        for py in dy_start..dy_end {
-            let local_y = (py - y0) as f32 + 0.5;
-            for px in dx_start..dx_end {
-                let local_x = (px - x0) as f32 + 0.5;
-                if rounded && !rounded_corner_mask(local_x, local_y, dw as f32, dh as f32, radius) {
-                    continue;
-                }
-                let off = (py as usize) * stride + (px as usize) * 4;
-                blend_pixel(&mut target.bgra[off..off + 4], col, opacity);
+    let (src_dims, crop) = match source {
+        LayerSource::Solid(_) => ((1.0, 1.0), [0.0; 4]),
+        LayerSource::Frame(f) => {
+            if f.width == 0 || f.height == 0 {
+                return;
             }
-        }
-        return;
-    }
-
-    let Some(key) = capture_key_for_item(item) else {
-        return;
-    };
-    let Some(src) = captures.get_frame(&key) else {
-        return;
-    };
-    if src.width == 0 || src.height == 0 {
-        return;
-    }
-
-    // Aplica crop normalizado (0.0..0.9) sobre a textura fonte
-    let cl = tf.crop_left.unwrap_or(0.0).clamp(0.0, 0.9);
-    let cr = tf.crop_right.unwrap_or(0.0).clamp(0.0, 0.9);
-    let ct = tf.crop_top.unwrap_or(0.0).clamp(0.0, 0.9);
-    let cb = tf.crop_bottom.unwrap_or(0.0).clamp(0.0, 0.9);
-    if cl + cr >= 0.99 || ct + cb >= 0.99 {
-        return;
-    }
-
-    let crop_x0 = cl * src.width as f32;
-    let crop_y0 = ct * src.height as f32;
-    let crop_w = ((1.0 - cl - cr) * src.width as f32).max(1.0);
-    let crop_h = ((1.0 - ct - cb) * src.height as f32).max(1.0);
-
-    // Mapeia retângulo de destino conforme fit_for (Contain / Cover / Stretch)
-    let (draw_x, draw_y, draw_w, draw_h, sub_x, sub_y, sub_w, sub_h) = match fit_for(item) {
-        FitMode::Stretch => (
-            x0 as f32, y0 as f32, dw as f32, dh as f32, crop_x0, crop_y0, crop_w, crop_h,
-        ),
-        FitMode::Cover => {
-            let scale = (dw as f32 / crop_w).max(dh as f32 / crop_h);
-            let sw = (dw as f32) / scale;
-            let sh = (dh as f32) / scale;
-            (
-                x0 as f32,
-                y0 as f32,
-                dw as f32,
-                dh as f32,
-                crop_x0 + (crop_w - sw) * 0.5,
-                crop_y0 + (crop_h - sh) * 0.5,
-                sw,
-                sh,
-            )
-        }
-        FitMode::Contain => {
-            let scale = (dw as f32 / crop_w).min(dh as f32 / crop_h);
-            let rw = crop_w * scale;
-            let rh = crop_h * scale;
-            (
-                x0 as f32 + (dw as f32 - rw) * 0.5,
-                y0 as f32 + (dh as f32 - rh) * 0.5,
-                rw,
-                rh,
-                crop_x0,
-                crop_y0,
-                crop_w,
-                crop_h,
-            )
+            ((f.width as f32, f.height as f32), crop_of(tf))
         }
     };
+    let Some(g) = item_geometry(fit, tf, cw, ch, src_dims, crop) else {
+        return;
+    };
+
+    let [bx, by, bw, bh] = g.box_px;
+    let [dx, dy, dw, dh] = g.draw_px;
+    let [sx, sy, sw, sh] = g.sub_px;
+    let radius = if rounded { bw.min(bh) * 0.06 } else { 0.0 };
+
+    // Caixa envolvente do conteúdo girado, limitada ao target.
+    let corners = [
+        g.canvas_point(dx, dy),
+        g.canvas_point(dx + dw, dy),
+        g.canvas_point(dx, dy + dh),
+        g.canvas_point(dx + dw, dy + dh),
+    ];
+    let min_x = corners.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
+    let max_x = corners
+        .iter()
+        .map(|c| c.0)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let min_y = corners.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
+    let max_y = corners
+        .iter()
+        .map(|c| c.1)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let x_start = (min_x.floor() as i32).clamp(0, target.width as i32);
+    let x_end = (max_x.ceil() as i32).clamp(0, target.width as i32);
+    let y_start = (min_y.floor() as i32).clamp(0, target.height as i32);
+    let y_end = (max_y.ceil() as i32).clamp(0, target.height as i32);
+    if x_start >= x_end || y_start >= y_end {
+        return;
+    }
 
     let dst_stride = target.width as usize * 4;
-    let src_stride = src.width as usize * 4;
-
-    for py in dy_start..dy_end {
+    for py in y_start..y_end {
         let fy = py as f32 + 0.5;
-        if fy < draw_y || fy >= draw_y + draw_h {
-            continue;
-        }
-        let local_y = (py - y0) as f32 + 0.5;
-        let v = (fy - draw_y) / draw_h;
-        let sy = ((sub_y + v * sub_h).floor() as i32).clamp(0, (src.height as i32) - 1) as usize;
-
-        for px in dx_start..dx_end {
+        for px in x_start..x_end {
             let fx = px as f32 + 0.5;
-            if fx < draw_x || fx >= draw_x + draw_w {
+            let (lx, ly) = if g.rotated {
+                g.local_point(fx, fy)
+            } else {
+                (fx, fy)
+            };
+            if lx < dx || lx >= dx + dw || ly < dy || ly >= dy + dh {
                 continue;
             }
-            let local_x = (px - x0) as f32 + 0.5;
-            if rounded && !rounded_corner_mask(local_x, local_y, dw as f32, dh as f32, radius) {
+            if !rounded_corner_mask(lx - bx, ly - by, bw, bh, radius) {
                 continue;
             }
-            let mut u = (fx - draw_x) / draw_w;
+            let mut u = (lx - dx) / dw;
+            let mut v = (ly - dy) / dh;
             if tf.flip_x {
                 u = 1.0 - u;
             }
-            let sx = ((sub_x + u * sub_w).floor() as i32).clamp(0, (src.width as i32) - 1) as usize;
-
-            let src_off = sy * src_stride + sx * 4;
-            let dst_off = (py as usize) * dst_stride + (px as usize) * 4;
-            let pixel = [
-                src.bgra[src_off],
-                src.bgra[src_off + 1],
-                src.bgra[src_off + 2],
-                src.bgra[src_off + 3],
-            ];
-            blend_pixel(&mut target.bgra[dst_off..dst_off + 4], pixel, opacity);
+            if tf.flip_y {
+                v = 1.0 - v;
+            }
+            let color = match source {
+                LayerSource::Solid(c) => c,
+                LayerSource::Frame(f) => {
+                    let spx = sx + u * sw;
+                    let spy = sy + v * sh;
+                    if g.rotated {
+                        sample_bilinear_bgra(f, spx, spy)
+                    } else {
+                        let ix = (spx.floor() as i32).clamp(0, f.width as i32 - 1) as usize;
+                        let iy = (spy.floor() as i32).clamp(0, f.height as i32 - 1) as usize;
+                        let off = iy * f.width as usize * 4 + ix * 4;
+                        [
+                            f.bgra[off],
+                            f.bgra[off + 1],
+                            f.bgra[off + 2],
+                            f.bgra[off + 3],
+                        ]
+                    }
+                }
+            };
+            let off = py as usize * dst_stride + px as usize * 4;
+            blend_pixel_mode(
+                &mut target.bgra[off..off + 4],
+                color,
+                opacity,
+                tf.blend_mode,
+            );
         }
     }
 }
@@ -1007,6 +1344,8 @@ pub struct Compositor<B: CompositorBackend = SoftwareBackend> {
     gpu_backend: Option<Box<WgpuBackend>>,
     studio: StudioCompositorSettings,
     live_vertical: bool,
+    /// Cenas por id para resolver `SceneSource` (atualizado por `set_scene_library`).
+    scene_library: SceneLibrary,
 
     program_scene: Option<Scene>,
     preview_scene: Option<Scene>,
@@ -1058,6 +1397,7 @@ impl<B: CompositorBackend> Compositor<B> {
             backend,
             gpu_backend: None,
             live_vertical: false,
+            scene_library: SceneLibrary::new(),
             program_scene: None,
             preview_scene: None,
             outgoing_scene: None,
@@ -1178,6 +1518,12 @@ impl<B: CompositorBackend> Compositor<B> {
         } else {
             self.backend.backend_info()
         }
+    }
+
+    /// Atualiza a biblioteca de cenas usada para resolver `SceneSource`.
+    /// Deve ser chamado sempre que a lista de cenas mudar (não por frame).
+    pub fn set_scene_library(&mut self, scenes: &[Scene]) {
+        self.scene_library = scenes.iter().map(|s| (s.id.clone(), s.clone())).collect();
     }
 
     pub fn set_live_vertical(&mut self, active: bool) {
@@ -1439,6 +1785,7 @@ impl<B: CompositorBackend> Compositor<B> {
             self.luma_matte.as_ref(),
             captures,
             &self.studio,
+            &self.scene_library,
         );
         self.program.seq = self.program.seq.saturating_add(1);
         self.program.updated_at_ms = now_ms;
@@ -1461,6 +1808,7 @@ impl<B: CompositorBackend> Compositor<B> {
                 self.luma_matte.as_ref(),
                 captures,
                 &self.studio,
+                &self.scene_library,
             );
             self.vertical.seq = self.vertical.seq.saturating_add(1);
             self.vertical.updated_at_ms = now_ms;
@@ -1468,7 +1816,14 @@ impl<B: CompositorBackend> Compositor<B> {
         }
 
         if let Some(ref prev) = self.preview_scene {
-            active_backend.compose_scene(&mut self.preview, prev, false, captures, &self.studio);
+            active_backend.compose_scene(
+                &mut self.preview,
+                prev,
+                false,
+                captures,
+                &self.studio,
+                &self.scene_library,
+            );
             self.preview.seq = self.preview.seq.saturating_add(1);
             self.preview.updated_at_ms = now_ms;
         }
@@ -1495,6 +1850,7 @@ impl<B: CompositorBackend> Compositor<B> {
         luma_matte: Option<&FrameBuffer>,
         captures: &CaptureManager,
         studio: &StudioCompositorSettings,
+        scenes: &SceneLibrary,
     ) {
         if studio.privacy_shield_active {
             apply_privacy_shield(target);
@@ -1508,12 +1864,12 @@ impl<B: CompositorBackend> Compositor<B> {
 
         if let (Some(out), true) = (outgoing, progress < 1.0) {
             if transition == TransitionType::Cut {
-                backend.compose_scene(target, prog, vertical, captures, studio);
+                backend.compose_scene(target, prog, vertical, captures, studio, scenes);
                 return;
             }
-            backend.compose_scene(scratch_out, out, vertical, captures, studio);
+            backend.compose_scene(scratch_out, out, vertical, captures, studio, scenes);
             scratch_out.seq = scratch_out.seq.saturating_add(1);
-            backend.compose_scene(scratch_in, prog, vertical, captures, studio);
+            backend.compose_scene(scratch_in, prog, vertical, captures, studio, scenes);
             scratch_in.seq = scratch_in.seq.saturating_add(1);
             backend.compose_transition(
                 target,
@@ -1529,7 +1885,7 @@ impl<B: CompositorBackend> Compositor<B> {
             return;
         }
 
-        backend.compose_scene(target, prog, vertical, captures, studio);
+        backend.compose_scene(target, prog, vertical, captures, studio, scenes);
     }
 
     fn record_telemetry(&mut self, now_ms: u64, render_ms: f32) {
@@ -1584,7 +1940,7 @@ impl<B: CompositorBackend> Compositor<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{SceneTransitionOverride, SourceSettings, TransitionEasing};
+    use crate::protocol::{BlendMode, SceneTransitionOverride, SourceSettings, TransitionEasing};
 
     fn make_color_item(id: &str, color: &str, z: i32, vz: i32) -> SceneItem {
         SceneItem {
@@ -2069,5 +2425,337 @@ mod tests {
         assert!(
             gpu_status.compositor_backend == "wgpu" || gpu_status.compositor_backend == "software"
         );
+    }
+
+    fn tf_item(
+        id: &str,
+        source_type: SourceType,
+        settings: SourceSettings,
+        tf: SourceTransform,
+    ) -> SceneItem {
+        SceneItem {
+            id: id.to_string(),
+            source_id: id.to_string(),
+            name: id.to_string(),
+            source_type,
+            visible: true,
+            locked: false,
+            transform: tf.clone(),
+            vertical_transform: tf,
+            show_on_horizontal: true,
+            show_on_vertical: true,
+            settings,
+        }
+    }
+
+    fn color_settings(color: &str) -> SourceSettings {
+        SourceSettings {
+            color: Some(color.to_string()),
+            ..Default::default()
+        }
+    }
+
+    fn rect_tf(x: f32, y: f32, w: f32, h: f32) -> SourceTransform {
+        SourceTransform {
+            x,
+            y,
+            width: w,
+            height: h,
+            ..Default::default()
+        }
+    }
+
+    fn scene_of(id: &str, items: Vec<SceneItem>) -> Scene {
+        Scene {
+            id: id.to_string(),
+            name: id.to_string(),
+            items,
+            created_at: 0,
+            transition_override: None,
+        }
+    }
+
+    #[test]
+    fn test_blend_channel_formulas_and_identity_at_zero_opacity() {
+        let eps = 1e-4;
+        assert!((blend_channel(BlendMode::Additive, 0.75, 0.5, 1.0) - 1.0).abs() < eps);
+        assert!((blend_channel(BlendMode::Additive, 0.2, 0.6, 0.5) - 0.5).abs() < eps);
+        assert!((blend_channel(BlendMode::Subtract, 0.75, 0.5, 1.0) - 0.25).abs() < eps);
+        assert!(blend_channel(BlendMode::Subtract, 0.25, 0.5, 1.0).abs() < eps);
+        assert!((blend_channel(BlendMode::Screen, 0.5, 0.5, 1.0) - 0.75).abs() < eps);
+        assert!((blend_channel(BlendMode::Multiply, 0.5, 0.5, 1.0) - 0.25).abs() < eps);
+        assert!((blend_channel(BlendMode::Lighten, 0.2, 0.6, 1.0) - 0.6).abs() < eps);
+        assert!((blend_channel(BlendMode::Darken, 0.2, 0.6, 1.0) - 0.2).abs() < eps);
+        assert!((blend_channel(BlendMode::Darken, 0.9, 0.6, 1.0) - 0.6).abs() < eps);
+        assert!((blend_channel(BlendMode::Normal, 0.0, 1.0, 0.5) - 0.5).abs() < eps);
+        for mode in [
+            BlendMode::Normal,
+            BlendMode::Additive,
+            BlendMode::Subtract,
+            BlendMode::Screen,
+            BlendMode::Multiply,
+            BlendMode::Lighten,
+            BlendMode::Darken,
+        ] {
+            for d in [0.0f32, 0.3, 0.7, 1.0] {
+                let out = blend_channel(mode, d, 0.4, 0.0);
+                assert!(
+                    (out - d).abs() < eps,
+                    "{mode:?} deve preservar o destino com k=0"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_blend_modes_software_pixels() {
+        // Fundo cinza 128 e fonte cinza: valores esperados por canal (BGRA cinza, mesmo em todos os canais).
+        let cases: [(BlendMode, &str, i32); 6] = [
+            (BlendMode::Additive, "#ffffff", 255),
+            (BlendMode::Subtract, "#404040", 64),
+            (BlendMode::Screen, "#808080", 191),
+            (BlendMode::Multiply, "#808080", 64),
+            (BlendMode::Lighten, "#404040", 128),
+            (BlendMode::Darken, "#404040", 64),
+        ];
+        for (mode, color, expected) in cases {
+            let mut comp = Compositor::with_dimensions(
+                StudioCompositorSettings::default(),
+                (2, 2),
+                (2, 2),
+                SoftwareBackend,
+            );
+            let captures = CaptureManager::new(60);
+            let bg = tf_item(
+                "bg",
+                SourceType::ColorSource,
+                color_settings("#808080"),
+                rect_tf(0.0, 0.0, 1.0, 1.0),
+            );
+            let mut tf = rect_tf(0.0, 0.0, 1.0, 1.0);
+            tf.blend_mode = mode;
+            let top = tf_item("top", SourceType::ColorSource, color_settings(color), tf);
+            comp.set_scenes(
+                Some(scene_of("s", vec![bg, top])),
+                None,
+                TransitionType::Cut,
+                200,
+                0,
+            );
+            comp.tick(&captures, 16, Some(1.0));
+            let v = comp.program.bgra[0] as i32;
+            assert!(
+                (v - expected).abs() <= 1,
+                "{mode:?}: esperado {expected}, obtido {v}"
+            );
+            assert_eq!(comp.program.bgra[3], 255);
+        }
+    }
+
+    #[test]
+    fn test_rotation_90_places_rect_around_center() {
+        let mut comp = Compositor::with_dimensions(
+            StudioCompositorSettings::default(),
+            (8, 8),
+            (8, 8),
+            SoftwareBackend,
+        );
+        let captures = CaptureManager::new(60);
+        // Caixa 4x2 px em (2,3); centro (4,4). Girada 90° vira 2x4 px em x 3..5, y 2..6.
+        let mut tf = rect_tf(0.25, 0.375, 0.5, 0.25);
+        tf.rotation_deg = 90.0;
+        let item = tf_item("r", SourceType::ColorSource, color_settings("#ff0000"), tf);
+        comp.set_scenes(
+            Some(scene_of("s", vec![item])),
+            None,
+            TransitionType::Cut,
+            200,
+            0,
+        );
+        comp.tick(&captures, 16, Some(1.0));
+        let px = |x: usize, y: usize| {
+            let off = (y * 8 + x) * 4;
+            [
+                comp.program.bgra[off],
+                comp.program.bgra[off + 1],
+                comp.program.bgra[off + 2],
+            ]
+        };
+        assert_eq!(px(3, 2), [0, 0, 255]);
+        assert_eq!(px(4, 5), [0, 0, 255]);
+        assert_eq!(px(2, 3), [0, 0, 0]);
+        assert_eq!(px(5, 2), [0, 0, 0]);
+    }
+
+    #[test]
+    fn test_flip_y_mirrors_capture_vertically() {
+        let mut comp = Compositor::with_dimensions(
+            StudioCompositorSettings::default(),
+            (2, 2),
+            (2, 2),
+            SoftwareBackend,
+        );
+        let mut captures = CaptureManager::new(60);
+        // Topo vermelho, base verde (BGRA)
+        let bgra = vec![
+            0, 0, 255, 255, 0, 0, 255, 255, //
+            0, 255, 0, 255, 0, 255, 0, 255,
+        ];
+        captures
+            .push_full_frame("camera:default", 2, 2, bgra, 10)
+            .unwrap();
+        let mut tf = rect_tf(0.0, 0.0, 1.0, 1.0);
+        tf.flip_y = true;
+        let cam = tf_item(
+            "cam",
+            SourceType::CameraInput,
+            SourceSettings::default(),
+            tf,
+        );
+        comp.set_scenes(
+            Some(scene_of("s", vec![cam])),
+            None,
+            TransitionType::Cut,
+            200,
+            0,
+        );
+        comp.tick(&captures, 16, Some(1.0));
+        // Com flip_y o topo passa a mostrar o verde
+        assert_eq!(&comp.program.bgra[0..3], &[0, 255, 0]);
+        assert_eq!(&comp.program.bgra[8..11], &[0, 0, 255]);
+    }
+
+    #[test]
+    fn test_scene_source_renders_nested_scene_in_its_rect() {
+        let mut comp = Compositor::with_dimensions(
+            StudioCompositorSettings::default(),
+            (4, 2),
+            (4, 2),
+            SoftwareBackend,
+        );
+        let captures = CaptureManager::new(60);
+        let inner = scene_of(
+            "inner",
+            vec![tf_item(
+                "red",
+                SourceType::ColorSource,
+                color_settings("#ff0000"),
+                rect_tf(0.0, 0.0, 1.0, 1.0),
+            )],
+        );
+        let settings = SourceSettings {
+            scene_id: Some("inner".to_string()),
+            ..Default::default()
+        };
+        let outer = scene_of(
+            "outer",
+            vec![
+                tf_item(
+                    "blue",
+                    SourceType::ColorSource,
+                    color_settings("#0000ff"),
+                    rect_tf(0.0, 0.0, 0.5, 1.0),
+                ),
+                tf_item(
+                    "nested",
+                    SourceType::SceneSource,
+                    settings,
+                    rect_tf(0.5, 0.0, 0.5, 1.0),
+                ),
+            ],
+        );
+        comp.set_scene_library(&[inner, outer.clone()]);
+        comp.set_scenes(Some(outer), None, TransitionType::Cut, 200, 0);
+        comp.tick(&captures, 16, Some(1.0));
+        assert_eq!(&comp.program.bgra[0..3], &[255, 0, 0]);
+        let right = (3) * 4;
+        assert_eq!(&comp.program.bgra[right..right + 3], &[0, 0, 255]);
+        let left_row1 = 4 * 4; // fila 1, coluna 0
+        assert_eq!(&comp.program.bgra[left_row1..left_row1 + 3], &[255, 0, 0]);
+    }
+
+    #[test]
+    fn test_scene_source_cycle_and_depth_guards() {
+        let captures = CaptureManager::new(60);
+        let scene_ref = |id: &str, target: &str, z: i32| {
+            let mut tf = rect_tf(0.0, 0.0, 1.0, 1.0);
+            tf.z_index = z;
+            tf_item(
+                id,
+                SourceType::SceneSource,
+                SourceSettings {
+                    scene_id: Some(target.to_string()),
+                    ..Default::default()
+                },
+                tf,
+            )
+        };
+        let red = |z: i32| {
+            let mut tf = rect_tf(0.0, 0.0, 1.0, 1.0);
+            tf.z_index = z;
+            tf_item(
+                "red",
+                SourceType::ColorSource,
+                color_settings("#ff0000"),
+                tf,
+            )
+        };
+        let render_first = |scenes: Vec<Scene>, root: &str| -> [u8; 4] {
+            let mut comp = Compositor::with_dimensions(
+                StudioCompositorSettings::default(),
+                (2, 2),
+                (2, 2),
+                SoftwareBackend,
+            );
+            let root_scene = scenes.iter().find(|s| s.id == root).cloned().unwrap();
+            comp.set_scene_library(&scenes);
+            comp.set_scenes(Some(root_scene), None, TransitionType::Cut, 200, 0);
+            comp.tick(&captures, 16, Some(1.0));
+            [
+                comp.program.bgra[0],
+                comp.program.bgra[1],
+                comp.program.bgra[2],
+                comp.program.bgra[3],
+            ]
+        };
+
+        // Autorreferência: a fonte de cena é ignorada e o item vermelho aparece.
+        let selfref = vec![scene_of("a", vec![red(0), scene_ref("loop", "a", 1)])];
+        assert_eq!(render_first(selfref, "a"), [0, 0, 255, 255]);
+
+        // Ciclo A -> B -> A: B (verde) cobre A; a referência de volta a A é ignorada.
+        let green = |z: i32| {
+            let mut tf = rect_tf(0.0, 0.0, 1.0, 1.0);
+            tf.z_index = z;
+            tf_item(
+                "green",
+                SourceType::ColorSource,
+                color_settings("#00ff00"),
+                tf,
+            )
+        };
+        let cyc = vec![
+            scene_of("a", vec![red(0), scene_ref("to_b", "b", 1)]),
+            scene_of("b", vec![green(0), scene_ref("to_a", "a", 1)]),
+        ];
+        assert_eq!(render_first(cyc, "a"), [0, 255, 0, 255]);
+
+        // Profundidade: d0 -> d1 -> ... -> d4 -> d5 (vermelho). Além do limite, nada é renderizado.
+        let chain_scenes = |leaf_at: usize| -> Vec<Scene> {
+            (0..=5)
+                .map(|i| {
+                    let id = format!("d{i}");
+                    let items = if i == leaf_at {
+                        vec![red(0)]
+                    } else {
+                        vec![scene_ref("next", &format!("d{}", i + 1), 0)]
+                    };
+                    scene_of(&id, items)
+                })
+                .collect()
+        };
+        assert_eq!(render_first(chain_scenes(3), "d0"), [0, 0, 255, 255]);
+        assert_eq!(render_first(chain_scenes(4), "d0"), [0, 0, 255, 255]);
+        assert_eq!(render_first(chain_scenes(5), "d0"), [0, 0, 0, 255]);
     }
 }

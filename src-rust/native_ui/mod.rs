@@ -627,6 +627,13 @@ impl PrismCastNativeApp {
             A::AddSource(SourceType::TextSource),
         ));
         v.push(c(
+            tr("Cena").into(),
+            tr("Fontes"),
+            Icon::Layers,
+            None,
+            A::AddSource(SourceType::SceneSource),
+        ));
+        v.push(c(
             tr("Adicionar cor sólida").into(),
             tr("Fontes"),
             Icon::Swatch,
@@ -1143,6 +1150,36 @@ impl PrismCastNativeApp {
                     ..Default::default()
                 },
             ),
+            SourceType::SceneSource => {
+                // Usa a primeira cena que não seja a que está sendo editada
+                let current = self.editing_scene().map(|sc| sc.id.clone());
+                let Some(target) = self
+                    .settings
+                    .scenes
+                    .scenes
+                    .iter()
+                    .find(|sc| Some(&sc.id) != current.as_ref())
+                    .cloned()
+                else {
+                    self.notify(tr("Crie outra cena antes de usá-la como fonte."), true);
+                    return;
+                };
+                (
+                    target.name.clone(),
+                    SourceSettings {
+                        scene_id: Some(target.id.clone()),
+                        ..Default::default()
+                    },
+                    SourceTransform {
+                        x: 0.1,
+                        y: 0.1,
+                        width: 0.35,
+                        height: 0.35,
+                        z_index: z,
+                        ..Default::default()
+                    },
+                )
+            }
             SourceType::ImageSource => {
                 let picked = rfd::FileDialog::new()
                     .add_filter(tr("Imagens"), &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
@@ -1868,6 +1905,7 @@ pub fn sync_compositor_with_settings(engine: &AppEngine, settings: &AppSettings)
         } else {
             None
         };
+        comp.set_scene_library(&settings.scenes.scenes);
         comp.set_scenes_with_config(
             prog,
             prev,
