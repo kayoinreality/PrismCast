@@ -1155,6 +1155,10 @@ pub struct AudioChannel {
     /// Padrão: só a faixa 1, que é a mixagem principal.
     #[serde(default = "default_audio_tracks")]
     pub tracks: u8,
+    /// Balanço estéreo: -1 = só esquerda, 0 = centro, 1 = só direita (lei de potência constante).
+    pub balance: f32,
+    /// Mistura os dois canais em mono antes do balanço (útil para microfones gravando só de um lado).
+    pub mono: bool,
 }
 
 pub fn default_audio_tracks() -> u8 {
@@ -1175,6 +1179,8 @@ impl Default for AudioChannel {
             sync_offset_ms: 0,
             filters: AudioFilters::default(),
             tracks: default_audio_tracks(),
+            balance: 0.0,
+            mono: false,
         }
     }
 }
@@ -2309,6 +2315,76 @@ impl VideoSettings {
     }
 }
 
+/// Layout de canais da saída de áudio (transmissão e gravação).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChannelLayout {
+    Mono,
+    #[default]
+    Stereo,
+    #[serde(rename = "2.1")]
+    TwoPointOne,
+    #[serde(rename = "4.0")]
+    Quad,
+    #[serde(rename = "4.1")]
+    FourPointOne,
+    #[serde(rename = "5.1")]
+    FivePointOne,
+    #[serde(rename = "7.1")]
+    SevenPointOne,
+}
+
+/// Velocidade de queda dos medidores de áudio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum MeterDecay {
+    #[default]
+    Fast,
+    Medium,
+    Slow,
+}
+
+/// Tipo de pico mostrado nos medidores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum PeakMeter {
+    #[default]
+    Sample,
+    /// Pico verdadeiro (inter-amostra, sobreamostragem 4×), como recomendado por EBU R128.
+    TruePeak,
+}
+
+/// Áudio global (Ajustes → Áudio do OBS). O mixer interno continua em 48 kHz estéreo;
+/// taxa e layout são aplicados na saída (transmissão e gravação).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AudioOutputSettings {
+    /// 44100 ou 48000.
+    pub sample_rate: u32,
+    pub channel_layout: ChannelLayout,
+    pub meter_decay: MeterDecay,
+    pub peak_meter: PeakMeter,
+}
+
+impl Default for AudioOutputSettings {
+    fn default() -> Self {
+        Self {
+            sample_rate: 48_000,
+            channel_layout: ChannelLayout::Stereo,
+            meter_decay: MeterDecay::Fast,
+            peak_meter: PeakMeter::Sample,
+        }
+    }
+}
+
+impl AudioOutputSettings {
+    pub fn normalize(&mut self) {
+        if self.sample_rate != 44_100 {
+            self.sample_rate = 48_000;
+        }
+    }
+}
+
 /// Modo Ao Vivo: foco em troca de cena + chat enquanto a live está no ar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -2366,6 +2442,7 @@ pub struct AppSettings {
     pub stream_encoder: EncoderSettings,
     pub network: NetworkSettings,
     pub video: VideoSettings,
+    pub audio_output: AudioOutputSettings,
 }
 
 impl Default for AppSettings {
@@ -2408,6 +2485,7 @@ impl Default for AppSettings {
             stream_encoder: EncoderSettings::default(),
             network: NetworkSettings::default(),
             video: VideoSettings::default(),
+            audio_output: AudioOutputSettings::default(),
         }
     }
 }
@@ -2433,6 +2511,7 @@ impl AppSettings {
         self.recording.encoder.normalize();
         self.network.normalize();
         self.video.normalize();
+        self.audio_output.normalize();
         for dest in &mut self.destinations {
             dest.normalize();
         }
@@ -2815,5 +2894,24 @@ mod video_filter_serde_tests {
         // Itens antigos, sem filtros nem grupo, continuam carregando.
         let item: SceneItem = serde_json::from_str(r#"{"id":"a","type":"color_source"}"#).unwrap();
         assert!(item.video_filters.is_empty() && item.group_id.is_none());
+    }
+}
+
+#[cfg(test)]
+mod audio_output_serde_tests {
+    use super::*;
+
+    #[test]
+    fn channel_layout_uses_obs_style_names() {
+        assert_eq!(serde_json::to_value(ChannelLayout::FivePointOne).unwrap(), "5.1");
+        assert_eq!(serde_json::to_value(ChannelLayout::SevenPointOne).unwrap(), "7.1");
+        assert_eq!(serde_json::to_value(ChannelLayout::Stereo).unwrap(), "stereo");
+        let mut a = AudioOutputSettings {
+            sample_rate: 32_000,
+            ..Default::default()
+        };
+        a.normalize();
+        assert_eq!(a.sample_rate, 48_000);
+        assert_eq!(AudioChannel::default().balance, 0.0);
     }
 }
