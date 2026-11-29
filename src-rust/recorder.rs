@@ -52,24 +52,48 @@ pub fn recording_extension(format: RecordingFormat) -> &'static str {
     }
 }
 
+/// Encoders H.264 tentados, em ordem, quando o vídeo do WebM não cabe no contêiner por cópia
+/// (VP8 → MP4; VP8/VP9 → MOV). Builds LGPL do FFmpeg não trazem `libx264`, mas trazem
+/// `libopenh264` e os encoders de hardware; `libx264` fica por último para FFmpeg do sistema.
+pub const H264_FALLBACK_ENCODERS: &[&str] = &[
+    "libopenh264",
+    "h264_videotoolbox",
+    "h264_nvenc",
+    "h264_qsv",
+    "h264_amf",
+    "h264_mf",
+    "libx264",
+];
+
+/// Como tratar o vídeo na conversão.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemuxVideo<'a> {
+    /// Copia o vídeo sem re-encode (rápido, sem perda).
+    Copy,
+    /// Re-encoda para H.264 com o encoder indicado.
+    Encode(&'a str),
+}
+
 /// Monta os argumentos do FFmpeg para converter `input` (WebM) em `output`.
-/// MP4/MOV: vídeo copiado sem re-encode + áudio AAC `+faststart`. MKV: cópia total.
+/// MP4/MOV: vídeo copiado (ou re-encodado em H.264) + áudio AAC `+faststart`. MKV: cópia total.
 /// WebM não precisa de conversão e devolve vetor vazio.
-pub fn remux_args(input: &Path, output: &Path, format: RecordingFormat) -> Vec<String> {
-    let codec_args: &[&str] = match format {
-        RecordingFormat::Mp4 | RecordingFormat::Mov => &[
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "160k",
-            "-movflags",
-            "+faststart",
-        ],
-        RecordingFormat::Mkv => &["-c", "copy"],
+pub fn remux_args(
+    input: &Path,
+    output: &Path,
+    format: RecordingFormat,
+    video: RemuxVideo<'_>,
+) -> Vec<String> {
+    let mut codec_args: Vec<&str> = match format {
+        RecordingFormat::Mkv => vec!["-c", "copy"],
         RecordingFormat::Webm => return Vec::new(),
+        RecordingFormat::Mp4 | RecordingFormat::Mov => match video {
+            RemuxVideo::Copy => vec!["-c:v", "copy"],
+            RemuxVideo::Encode(enc) => vec!["-c:v", enc, "-b:v", "8000k", "-pix_fmt", "yuv420p"],
+        },
     };
+    if matches!(format, RecordingFormat::Mp4 | RecordingFormat::Mov) {
+        codec_args.extend(["-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"]);
+    }
     let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y", "-i"]
         .iter()
         .map(|s| s.to_string())
@@ -80,9 +104,19 @@ pub fn remux_args(input: &Path, output: &Path, format: RecordingFormat) -> Vec<S
     args
 }
 
+/// Tentativas de conversão para um formato: cópia primeiro; em MP4/MOV, depois cada encoder H.264.
+pub fn remux_attempts(format: RecordingFormat) -> Vec<RemuxVideo<'static>> {
+    let mut attempts = vec![RemuxVideo::Copy];
+    if matches!(format, RecordingFormat::Mp4 | RecordingFormat::Mov) {
+        attempts.extend(H264_FALLBACK_ENCODERS.iter().map(|e| RemuxVideo::Encode(e)));
+    }
+    attempts
+}
+
 /// Converte o `.webm` gravado para o formato escolhido.
 /// - WebM: devolve o próprio caminho, sem FFmpeg.
-/// - Demais formatos: só remove o `.webm` se o FFmpeg terminar com sucesso e o arquivo novo tiver tamanho > 0.
+/// - Demais formatos: tenta copiar o vídeo; se o contêiner não aceitar o codec, re-encoda em H.264.
+///   Só remove o `.webm` quando uma tentativa termina com sucesso e o arquivo novo tem tamanho > 0.
 ///
 /// Em falha, mantém o `.webm` e devolve `Err((webm, motivo))` com uma explicação em português.
 pub async fn remux_recording(
@@ -95,50 +129,42 @@ pub async fn remux_recording(
     }
     let out_path = webm_path.with_extension(recording_extension(format));
     let bin = resolve_ffmpeg_bin(ffmpeg_path.as_deref());
-    let args = remux_args(&webm_path, &out_path, format);
 
-    let mut cmd = Command::new(&bin);
-    cmd.args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+    for video in remux_attempts(format) {
+        let mut cmd = Command::new(&bin);
+        cmd.args(remux_args(&webm_path, &out_path, format, video))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
 
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
 
-    match cmd.status().await {
-        Ok(st) if st.success() => {
-            let valid = fs::metadata(&out_path).map(|m| m.len() > 0).unwrap_or(false);
-            if valid {
-                let _ = fs::remove_file(&webm_path);
-                return Ok(out_path);
+        match cmd.status().await {
+            Ok(st) if st.success() => {
+                let valid = fs::metadata(&out_path).map(|m| m.len() > 0).unwrap_or(false);
+                if valid {
+                    let _ = fs::remove_file(&webm_path);
+                    return Ok(out_path);
+                }
+                let _ = fs::remove_file(&out_path);
             }
-            let _ = fs::remove_file(&out_path);
-            Err((
-                webm_path,
-                "o FFmpeg não gerou um arquivo válido".to_string(),
-            ))
-        }
-        Ok(_) => {
-            let _ = fs::remove_file(&out_path);
-            Err((
-                webm_path,
-                "o FFmpeg não conseguiu converter o arquivo".to_string(),
-            ))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err((
-            webm_path,
-            "FFmpeg não encontrado".to_string(),
-        )),
-        Err(_) => {
-            let _ = fs::remove_file(&out_path);
-            Err((
-                webm_path,
-                "o FFmpeg não conseguiu converter o arquivo".to_string(),
-            ))
+            Ok(_) => {
+                let _ = fs::remove_file(&out_path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err((webm_path, "FFmpeg não encontrado".to_string()));
+            }
+            Err(_) => {
+                let _ = fs::remove_file(&out_path);
+            }
         }
     }
+    Err((
+        webm_path,
+        "o FFmpeg não conseguiu converter o arquivo".to_string(),
+    ))
 }
 
 /// Gravador local + Replay Buffer circular em Rust.
@@ -484,14 +510,19 @@ mod tests {
     fn remux_args_mp4_and_mov_copy_video_and_encode_audio_aac() {
         let input = Path::new("/tmp/a.webm");
         let output = Path::new("/tmp/a.mp4");
-        let args = remux_args(input, output, RecordingFormat::Mp4);
+        let args = remux_args(input, output, RecordingFormat::Mp4, RemuxVideo::Copy);
         assert!(args.windows(2).any(|w| w == ["-c:v", "copy"]));
         assert!(args.windows(2).any(|w| w == ["-c:a", "aac"]));
         assert!(args.windows(2).any(|w| w == ["-movflags", "+faststart"]));
         assert_eq!(args.last().map(String::as_str), Some("/tmp/a.mp4"));
         assert!(args.windows(2).any(|w| w == ["-i", "/tmp/a.webm"]));
 
-        let mov = remux_args(input, Path::new("/tmp/a.mov"), RecordingFormat::Mov);
+        let mov = remux_args(
+            input,
+            Path::new("/tmp/a.mov"),
+            RecordingFormat::Mov,
+            RemuxVideo::Copy,
+        );
         assert_eq!(mov[..mov.len() - 1], args[..args.len() - 1]);
     }
 
@@ -501,6 +532,7 @@ mod tests {
             Path::new("/tmp/a.webm"),
             Path::new("/tmp/a.mkv"),
             RecordingFormat::Mkv,
+            RemuxVideo::Encode("libopenh264"),
         );
         assert!(args.windows(2).any(|w| w == ["-c", "copy"]));
         assert!(!args.iter().any(|a| a == "aac" || a == "-movflags"));
@@ -512,9 +544,60 @@ mod tests {
         assert!(remux_args(
             Path::new("/tmp/a.webm"),
             Path::new("/tmp/a.webm"),
-            RecordingFormat::Webm
+            RecordingFormat::Webm,
+            RemuxVideo::Copy
         )
         .is_empty());
+    }
+
+    #[test]
+    fn remux_args_encode_uses_h264_encoder_and_yuv420p() {
+        let args = remux_args(
+            Path::new("/tmp/a.webm"),
+            Path::new("/tmp/a.mov"),
+            RecordingFormat::Mov,
+            RemuxVideo::Encode("h264_nvenc"),
+        );
+        assert!(args.windows(2).any(|w| w == ["-c:v", "h264_nvenc"]));
+        assert!(args.windows(2).any(|w| w == ["-pix_fmt", "yuv420p"]));
+        assert!(args.windows(2).any(|w| w == ["-c:a", "aac"]));
+    }
+
+    #[test]
+    fn remux_attempts_copy_first_then_h264_only_for_mp4_mov() {
+        let mp4 = remux_attempts(RecordingFormat::Mp4);
+        assert_eq!(mp4.first(), Some(&RemuxVideo::Copy));
+        assert_eq!(mp4.len(), 1 + H264_FALLBACK_ENCODERS.len());
+        assert_eq!(remux_attempts(RecordingFormat::Mkv), vec![RemuxVideo::Copy]);
+    }
+
+    /// VP8 não cabe em MP4 nem em MOV por cópia: a conversão precisa cair no re-encode H.264.
+    /// Roda só quando há um FFmpeg com libvpx no PATH.
+    #[tokio::test]
+    async fn remux_vp8_webm_to_mp4_and_mov_falls_back_to_h264() {
+        let dir = temp_dir("vp8-remux");
+        for (i, format) in [RecordingFormat::Mp4, RecordingFormat::Mov]
+            .into_iter()
+            .enumerate()
+        {
+            let webm = dir.join(format!("vp8-{i}.webm"));
+            let made = std::process::Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+                .arg("testsrc=d=1:s=160x120")
+                .args(["-f", "lavfi", "-i", "sine=d=1", "-c:v", "libvpx", "-c:a", "libopus"])
+                .arg(&webm)
+                .status();
+            if !matches!(made, Ok(st) if st.success()) {
+                eprintln!("FFmpeg com libvpx indisponível; teste pulado");
+                return;
+            }
+            let out = remux_recording(webm.clone(), format, None)
+                .await
+                .expect("VP8 deve converter via re-encode H.264");
+            assert_eq!(out.extension().and_then(|e| e.to_str()), Some(recording_extension(format)));
+            assert!(fs::metadata(&out).map(|m| m.len() > 0).unwrap_or(false));
+            assert!(!webm.exists(), "o .webm deve ser removido após sucesso");
+        }
     }
 
     #[test]
