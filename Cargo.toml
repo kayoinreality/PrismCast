@@ -69,6 +69,10 @@ eframe = { version = "0.37", optional = true, default-features = false, features
 egui = { version = "0.37", optional = true }
 egui-prismglass = { version = "0.3", optional = true, features = ["blur-wgpu"] }
 rfd = { version = "0.15", optional = true, default-features = false, features = ["xdg-portal", "tokio"] }
+# Plugins WASM (Fase 5): runtime core WebAssembly com Cranelift, sem Component Model nem WASI.
+wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime", "std"] }
+# Pacotes de plugin `.zip` / `.pcplugin` (somente leitura, sem links simbólicos).
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(not(windows))'.dependencies]
 global-hotkey = "0.10"
@@ -113,3 +117,5 @@ strip = "symbols"
 
 [dev-dependencies]
 egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }
+# Plugins WASM de teste escritos em WAT.
+wat = "1"

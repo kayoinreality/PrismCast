@@ -1338,6 +1338,7 @@ impl PrismCastNativeApp {
                     },
                     video_filters: Vec::new(),
                     group_id: None,
+                    plugin_filters: Vec::new(),
                 };
                 if let Some(sc) = self.editing_scene_mut() {
                     sc.items.push(item);
@@ -1622,6 +1623,7 @@ impl PrismCastNativeApp {
             settings,
             video_filters: Vec::new(),
             group_id: None,
+            plugin_filters: Vec::new(),
         };
         if let Some(sc) = self.editing_scene_mut() {
             sc.items.push(item);
@@ -2639,6 +2641,7 @@ fn ensure_default_scene(settings: &mut AppSettings) {
             },
             video_filters: Vec::new(),
             group_id: None,
+            plugin_filters: Vec::new(),
         };
         settings.scenes.scenes.push(Scene {
             id: scene_id.clone(),

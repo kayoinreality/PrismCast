@@ -730,6 +730,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 super::settings_network::show_network_settings(app, ui);
                 super::settings_hotkeys::show_hotkeys_settings(app, ui);
                 super::settings_scripts::show_scripts_settings(app, ui);
+                super::settings_plugins::show_plugins_settings(app, ui);
                 super::show_obs_import_card(app, ui);
 
                 // 0. Aparência: galeria de temas Prism / clássicos, cor de destaque e material

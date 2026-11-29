@@ -28,6 +28,7 @@ pub(crate) mod settings_hotkeys;
 mod settings_ndi;
 mod settings_network;
 mod settings_output;
+pub(crate) mod settings_plugins;
 mod settings_scripts;
 mod settings_video;
 mod studio;

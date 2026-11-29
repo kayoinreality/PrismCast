@@ -60,6 +60,22 @@ use rand::{Rng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+
+/// Ponte do import `call` dos plugins WASM para `handle_command` (sempre em thread de bloqueio
+/// ou de plugin, nunca dentro de uma tarefa assíncrona).
+struct EngineBridge {
+    engine: std::sync::Weak<AppEngine>,
+    handle: Option<tokio::runtime::Handle>,
+}
+
+impl crate::plugins::CommandBridge for EngineBridge {
+    fn call(&self, method: &str, params: Value) -> Value {
+        let (Some(engine), Some(handle)) = (self.engine.upgrade(), self.handle.clone()) else {
+            return json!({ "ok": false, "error": "motor indisponível" });
+        };
+        handle.block_on(engine.handle_command(method, params))
+    }
+}
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -720,6 +736,19 @@ impl AppEngine {
         });
 
         Self::start_scripts(&engine);
+        // Plugins WASM: ponte de comandos (import `call`) e carga dos plugins ativados.
+        if spawn_os_daemons {
+            let host = Arc::clone(crate::plugins::host());
+            host.set_bridge(Arc::new(EngineBridge {
+                engine: Arc::downgrade(&engine),
+                handle: tokio::runtime::Handle::try_current().ok(),
+            }));
+            let cfg = engine.store.snapshot().plugins.plugins;
+            let _ = std::thread::Builder::new()
+                .name("plugins-carga".into())
+                .spawn(move || host.restore(&cfg));
+        }
+
         engine
     }
 
@@ -936,6 +965,8 @@ impl AppEngine {
             event: event.to_string(),
             payload: payload.clone(),
         });
+        // Plugins WASM com permissão `events` (não bloqueante; sem plugins, custo zero).
+        crate::plugins::forward_event(event, &payload);
         for obs_ev in translate_rpc_event(event, &payload) {
             let _ = self.obs_event_tx.send(obs_ev);
         }
@@ -1564,6 +1595,58 @@ impl AppEngine {
         }
     }
 
+    fn plugin_entry(&self, id: &str) -> Option<crate::protocol::PluginEntry> {
+        self.store
+            .snapshot()
+            .plugins
+            .plugins
+            .into_iter()
+            .find(|p| p.id == id)
+    }
+
+    fn plugin_save_entry(&self, entry: crate::protocol::PluginEntry) {
+        let mut list = self.store.snapshot().plugins.plugins;
+        match list.iter_mut().find(|p| p.id == entry.id) {
+            Some(slot) => *slot = entry,
+            None => list.push(entry),
+        }
+        self.store
+            .apply_patch(json!({ "plugins": { "plugins": list } }));
+    }
+
+    /// Ativa (ou reinicia) um plugin em thread de bloqueio e grava a configuração resultante.
+    async fn plugin_activate(
+        &self,
+        id: &str,
+        granted: Vec<String>,
+        settings: Value,
+        remember_enabled: bool,
+    ) -> Value {
+        let host = Arc::clone(crate::plugins::host());
+        let (i, g, s) = (id.to_string(), granted.clone(), settings.clone());
+        let res = tokio::task::spawn_blocking(move || host.enable(&i, &g, &s))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        let mut entry = self.plugin_entry(id).unwrap_or_default();
+        entry.id = id.to_string();
+        entry.granted = granted;
+        entry.settings = settings;
+        match res {
+            Ok(()) => {
+                entry.enabled = true;
+                self.plugin_save_entry(entry);
+                json!({ "ok": true })
+            }
+            Err(error) => {
+                if remember_enabled {
+                    entry.enabled = false;
+                    self.plugin_save_entry(entry);
+                }
+                json!({ "ok": false, "error": error })
+            }
+        }
+    }
+
     pub async fn handle_command(self: &Arc<Self>, method: &str, params: Value) -> Value {
         match method {
             "app.info" | "app_info" => {
@@ -2160,6 +2243,140 @@ impl AppEngine {
                 } else {
                     json!({ "ok": false, "error": format!("Canal de áudio '{id}' não encontrado.") })
                 }
+            }
+
+            // ------------------------------------------------ Plugins WASM (Fase 5)
+            "plugins.list" => {
+                let host = crate::plugins::host();
+                host.rescan();
+                let cfg = self.store.snapshot().plugins.plugins;
+                json!({ "ok": true, "plugins": host.views(&cfg), "dir": host.base_dir() })
+            }
+            "plugins.install" => {
+                let path = params
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if path.is_empty() {
+                    return json!({ "ok": false, "error": "Caminho do plugin não informado." });
+                }
+                let host = Arc::clone(crate::plugins::host());
+                let res =
+                    tokio::task::spawn_blocking(move || host.install(std::path::Path::new(&path)))
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()));
+                match res {
+                    Ok(m) => json!({ "ok": true, "id": m.id }),
+                    Err(error) => json!({ "ok": false, "error": error }),
+                }
+            }
+            "plugins.enable" => {
+                let id = params
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let granted: Vec<String> = params
+                    .get("granted")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let settings = params
+                    .get("settings")
+                    .cloned()
+                    .or_else(|| self.plugin_entry(&id).map(|p| p.settings))
+                    .unwrap_or_else(|| json!({}));
+                self.plugin_activate(&id, granted, settings, true).await
+            }
+            "plugins.disable" => {
+                let id = params
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                crate::plugins::host().disable(&id);
+                let mut entry = self.plugin_entry(&id).unwrap_or_default();
+                entry.id = id.clone();
+                entry.enabled = false;
+                self.plugin_save_entry(entry);
+                json!({ "ok": true })
+            }
+            "plugins.remove" => {
+                let id = params
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                match crate::plugins::host().remove(&id) {
+                    Ok(()) => {
+                        let mut list = self.store.snapshot().plugins.plugins;
+                        list.retain(|p| p.id != id);
+                        self.store
+                            .apply_patch(json!({ "plugins": { "plugins": list } }));
+                        json!({ "ok": true })
+                    }
+                    Err(error) => json!({ "ok": false, "error": error }),
+                }
+            }
+            "plugins.reload" => {
+                let host = Arc::clone(crate::plugins::host());
+                let cfg = self.store.snapshot().plugins.plugins;
+                let id = params.get("id").and_then(|v| v.as_str()).map(String::from);
+                let res = tokio::task::spawn_blocking(move || {
+                    host.rescan();
+                    match id {
+                        Some(id) => match cfg.iter().find(|p| p.id == id) {
+                            Some(p) if p.enabled => host.enable(&p.id, &p.granted, &p.settings),
+                            _ => Ok(()),
+                        },
+                        None => {
+                            host.restore(&cfg);
+                            Ok(())
+                        }
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                match res {
+                    Ok(()) => json!({ "ok": true }),
+                    Err(error) => json!({ "ok": false, "error": error }),
+                }
+            }
+            "plugins.setSettings" => {
+                let id = params
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let settings = params.get("settings").cloned().unwrap_or_else(|| json!({}));
+                let host = crate::plugins::host();
+                let schema = host
+                    .views(&[])
+                    .into_iter()
+                    .find(|v| v.id == id)
+                    .and_then(|v| v.settings_schema);
+                if let Err(error) = crate::plugins::validate_settings(schema.as_ref(), &settings) {
+                    return json!({ "ok": false, "error": error });
+                }
+                let mut entry = self.plugin_entry(&id).unwrap_or_default();
+                entry.id = id.clone();
+                entry.settings = settings.clone();
+                let running = host
+                    .views(&self.store.snapshot().plugins.plugins)
+                    .iter()
+                    .any(|v| v.id == id && v.status == "ativo");
+                if running {
+                    // Reinicia o plugin com os novos ajustes (o `pc_init` recebe `settings`).
+                    let granted = entry.granted.clone();
+                    return self.plugin_activate(&id, granted, settings, false).await;
+                }
+                self.plugin_save_entry(entry);
+                json!({ "ok": true })
             }
 
             // ------------------------------------------------ Plugins VST3 / CLAP

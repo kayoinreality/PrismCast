@@ -32,6 +32,15 @@ pub fn filtered_key(item_id: &str) -> String {
 }
 
 /// `true` quando o item tem pelo menos um filtro habilitado.
+/// Há algum filtro ativo no item (embutido ou de plugin)? Usa o mesmo caminho de quadro filtrado.
+pub fn has_item_filters(item: &crate::protocol::SceneItem) -> bool {
+    has_active_filters(&item.video_filters)
+        || item
+            .plugin_filters
+            .iter()
+            .any(|f| f.enabled && !f.plugin_id.is_empty())
+}
+
 pub fn has_active_filters(filters: &[VideoFilter]) -> bool {
     filters.iter().any(|f| f.enabled)
 }

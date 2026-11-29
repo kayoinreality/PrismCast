@@ -717,6 +717,9 @@ struct ChannelStrip {
     compressor: Compressor,
     limiter: Limiter,
     plugins: PluginChain,
+    /// Filtros de áudio de plugins WASM deste canal (ver `plugins::run_audio`).
+    plugin_fx: Vec<crate::plugins::AudioFx>,
+    plugin_scratch: Vec<f32>,
     pre_gain_lin: f32,
     fader_lin: f32,
     duck_gain: f32,
@@ -762,6 +765,8 @@ impl ChannelStrip {
             compressor: Compressor::new(),
             limiter: Limiter::new(),
             plugins: PluginChain::new(),
+            plugin_fx: Vec::new(),
+            plugin_scratch: Vec::with_capacity(2 * QUANTUM_FRAMES),
             pre_gain_lin: 1.0,
             fader_lin: 1.0,
             duck_gain: 1.0,
@@ -816,6 +821,12 @@ impl ChannelStrip {
             .configure(ch.filters.limiter.enabled, ch.filters.limiter.ceiling_db);
         self.plugins
             .sync_slots(&ch.filters.plugins, SAMPLE_RATE, QUANTUM_FRAMES);
+        // Fora do loop de tempo real: resolve as instâncias dos plugins deste canal.
+        self.plugin_fx = if ch.plugin_filters.is_empty() {
+            Vec::new()
+        } else {
+            crate::plugins::host().resolve_audio(&ch.plugin_filters)
+        };
         self.pre_gain_lin = db_to_linear(ch.filters.gain_db);
         self.fader_lin = db_to_linear(ch.volume_db);
         self.duck_target_lin = db_to_linear(ch.filters.ducking_amount_db);
@@ -901,6 +912,16 @@ impl ChannelStrip {
             self.plugins.process_block(
                 &mut self.left_buf[..QUANTUM_FRAMES],
                 &mut self.right_buf[..QUANTUM_FRAMES],
+            );
+        }
+
+        // Pass 2b: filtros de áudio de plugins WASM (orçamento de tempo; ver `plugins::run_audio`)
+        if !self.plugin_fx.is_empty() {
+            crate::plugins::run_audio(
+                &mut self.plugin_fx,
+                &mut self.left_buf[..QUANTUM_FRAMES],
+                &mut self.right_buf[..QUANTUM_FRAMES],
+                &mut self.plugin_scratch,
             );
         }
 

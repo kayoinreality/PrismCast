@@ -611,6 +611,7 @@ impl<'a> Importer<'a> {
             settings,
             video_filters,
             group_id: None,
+            plugin_filters: Vec::new(),
         })
     }
 

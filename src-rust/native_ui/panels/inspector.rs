@@ -85,6 +85,8 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         .flatten();
     // Lista de filtros de vídeo editada e se a edição entra no desfazer (`true` em ações discretas).
     let mut pending_filters: Option<(Vec<VideoFilter>, bool)> = None;
+    let mut pending_plugin_filter: Option<super::settings_plugins::PluginFilterAction> = None;
+    let plugin_filter_options = super::settings_plugins::video_filter_options(app);
     let editing_id = app.editing_scene().map(|s| s.id.clone());
     let scene_options: Vec<(String, String)> = app
         .settings
@@ -724,6 +726,14 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     if let Some(commit) = show_filters_section(ui, &mut nf, &prism) {
                         pending_filters = Some((nf, commit));
                     }
+                    ui.add_space(6.0);
+                    if let Some(a) = super::settings_plugins::plugin_filter_menu(
+                        ui,
+                        &item_snapshot.plugin_filters,
+                        &plugin_filter_options,
+                    ) {
+                        pending_plugin_filter = Some(a);
+                    }
                 });
         });
 
@@ -738,6 +748,24 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             }
         }
     }
+    if let Some(action) = pending_plugin_filter {
+        app.push_undo();
+        if let Some(sc) = app.editing_scene_mut() {
+            if let Some(it) = sc.items.iter_mut().find(|i| i.id == sel_id) {
+                match action {
+                    super::settings_plugins::PluginFilterAction::Add(r) => {
+                        it.plugin_filters.push(r)
+                    }
+                    super::settings_plugins::PluginFilterAction::Remove(i) => {
+                        if i < it.plugin_filters.len() {
+                            it.plugin_filters.remove(i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if let Some((nf, commit)) = pending_filters {
         if commit {
             app.push_undo();

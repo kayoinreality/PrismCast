@@ -54,6 +54,7 @@ pub mod ndi;
 pub mod net;
 pub mod obs_import;
 pub mod obs_ws;
+pub mod plugins;
 pub mod profiles;
 pub mod protocol;
 pub mod recorder;

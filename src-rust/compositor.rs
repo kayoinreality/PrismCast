@@ -540,7 +540,7 @@ pub fn parse_hex_bgra(hex: Option<&str>, fallback: [u8; 4]) -> [u8; 4] {
 /// (ver `video_filters`), senão o próprio quadro de origem.
 pub fn compositor_key_for_item(item: &SceneItem) -> Option<String> {
     let key = capture_key_for_item(item)?;
-    if crate::video_filters::has_active_filters(&item.video_filters) {
+    if crate::video_filters::has_item_filters(item) {
         return Some(crate::video_filters::filtered_key(&item.id));
     }
     Some(key)
@@ -580,6 +580,8 @@ pub fn capture_key_for_item(item: &SceneItem) -> Option<String> {
         SourceType::ImageSlideshow => Some(crate::media_source::slideshow_capture_key(&item.id)),
         // Fontes de texto publicam quadros BGRA renderizados por `text_source`.
         SourceType::TextSource => Some(crate::text_source::text_capture_key(&item.id)),
+        // Fontes de plugin WASM publicam quadros BGRA a cada tick (ver `native_capture`).
+        SourceType::PluginSource => Some(crate::plugins::source_capture_key(&item.id)),
         _ => None,
     }
 }
@@ -1970,6 +1972,7 @@ mod tests {
 
     fn make_color_item(id: &str, color: &str, z: i32, vz: i32) -> SceneItem {
         SceneItem {
+            plugin_filters: Vec::new(),
             id: id.to_string(),
             source_id: id.to_string(),
             name: id.to_string(),
@@ -2073,6 +2076,7 @@ mod tests {
 
         // Crop 50% esquerdo (fica só o lado azul) + flip_x + opacity 0.5 sobre fundo preto
         let cam = SceneItem {
+            plugin_filters: Vec::new(),
             id: "cam".to_string(),
             source_id: "cam".to_string(),
             name: "Cam".to_string(),
@@ -2472,6 +2476,7 @@ mod tests {
         tf: SourceTransform,
     ) -> SceneItem {
         SceneItem {
+            plugin_filters: Vec::new(),
             id: id.to_string(),
             source_id: id.to_string(),
             name: id.to_string(),

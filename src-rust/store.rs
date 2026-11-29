@@ -367,6 +367,7 @@ fn default_main_scene(include_mic: bool) -> Scene {
         settings: SourceSettings::default(),
         video_filters: Vec::new(),
         group_id: None,
+        plugin_filters: Vec::new(),
     }];
 
     if include_mic {
@@ -393,6 +394,7 @@ fn default_main_scene(include_mic: bool) -> Scene {
             },
             video_filters: Vec::new(),
             group_id: None,
+            plugin_filters: Vec::new(),
         });
     }
 
@@ -619,6 +621,7 @@ fn migrate_v2_json(raw: &mut Map<String, Value>, vault: &SecretVault) -> bool {
                         },
                         video_filters: Vec::new(),
                         group_id: None,
+                        plugin_filters: Vec::new(),
                     });
                 }
                 scenes_state.scenes.push(scene);

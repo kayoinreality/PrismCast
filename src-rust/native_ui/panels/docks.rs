@@ -952,6 +952,7 @@ pub(crate) fn add_source_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         app.add_simple_source(SourceType::TextSource);
         close = true;
     }
+    super::settings_plugins::plugin_source_menu(app, ui);
     if menu_entry(ui, Icon::Globe, tr("Widget HTML / URL")) {
         app.add_simple_source(SourceType::BrowserSource);
         close = true;

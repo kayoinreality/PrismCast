@@ -2216,6 +2216,7 @@ mod tests {
             BlendMode::Darken,
         ];
         let item = |id: &str, color: &str, z: i32, mode: BlendMode, opacity: f32| SceneItem {
+            plugin_filters: Vec::new(),
             id: id.to_string(),
             source_id: id.to_string(),
             name: id.to_string(),

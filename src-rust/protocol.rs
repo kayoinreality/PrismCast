@@ -595,6 +595,33 @@ pub struct SceneItem {
     /// Grupo ao qual o item pertence (`Scene.groups`), se houver.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,
+    /// Filtros fornecidos por plugins WASM, aplicados após os filtros embutidos (`plugins.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_filters: Vec<PluginFilterRef>,
+}
+
+/// Referência a um filtro fornecido por um plugin instalado (vídeo em `SceneItem`, áudio em `AudioChannel`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PluginFilterRef {
+    /// Id do plugin (`plugin.json` → `id`).
+    pub plugin_id: String,
+    /// Tipo do filtro declarado em `provides.videoFilters` / `provides.audioFilters`.
+    pub kind: String,
+    /// Parâmetros, no formato do esquema declarado pelo filtro.
+    pub params: serde_json::Value,
+    pub enabled: bool,
+}
+
+impl Default for PluginFilterRef {
+    fn default() -> Self {
+        Self {
+            plugin_id: String::new(),
+            kind: String::new(),
+            params: serde_json::Value::Null,
+            enabled: true,
+        }
+    }
 }
 
 /// Um filtro de vídeo da cadeia de uma fonte (equivalente aos Filtros de efeito do OBS).
@@ -1163,6 +1190,9 @@ pub struct AudioChannel {
     pub balance: f32,
     /// Mistura os dois canais em mono antes do balanço (útil para microfones gravando só de um lado).
     pub mono: bool,
+    /// Filtros de áudio fornecidos por plugins WASM, aplicados após a cadeia embutida do canal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_filters: Vec<PluginFilterRef>,
 }
 
 pub fn default_audio_tracks() -> u8 {
@@ -1185,6 +1215,7 @@ impl Default for AudioChannel {
             tracks: default_audio_tracks(),
             balance: 0.0,
             mono: false,
+            plugin_filters: Vec::new(),
         }
     }
 }

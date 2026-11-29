@@ -336,9 +336,44 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
         for scene in &scenes {
             for item in &scene.items {
                 if crate::scene_groups::effective_visible(scene, item)
-                    && crate::video_filters::has_active_filters(&item.video_filters)
+                    && crate::video_filters::has_item_filters(item)
                 {
                     active_keys.insert(crate::video_filters::filtered_key(&item.id));
+                }
+            }
+        }
+        // Fontes de plugin WASM: quadros próprios, renderizados a cada tick do pump.
+        if let Some(host) = crate::plugins::host_if_started() {
+            host.reap_tripped();
+        }
+        for scene in &scenes {
+            for item in &scene.items {
+                if item.source_type != SourceType::PluginSource
+                    || !crate::scene_groups::effective_visible(scene, item)
+                {
+                    continue;
+                }
+                let key = crate::plugins::source_capture_key(&item.id);
+                active_keys.insert(key.clone());
+                let Some(plugin_id) = item.settings.extra.get("pluginId").and_then(|v| v.as_str())
+                else {
+                    continue;
+                };
+                let kind = item
+                    .settings
+                    .extra
+                    .get("sourceKind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let w = item.settings.width.unwrap_or(1920).clamp(16, 7680);
+                let h = item.settings.height.unwrap_or(1080).clamp(16, 4320);
+                let mut buf = Vec::new();
+                if let Ok(true) =
+                    crate::plugins::host().render_source(plugin_id, kind, w, h, ts_ms, &mut buf)
+                {
+                    if let Ok(mut cm) = engine.capture.lock() {
+                        let _ = cm.publish_frame_copy(&key, w, h, &buf, ts_ms);
+                    }
                 }
             }
         }
@@ -417,7 +452,7 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
         for scene in &scenes {
             for item in &scene.items {
                 if !crate::scene_groups::effective_visible(scene, item)
-                    || !crate::video_filters::has_active_filters(&item.video_filters)
+                    || !crate::video_filters::has_item_filters(item)
                 {
                     continue;
                 }
@@ -425,14 +460,25 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
                     continue;
                 };
                 let out_key = crate::video_filters::filtered_key(&item.id);
-                if let Ok(mut cm) = engine.capture.lock() {
-                    let produced = match cm.get_frame(&src_key) {
+                // Filtros embutidos (CPU) sob o lock de captura; filtros de plugin fora dele.
+                let produced = match engine.capture.lock() {
+                    Ok(cm) => match cm.get_frame(&src_key) {
                         Some(src) => video_fx.process(&item.id, &item.video_filters, src, ts_ms),
                         None => None,
-                    };
-                    if let Some((w, h)) = produced {
-                        if let Some(bytes) = video_fx.output(&item.id) {
-                            let _ = cm.publish_frame_copy(&out_key, w, h, bytes, ts_ms);
+                    },
+                    Err(_) => None,
+                };
+                if let Some((w, h)) = produced {
+                    let mut bytes = video_fx.output(&item.id).map(<[u8]>::to_vec);
+                    if let (Some(buf), Some(host)) =
+                        (bytes.as_mut(), crate::plugins::host_if_started())
+                    {
+                        // Erro de plugin já desativa o filtro; o quadro segue sem ele.
+                        let _ = host.apply_video(&item.plugin_filters, w, h, buf);
+                    }
+                    if let Some(buf) = bytes {
+                        if let Ok(mut cm) = engine.capture.lock() {
+                            let _ = cm.publish_frame_copy(&out_key, w, h, &buf, ts_ms);
                         }
                     }
                 }

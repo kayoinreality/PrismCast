@@ -93,6 +93,37 @@ fn looks_like_command(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
 }
 
+/// Resolve `for (ident, ..) in fila` antes de `offset`: devolve o primeiro literal de cada
+/// `fila.push((` do arquivo. `None` quando o padrão não se aplica.
+fn queued_commands(src: &str, offset: usize, ident: &str) -> Option<Vec<(usize, String)>> {
+    if ident.is_empty() {
+        return None;
+    }
+    let pat = format!("for ({ident},");
+    let for_pos = src[..offset].rfind(&pat)?;
+    let after_in = src[for_pos..offset].find(" in ")? + for_pos + 4;
+    let queue: String = src[after_in..]
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    if queue.is_empty() {
+        return None;
+    }
+    let push = format!("{queue}.push((");
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(p) = src[from..].find(&push) {
+        let start = from + p + push.len();
+        from = start;
+        let rest = src[start..].trim_start();
+        if let Some(lit) = rest.strip_prefix('"') {
+            let name = lit.split('"').next().unwrap_or_default().to_string();
+            out.push((src.len() - rest.len(), name));
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// `ident` é parâmetro da função que contém `offset` (repasse, não comando literal).
 fn is_forwarded_param(src: &str, offset: usize, ident: &str) -> bool {
     let Some(fn_pos) = src[..offset].rfind("fn ") else {
@@ -136,6 +167,17 @@ fn ui_calls_for(src: &str, path: &Path, call: &str, unresolved: &mut Vec<String>
             .filter_map(|pat| src[..offset].rfind(pat.as_str()))
             .max();
         if !ident.is_empty() && is_forwarded_param(&src, offset, &ident) {
+            continue;
+        }
+        // `for (ident, ..) in fila { ...call(ident, ..) }`: os comandos são os primeiros literais
+        // de cada `fila.push((\"cmd\", ..))` do arquivo.
+        if let Some(queued) = queued_commands(&src, offset, &ident) {
+            for (lit_off, name) in queued {
+                calls.push(UiCall {
+                    name,
+                    location: format!("{rel}:{}", line_of(&src, lit_off)),
+                });
+            }
             continue;
         }
         let Some(decl) = decl.filter(|_| !ident.is_empty()) else {
