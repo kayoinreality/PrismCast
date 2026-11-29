@@ -1736,6 +1736,9 @@ impl PrismCastNativeApp {
                     }
                 }
                 StageAction::OpenProjector(stage_id) => self.open_projector_for_stage(&stage_id),
+                StageAction::OpenSceneProjector(stage_id) => {
+                    self.open_scene_projector_for_stage(&stage_id)
+                }
                 StageAction::OpenPickerForNewScreen => {
                     self.picker
                         .open(PickerPurpose::AddNewSource, SourceKind::Screen, None);

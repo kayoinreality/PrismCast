@@ -4,14 +4,19 @@
 //! das mesmas texturas de prévia que o palco usa — nenhuma textura extra é criada por quadro.
 //! O estado dos projetores vive só na sessão (não é persistido).
 //!
-//! Limitações conhecidas: o motor só publica quadros do programa, da prévia (Modo Estúdio) e do
-//! vertical. Miniaturas e projetores de cenas que não estão no ar ficam como blocos com o nome,
-//! sem imagem ao vivo.
+//! Miniaturas de cenas (Multiview e projetor de cena) são compostas pelo caminho CPU do compositor
+//! no pump nativo, a no máximo 4 quadros por segundo (Multiview) ou 15 (projetor de cena), com
+//! orçamento de 2 ms por quadro do pump. Elas usam só os quadros de captura que já existirem:
+//! fontes de cenas que não estão no ar podem aparecer vazias, pois a captura só roda quando a cena
+//! está ativa ou em prévia.
 
 use super::*;
-use egui::{Rect, TextureHandle, ViewportBuilder, ViewportId};
+use crate::native_capture::{NativePreviewHub, SceneThumbRequest};
+use egui::{ColorImage, Id, Rect, TextureHandle, TextureOptions, ViewportBuilder, ViewportId};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Quantidade máxima de miniaturas no Multiview (o resto das cenas fica de fora da grade).
@@ -32,6 +37,8 @@ pub enum ProjectorSource {
 pub enum ProjectorKind {
     Source(ProjectorSource),
     Multiview,
+    /// Uma cena escolhida (`ProjectorState::scene_id`), em 1280×720 no máximo.
+    Scene,
 }
 
 /// Estado de uma janela de projeção aberta (somente nesta sessão).
@@ -46,6 +53,8 @@ pub struct ProjectorState {
     pub hide_cursor: bool,
     /// Última visibilidade de cursor enviada ao sistema (para só enviar mudanças).
     cursor_visible: bool,
+    /// Cena exibida pelo projetor de cena (`None` até escolher uma).
+    pub scene_id: Option<String>,
     /// Marcado quando o usuário fecha a janela; o estado é removido no fim do quadro.
     closed: bool,
 }
@@ -63,6 +72,7 @@ impl ProjectorState {
             hide_cursor: false,
             cursor_visible: true,
             closed: false,
+            scene_id: None,
         }
     }
 
@@ -73,7 +83,7 @@ impl ProjectorState {
     fn builder(&self) -> ViewportBuilder {
         let size = match self.kind {
             ProjectorKind::Multiview => [1280.0, 720.0],
-            ProjectorKind::Source(_) => [960.0, 540.0],
+            ProjectorKind::Source(_) | ProjectorKind::Scene => [960.0, 540.0],
         };
         let mut b = ViewportBuilder::default()
             .with_title(format!("PrismCast · {}", kind_title(self.kind)))
@@ -97,6 +107,7 @@ fn kind_title(kind: ProjectorKind) -> &'static str {
         ProjectorKind::Source(ProjectorSource::Preview) => tr("Projetor da Prévia"),
         ProjectorKind::Source(ProjectorSource::Vertical) => tr("Projetor Vertical"),
         ProjectorKind::Multiview => tr("Multiview"),
+        ProjectorKind::Scene => tr("Projetor de cena"),
     }
 }
 
@@ -109,12 +120,35 @@ impl PrismCastNativeApp {
             self.notify(tr("Multiview já está aberto"), false);
             return;
         }
-        self.projectors.push(ProjectorState::new(kind, monitor));
+        let mut state = ProjectorState::new(kind, monitor);
+        if kind == ProjectorKind::Scene {
+            state.scene_id = find_scene_id(self, &self.settings.scenes.active_scene_id);
+        }
+        self.projectors.push(state);
     }
 
     /// Ação "Abrir projetor" do menu do palco: a origem depende de qual palco foi clicado.
     pub(crate) fn open_projector_for_stage(&mut self, stage_id: &str) {
         self.open_projector(ProjectorKind::Source(source_for_stage(stage_id)), None);
+    }
+
+    /// Abre um projetor de cena na cena dada (ou na cena ativa quando `None`).
+    pub(crate) fn open_scene_projector(&mut self, scene_id: Option<String>) {
+        let mut state = ProjectorState::new(ProjectorKind::Scene, None);
+        state.scene_id =
+            scene_id.or_else(|| find_scene_id(self, &self.settings.scenes.active_scene_id));
+        self.projectors.push(state);
+    }
+
+    /// "Abrir projetor de cena" do menu do palco: a prévia abre a cena de prévia, os demais a ativa.
+    pub(crate) fn open_scene_projector_for_stage(&mut self, stage_id: &str) {
+        let wanted = if stage_id.contains("preview") {
+            self.settings.scenes.preview_scene_id.clone()
+        } else {
+            self.settings.scenes.active_scene_id.clone()
+        };
+        let scene = find_scene_id(self, &wanted);
+        self.open_scene_projector(scene);
     }
 }
 
@@ -144,6 +178,7 @@ pub(crate) fn show_projector_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             ProjectorKind::Source(ProjectorSource::Vertical),
             tr("Projetor Vertical"),
         ),
+        (ProjectorKind::Scene, tr("Projetor de cena")),
     ];
     for (kind, label) in entries {
         ui.menu_button(label, |ui| {
@@ -174,7 +209,7 @@ pub(crate) fn show_projector_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 }
 
 /// Entradas da paleta de comandos (Ctrl+K) para projetores e estatísticas.
-pub(crate) fn palette_entries() -> [(ProjectorKind, &'static str); 4] {
+pub(crate) fn palette_entries() -> [(ProjectorKind, &'static str); 5] {
     [
         (
             ProjectorKind::Source(ProjectorSource::Program),
@@ -189,12 +224,23 @@ pub(crate) fn palette_entries() -> [(ProjectorKind, &'static str); 4] {
             tr("Projetor Vertical"),
         ),
         (ProjectorKind::Multiview, tr("Multiview")),
+        (ProjectorKind::Scene, tr("Projetor de cena")),
     ]
 }
 
 // ------------------------------------------------------------------ Quadro
 
 pub(crate) fn show_projectors(app: &mut PrismCastNativeApp, ctx: &egui::Context) {
+    // Miniaturas pedidas neste quadro: o pump compõe só o que estiver aberto.
+    let requests = thumb_requests(app);
+    let keys: Vec<String> = requests.iter().map(|r| r.key.clone()).collect();
+    if !requests.is_empty() {
+        ctx.request_repaint_after(Duration::from_millis(60));
+    }
+    prune_scene_thumb_textures(ctx, &keys);
+    if let Ok(mut slot) = app.pump.previews.scene_requests.lock() {
+        *slot = requests;
+    }
     if app.stats_open {
         show_stats_window(app, ctx);
     }
@@ -232,6 +278,7 @@ fn paint_projector(ui: &mut Ui, app: &mut PrismCastNativeApp, p: &mut ProjectorS
             .send_viewport_cmd(ViewportCommand::CursorVisible(want_visible));
     }
 
+    let scenes = scene_choices(app);
     egui::CentralPanel::default()
         .frame(Frame::NONE.fill(Color32::BLACK))
         .show(ui, |ui| {
@@ -239,6 +286,7 @@ fn paint_projector(ui: &mut Ui, app: &mut PrismCastNativeApp, p: &mut ProjectorS
             match p.kind {
                 ProjectorKind::Source(src) => paint_source(ui, app, src, area),
                 ProjectorKind::Multiview => paint_multiview(ui, app, area),
+                ProjectorKind::Scene => paint_scene_projector(ui, app, p, area),
             }
         });
 
@@ -247,11 +295,11 @@ fn paint_projector(ui: &mut Ui, app: &mut PrismCastNativeApp, p: &mut ProjectorS
         .input(|i| i.pointer.latest_pos())
         .is_some_and(|pos| pos.y < 72.0);
     if !p.fullscreen || near_top {
-        paint_toolbar(ui, p);
+        paint_toolbar(ui, p, &scenes);
     }
 }
 
-fn paint_toolbar(ui: &mut Ui, p: &mut ProjectorState) {
+fn paint_toolbar(ui: &mut Ui, p: &mut ProjectorState, scenes: &[(String, String)]) {
     let ctx = ui.ctx().clone();
     egui::Area::new(ui.scope_id().with(("projector_toolbar", p.id)))
         .anchor(Align2::RIGHT_TOP, Vec2::new(-12.0, 12.0))
@@ -261,6 +309,26 @@ fn paint_toolbar(ui: &mut Ui, p: &mut ProjectorState) {
                 .padding(Margin::symmetric(8, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        if p.kind == ProjectorKind::Scene {
+                            let current = p
+                                .scene_id
+                                .as_deref()
+                                .and_then(|id| scenes.iter().find(|(sid, _)| sid == id))
+                                .map_or_else(
+                                    || tr("Escolha uma cena").to_string(),
+                                    |(_, n)| n.clone(),
+                                );
+                            egui::ComboBox::from_id_salt(("projector_scene", p.id))
+                                .selected_text(truncate(&current, 24))
+                                .show_ui(ui, |ui| {
+                                    for (sid, name) in scenes {
+                                        let selected = p.scene_id.as_deref() == Some(sid.as_str());
+                                        if ui.selectable_label(selected, name.as_str()).clicked() {
+                                            p.scene_id = Some(sid.clone());
+                                        }
+                                    }
+                                });
+                        }
                         let fs_label = if p.fullscreen {
                             tr("Janela")
                         } else {
@@ -351,6 +419,22 @@ fn paint_texture_fit(ui: &mut Ui, tex: &TextureHandle, area: Rect) {
         Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
         Color32::WHITE,
     );
+}
+
+/// Projetor de cena: a miniatura da cena escolhida, no tamanho do projetor.
+fn paint_scene_projector(ui: &mut Ui, app: &PrismCastNativeApp, p: &ProjectorState, area: Rect) {
+    let has_scene = p
+        .scene_id
+        .as_deref()
+        .is_some_and(|id| app.settings.scenes.scenes.iter().any(|s| s.id == id));
+    if !has_scene {
+        paint_placeholder(ui, area, tr("Escolha uma cena na barra superior"));
+        return;
+    }
+    match scene_thumb_texture(ui.ctx(), &app.pump.previews, &pj_key(p.id)) {
+        Some(t) => paint_texture_fit(ui, &t, area),
+        None => paint_placeholder(ui, area, tr("Sem imagem da cena ainda")),
+    }
 }
 
 fn paint_placeholder(ui: &mut Ui, area: Rect, msg: &str) {
@@ -471,16 +555,17 @@ fn paint_multiview(ui: &mut Ui, app: &mut PrismCastNativeApp, area: Rect) {
         let is_program = *id == active_id;
         let is_preview = studio && *id == preview_id && !is_program;
         let resp = ui.interact(r, ui.scope_id().with(("mv_tile", id)), egui::Sense::click());
-        let tex = if is_program {
-            tex_program.as_ref()
+        // Programa e prévia usam as texturas ao vivo; as demais cenas, as miniaturas do pump.
+        let tex: Option<TextureHandle> = if is_program {
+            tex_program.clone()
         } else if studio && *id == preview_id {
-            tex_preview.as_ref()
+            tex_preview.clone()
         } else {
-            None
+            scene_thumb_texture(ui.ctx(), &app.pump.previews, &mv_key(id))
         };
         let painter = ui.painter();
         painter.rect_filled(r, 4.0, Color32::from_gray(18));
-        if let Some(t) = tex {
+        if let Some(t) = &tex {
             painter.image(
                 t.id(),
                 r,
@@ -581,24 +666,156 @@ fn truncate(s: &str, max_chars: usize) -> String {
     format!("{head}…")
 }
 
+// ------------------------------------------------------------------ Miniaturas de cenas
+
+const MV_THUMB_SIZE: (u32, u32) = (320, 180);
+const MV_THUMB_INTERVAL: Duration = Duration::from_millis(250);
+const SCENE_PJ_SIZE: (u32, u32) = (1280, 720);
+const SCENE_PJ_INTERVAL: Duration = Duration::from_millis(66);
+const THUMB_CACHE_ID: &str = "prismcast_scene_thumbs";
+
+fn mv_key(scene_id: &str) -> String {
+    format!("mv:{scene_id}")
+}
+
+fn pj_key(projector_id: u64) -> String {
+    format!("pj:{projector_id}")
+}
+
+/// Cenas do Multiview e de projetores de cena abertos (a lista muda a cada quadro, sem custo).
+fn thumb_requests(app: &PrismCastNativeApp) -> Vec<SceneThumbRequest> {
+    let scenes = &app.settings.scenes.scenes;
+    let mut out = Vec::new();
+    if app
+        .projectors
+        .iter()
+        .any(|p| p.kind == ProjectorKind::Multiview)
+    {
+        for s in scenes.iter().take(MULTIVIEW_MAX_TILES) {
+            out.push(SceneThumbRequest {
+                key: mv_key(&s.id),
+                scene_id: s.id.clone(),
+                width: MV_THUMB_SIZE.0,
+                height: MV_THUMB_SIZE.1,
+                interval: MV_THUMB_INTERVAL,
+            });
+        }
+    }
+    for p in &app.projectors {
+        if p.kind != ProjectorKind::Scene {
+            continue;
+        }
+        let Some(id) = p.scene_id.as_deref() else {
+            continue;
+        };
+        if scenes.iter().any(|s| s.id == id) {
+            out.push(SceneThumbRequest {
+                key: pj_key(p.id),
+                scene_id: id.to_string(),
+                width: SCENE_PJ_SIZE.0,
+                height: SCENE_PJ_SIZE.1,
+                interval: SCENE_PJ_INTERVAL,
+            });
+        }
+    }
+    out
+}
+
+/// Cenas para o seletor do projetor: (id, nome).
+fn scene_choices(app: &PrismCastNativeApp) -> Vec<(String, String)> {
+    app.settings
+        .scenes
+        .scenes
+        .iter()
+        .map(|s| (s.id.clone(), s.name.clone()))
+        .collect()
+}
+
+/// Id de cena `wanted` se existir; senão a primeira cena da coleção.
+fn find_scene_id(app: &PrismCastNativeApp, wanted: &str) -> Option<String> {
+    let scenes = &app.settings.scenes.scenes;
+    scenes
+        .iter()
+        .find(|s| s.id == wanted)
+        .or_else(|| scenes.first())
+        .map(|s| s.id.clone())
+}
+
+/// Texturas das miniaturas, guardadas na memória temporária do contexto (por chave, com a última seq).
+#[derive(Clone, Default)]
+struct SceneThumbTextures(HashMap<String, (u64, TextureHandle)>);
+
+fn prune_scene_thumb_textures(ctx: &egui::Context, keys: &[String]) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<SceneThumbTextures>(Id::unique(THUMB_CACHE_ID))
+            .0
+            .retain(|k, _| keys.iter().any(|x| x == k));
+    });
+}
+
+/// Textura da miniatura `key`, atualizada só quando o pump publicou um quadro novo.
+fn scene_thumb_texture(
+    ctx: &egui::Context,
+    hub: &NativePreviewHub,
+    key: &str,
+) -> Option<TextureHandle> {
+    let seq = hub.scene_frames.lock().ok()?.get(key)?.seq;
+    let cache_id = Id::unique(THUMB_CACHE_ID);
+    let cached = ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<SceneThumbTextures>(cache_id)
+            .0
+            .get(key)
+            .cloned()
+    });
+    if let Some((cached_seq, tex)) = &cached {
+        if *cached_seq == seq {
+            return Some(tex.clone());
+        }
+    }
+    let snap = hub.scene_frames.lock().ok()?.get(key)?.clone();
+    if snap.width == 0 || snap.height == 0 {
+        return None;
+    }
+    let img =
+        ColorImage::from_rgba_unmultiplied([snap.width as usize, snap.height as usize], &snap.rgba);
+    let tex = match cached {
+        Some((_, mut tex)) => {
+            tex.set(img, TextureOptions::LINEAR);
+            tex
+        }
+        None => ctx.load_texture(format!("scene_thumb:{key}"), img, TextureOptions::LINEAR),
+    };
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<SceneThumbTextures>(cache_id)
+            .0
+            .insert(key.to_string(), (snap.seq, tex.clone()));
+    });
+    Some(tex)
+}
+
 // ------------------------------------------------------------------ Estatísticas
 
 fn show_stats_window(app: &mut PrismCastNativeApp, ctx: &egui::Context) {
+    // CPU, memória e disco são amostrados numa thread própria, uma vez por segundo.
+    let stats = sys_stats(ctx);
+    stats.set_watching(app.stats_open);
+    stats.set_folder(recording_folder(app));
+    let sample = stats.sample();
     let mut open = app.stats_open;
     egui::Window::new(tr("Estatísticas"))
         .open(&mut open)
         .default_width(400.0)
         .resizable(true)
         .collapsible(false)
-        .show(ctx, |ui| show_stats_body(app, ui));
+        .show(ctx, |ui| show_stats_body(app, ui, sample));
     app.stats_open = open;
     if open {
-        // Métricas de memória e disco mudam sem evento: atualiza ao menos uma vez por segundo.
+        // Métricas mudam sem evento: atualiza ao menos uma vez por segundo.
         ctx.request_repaint_after(Duration::from_secs(1));
     }
 }
 
-fn show_stats_body(app: &PrismCastNativeApp, ui: &mut Ui) {
+fn show_stats_body(app: &PrismCastNativeApp, ui: &mut Ui, sample: SysSample) {
     let prism = ui.ctx().prism_theme();
     let muted = prism.palette.text_muted;
     let secondary = prism.palette.text_secondary;
@@ -658,15 +875,27 @@ fn show_stats_body(app: &PrismCastNativeApp, ui: &mut Ui) {
             );
             row(
                 ui,
-                tr("Memória do processo"),
-                process_rss_bytes().map_or_else(|| "—".to_string(), format_bytes),
+                tr("CPU do processo"),
+                sample.cpu_percent.map_or_else(
+                    || "—".to_string(),
+                    |v| format!("{}%", fmt_dec(f64::from(v), 1)),
+                ),
                 primary,
             );
-            let rec_dir = recording_folder(app);
+            row(
+                ui,
+                tr("Memória do processo"),
+                sample
+                    .mem_bytes
+                    .map_or_else(|| "—".to_string(), format_bytes),
+                primary,
+            );
             row(
                 ui,
                 tr("Espaço livre na gravação"),
-                free_disk_bytes(&rec_dir).map_or_else(|| "—".to_string(), format_bytes),
+                sample
+                    .free_disk
+                    .map_or_else(|| "—".to_string(), format_bytes),
                 primary,
             );
         });
@@ -774,15 +1003,6 @@ fn show_stats_body(app: &PrismCastNativeApp, ui: &mut Ui) {
                 .map_or_else(|| "—".to_string(), |m| format_bytes(m.len()));
             row(ui, tr("Tamanho do arquivo"), size, primary);
         });
-
-    ui.add_space(8.0);
-    ui.label(theme::text(
-        ui,
-        tr("CPU do processo não é medida nesta versão."),
-        10.5,
-        FontWeight::Regular,
-        muted,
-    ));
 }
 
 fn destination_state_label(state: &str) -> &'static str {
@@ -807,44 +1027,126 @@ fn recording_folder(app: &PrismCastNativeApp) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Espaço livre em bytes no volume de `dir` (sobe até achar uma pasta existente).
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[allow(clippy::unnecessary_cast)]
-fn free_disk_bytes(dir: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let mut probe = dir;
+/// Métricas do sistema, amostradas a cada segundo fora da thread da interface.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct SysSample {
+    /// CPU do processo em % da máquina inteira (0 a 100).
+    pub cpu_percent: Option<f32>,
+    /// Memória residente do processo.
+    pub mem_bytes: Option<u64>,
+    /// Espaço livre do volume da pasta de gravação.
+    pub free_disk: Option<u64>,
+}
+
+#[derive(Default)]
+struct SysStatsShared {
+    watching: AtomicBool,
+    folder: Mutex<Option<PathBuf>>,
+    sample: Mutex<SysSample>,
+}
+
+/// Lado da interface da amostragem: a thread de fundo só mede enquanto a janela de estatísticas estiver aberta.
+#[derive(Clone)]
+struct SysStats(Arc<SysStatsShared>);
+
+const SYS_STATS_CACHE_ID: &str = "prismcast_sys_stats";
+
+impl SysStats {
+    fn set_watching(&self, on: bool) {
+        self.0.watching.store(on, Ordering::Relaxed);
+    }
+
+    fn set_folder(&self, folder: PathBuf) {
+        if let Ok(mut slot) = self.0.folder.lock() {
+            *slot = Some(folder);
+        }
+    }
+
+    fn sample(&self) -> SysSample {
+        self.0.sample.lock().map(|s| *s).unwrap_or_default()
+    }
+}
+
+/// Amostrador único por sessão de interface (criado na primeira abertura das estatísticas).
+fn sys_stats(ctx: &egui::Context) -> SysStats {
+    let id = Id::unique(SYS_STATS_CACHE_ID);
+    if let Some(stats) = ctx.data(|d| d.get_temp::<SysStats>(id)) {
+        return stats;
+    }
+    let stats = SysStats(Arc::new(SysStatsShared::default()));
+    spawn_sys_sampler(stats.0.clone());
+    ctx.data_mut(|d| d.insert_temp(id, stats.clone()));
+    stats
+}
+
+fn spawn_sys_sampler(shared: Arc<SysStatsShared>) {
+    // Falha de criação da thread só deixa as métricas em "—".
+    let _ = std::thread::Builder::new()
+        .name("prismcast-stats".to_string())
+        .spawn(move || {
+            let Ok(mut sys) = sysinfo::System::new() else {
+                return;
+            };
+            let Ok(mut disks) = sysinfo::Disks::new() else {
+                return;
+            };
+            let pid = sysinfo::get_current_pid().ok();
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                if !shared.watching.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let mut sample = SysSample::default();
+                if let Some(pid) = pid {
+                    sys.refresh_processes_specifics(
+                        sysinfo::ProcessesToUpdate::Some(&[pid]),
+                        true,
+                        sysinfo::ProcessRefreshKind::nothing()
+                            .with_cpu()
+                            .with_memory(),
+                    );
+                    if let Some(proc_) = sys.process(pid) {
+                        sample.cpu_percent = Some(proc_.cpu_usage() / cores);
+                        sample.mem_bytes = Some(proc_.memory());
+                    }
+                }
+                let folder = shared.folder.lock().ok().and_then(|f| f.clone());
+                if let Some(folder) = folder {
+                    disks.refresh(true);
+                    let mounts: Vec<(PathBuf, u64)> = disks
+                        .iter()
+                        .map(|d| (d.mount_point().to_path_buf(), d.available_space()))
+                        .collect();
+                    sample.free_disk = free_space_for(&existing_ancestor(&folder), &mounts);
+                }
+                if let Ok(mut slot) = shared.sample.lock() {
+                    *slot = sample;
+                }
+            }
+        });
+}
+
+/// Primeiro ancestral (ou a própria pasta) que existe: a pasta de gravação pode ainda não ter sido criada.
+fn existing_ancestor(folder: &Path) -> PathBuf {
+    let mut probe = folder;
     while !probe.exists() {
-        probe = probe.parent()?;
+        match probe.parent() {
+            Some(parent) => probe = parent,
+            None => break,
+        }
     }
-    let c = std::ffi::CString::new(probe.as_os_str().as_bytes()).ok()?;
-    // SAFETY: `statvfs` preenche a struct apontada; `c` é uma string C válida e terminada em NUL.
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: ponteiros válidos durante a chamada (ver acima).
-    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-        return None;
-    }
-    Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+    std::fs::canonicalize(probe).unwrap_or_else(|_| probe.to_path_buf())
 }
 
-/// Windows (e demais sistemas): sem API de espaço livre habilitada nesta build.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn free_disk_bytes(_dir: &Path) -> Option<u64> {
-    None
-}
-
-/// Memória residente do processo (Linux, via `/proc`).
-#[cfg(target_os = "linux")]
-fn process_rss_bytes() -> Option<u64> {
-    let s = std::fs::read_to_string("/proc/self/status").ok()?;
-    let line = s.lines().find(|l| l.starts_with("VmRSS:"))?;
-    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kb * 1024)
-}
-
-/// Demais sistemas: medição de memória não habilitada nesta build.
-#[cfg(not(target_os = "linux"))]
-fn process_rss_bytes() -> Option<u64> {
-    None
+/// Espaço livre do volume que contém `folder`: entre os pontos de montagem que são prefixo da
+/// pasta, o mais longo. `None` quando nenhum volume contém a pasta.
+pub(crate) fn free_space_for(folder: &Path, disks: &[(PathBuf, u64)]) -> Option<u64> {
+    disks
+        .iter()
+        .filter(|(mount, _)| folder.starts_with(mount))
+        .max_by_key(|(mount, _)| mount.as_os_str().len())
+        .map(|(_, free)| *free)
 }
 
 // ------------------------------------------------------------------ Matemática e formatação (puras)
@@ -1014,5 +1316,32 @@ mod tests {
             source_for_stage("stage_program_ro"),
             ProjectorSource::Program
         );
+    }
+}
+
+#[cfg(test)]
+mod disk_tests {
+    use super::*;
+
+    #[test]
+    fn free_space_picks_longest_mount_prefix() {
+        let disks = vec![
+            (PathBuf::from("/"), 100u64),
+            (PathBuf::from("/home"), 200),
+            (PathBuf::from("/home/user/disco"), 300),
+        ];
+        assert_eq!(
+            free_space_for(Path::new("/home/user/Videos/PrismCast"), &disks),
+            Some(200)
+        );
+        assert_eq!(
+            free_space_for(Path::new("/home/user/disco/gravacoes"), &disks),
+            Some(300)
+        );
+        assert_eq!(free_space_for(Path::new("/var/tmp"), &disks), Some(100));
+        // Prefixo por componente: "/homemade" não está dentro de "/home".
+        assert_eq!(free_space_for(Path::new("/homemade"), &disks), Some(100));
+        assert_eq!(free_space_for(Path::new("relativo"), &disks), None);
+        assert_eq!(free_space_for(Path::new("/x"), &[]), None);
     }
 }

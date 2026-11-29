@@ -104,6 +104,8 @@ pub enum StageAction {
     ToggleLock(String),
     /// Abre um projetor da origem deste palco (`id_salt` do `show_stage_viewport`).
     OpenProjector(String),
+    /// Abre um projetor de cena (cena de prévia no palco de prévia, ativa nos demais).
+    OpenSceneProjector(String),
     RemoveItem(String),
     OpenPickerForNewScreen,
     OpenPickerForNewWindow,
@@ -980,6 +982,13 @@ pub fn show_stage_viewport(
             .clicked()
         {
             actions.push(StageAction::OpenProjector(id_salt.to_string()));
+            ui.close();
+        }
+        if ui
+            .button(crate::native_ui::i18n::tr("Abrir projetor de cena"))
+            .clicked()
+        {
+            actions.push(StageAction::OpenSceneProjector(id_salt.to_string()));
             ui.close();
         }
         ui.separator();
