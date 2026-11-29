@@ -144,11 +144,12 @@ impl ObsControlHost for AppEngine {
                 )));
             };
             // Dispara como um toque: pressionar e soltar (atalhos de disparo único ignoram o soltar).
+            // Passa pelo mesmo canal do listener, então o engine executa (ou repassa à interface).
             for pressed in [true, false] {
-                self.emit(
-                    "hotkey:triggered",
-                    json!({ "id": binding.id, "pressed": pressed }),
-                );
+                let _ = self.hotkey_tx.send(crate::hotkeys::HotkeyEvent {
+                    id: binding.id.clone(),
+                    pressed,
+                });
             }
             Ok(())
         })

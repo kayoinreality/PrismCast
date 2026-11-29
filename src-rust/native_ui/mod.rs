@@ -321,6 +321,13 @@ impl PrismCastNativeApp {
         sync_compositor_with_settings(&engine, &settings);
 
         let pump = NativeStudioPump::start(engine.clone());
+        // Atalhos globais executam no engine, que precisa da prévia do pump (PNG de captura) e de
+        // um jeito de acordar esta janela quando ela estiver minimizada ou oculta.
+        engine.attach_preview_hub(pump.previews.clone());
+        {
+            let ctx = cc.egui_ctx.clone();
+            engine.set_repaint_hook(move || ctx.request_repaint());
+        }
         let rpc_rx = engine.subscribe();
         let (bg_tx, bg_rx) = mpsc::channel();
 
@@ -1735,7 +1742,8 @@ impl PrismCastNativeApp {
         }
     }
 
-    /// Executa um atalho disparado (pelo listener global, pela janela ou pelo OBS).
+    /// Executa um atalho que o engine repassou à interface (escopo App, ou ação só de visualização).
+    /// Atalhos globais que o engine executa nunca chegam aqui, então não rodam duas vezes.
     pub fn dispatch_hotkey(&mut self, id: &str, pressed: bool) {
         let Some(binding) = self
             .settings
@@ -1746,6 +1754,11 @@ impl PrismCastNativeApp {
         else {
             return;
         };
+        if crate::hotkeys::effective_scope(&binding) == HotkeyScope::Global
+            && !crate::hotkey_dispatch::runs_in_ui(&binding.action)
+        {
+            return;
+        }
         self.run_hotkey_target(&binding.id, &binding.action, pressed);
     }
 
@@ -2078,6 +2091,26 @@ impl PrismCastNativeApp {
                     if !id.is_empty() {
                         self.dispatch_hotkey(&id, pressed);
                     }
+                }
+                "hotkey:settings" => {
+                    // Ação de atalho executada no engine: adota o estado completo que ele enviou.
+                    if let Ok(settings) = serde_json::from_value::<AppSettings>(ev.payload) {
+                        self.settings = settings;
+                    }
+                }
+                "hotkey:notice" => {
+                    let message = ev
+                        .payload
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let is_error = ev
+                        .payload
+                        .get("isError")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let _ = self.bg_tx.send(BgUiMsg::Toast { message, is_error });
                 }
                 "autoconfig:progress" | "autoconfig:result" => {
                     self.autoconfig_ui.on_event(&ev.event, &ev.payload);

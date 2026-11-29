@@ -9,7 +9,11 @@
 //!   [`global_hotkeys_supported`]).
 //!
 //! Cada evento vai para o callback como [`HotkeyEvent`] (id do atalho + pressionado/solto).
-//! O despacho para as ações do app fica em `native_ui`.
+//! O callback leva o evento ao canal do engine (`AppEngine::hotkey_tx`), que executa a ação
+//! em `hotkey_dispatch`; atalhos de escopo App são repassados à interface.
+//!
+//! No macOS o gerenciador do `global-hotkey` é criado na thread principal (ver
+//! [`init_main_thread_manager`]); o listener usa essa instância e lê o canal global de eventos.
 
 use crate::protocol::{HotkeyBinding, HotkeyBindings, HotkeyScope};
 use std::collections::HashMap;
@@ -342,6 +346,31 @@ impl Drop for HotkeyManager {
     }
 }
 
+/// Gerenciador do `global-hotkey` criado na thread principal (só macOS).
+///
+/// O Carbon instala o handler de atalhos na thread que cria o gerenciador e entrega os eventos
+/// pelo run loop principal, que o eframe roda. Por isso a criação acontece no início de `main`, e
+/// o listener (outra thread) só registra e remove atalhos e lê `GlobalHotKeyEvent::receiver()`.
+/// O tipo é `Send + Sync` no macOS, então pode ser compartilhado com esse thread.
+#[cfg(target_os = "macos")]
+static MACOS_MANAGER: std::sync::OnceLock<global_hotkey::GlobalHotKeyManager> =
+    std::sync::OnceLock::new();
+
+/// Cria o gerenciador de atalhos globais na thread atual (que deve ser a principal). Chamar no
+/// início de `main`, antes de `eframe::run_native`. Sem efeito se já foi criado.
+#[cfg(target_os = "macos")]
+pub fn init_main_thread_manager() {
+    if MACOS_MANAGER.get().is_some() {
+        return;
+    }
+    match global_hotkey::GlobalHotKeyManager::new() {
+        Ok(manager) => {
+            let _ = MACOS_MANAGER.set(manager);
+        }
+        Err(err) => log::warn!("atalhos globais indisponíveis: {err}"),
+    }
+}
+
 /// Tecla W3C (`e.code`) do acelerador, para o crate `global-hotkey`.
 #[cfg(not(windows))]
 fn global_code(key: &str) -> Option<global_hotkey::hotkey::Code> {
@@ -480,16 +509,26 @@ fn run_global_hotkey_loop<F>(
 ) where
     F: Fn(HotkeyEvent) + Send + Sync + 'static,
 {
-    use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+    #[cfg(not(target_os = "macos"))]
+    use global_hotkey::GlobalHotKeyManager;
+    use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 
-    // Sem servidor gráfico (ou Wayland) o gerenciador não sobe: o app segue com escopo App.
-    let manager = match GlobalHotKeyManager::new() {
+    // Linux/X11: o gerenciador é criado aqui mesmo (abre a própria conexão X11, que não exige
+    // a thread principal).
+    // Sem servidor gráfico (ou Wayland) ele não sobe: o app segue com escopo App.
+    #[cfg(not(target_os = "macos"))]
+    let own_manager = match GlobalHotKeyManager::new() {
         Ok(m) => Some(m),
         Err(err) => {
             log::warn!("atalhos globais indisponíveis: {err}");
             None
         }
     };
+    #[cfg(not(target_os = "macos"))]
+    let manager = own_manager.as_ref();
+    // macOS: criado na thread principal por `init_main_thread_manager`.
+    #[cfg(target_os = "macos")]
+    let manager = MACOS_MANAGER.get();
     // id do HotKey do crate -> (id do atalho, dispara ao soltar também)
     let mut registered: HashMap<u32, (String, bool)> = HashMap::new();
     let mut held: Vec<global_hotkey::hotkey::HotKey> = Vec::new();

@@ -40,6 +40,7 @@ pub mod encoder;
 pub mod firewall;
 pub mod gpu_capture;
 pub mod gpu_compositor;
+pub mod hotkey_dispatch;
 pub mod hotkeys;
 pub mod kit;
 pub mod media_source;

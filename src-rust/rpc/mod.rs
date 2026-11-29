@@ -21,10 +21,12 @@ use crate::compositor::Compositor;
 use crate::discovery::{AnnounceState, DiscoveryEngine};
 use crate::firewall;
 use crate::gpu_capture::GpuCaptureEngine;
-use crate::hotkeys::{detect_conflicts, HotkeyManager};
+use crate::hotkey_dispatch::HotkeyRuntime;
+use crate::hotkeys::{detect_conflicts, HotkeyEvent, HotkeyManager};
 use crate::kit;
 use crate::multichat::MultiChatHub;
 use crate::multistream::MultistreamEngine;
+use crate::native_capture::NativePreviewHub;
 use crate::native_recorder::{NativeRecorder, NativeRecorderConfig};
 use crate::net;
 use crate::obs_ws::{
@@ -220,6 +222,14 @@ pub struct AppEngine {
     pub viewer_client: Arc<AsyncMutex<SignalingClient>>,
     pub updater: Arc<UpdateManager>,
     hotkeys: Mutex<Option<HotkeyManager>>,
+    /// Entrada dos atalhos: o listener do SO e o OBS enviam `(id, pressionado)` por aqui.
+    pub(crate) hotkey_tx: mpsc::UnboundedSender<HotkeyEvent>,
+    /// Estado dos atalhos "pressionar para falar" entre o pressionar e o soltar.
+    pub(crate) hotkey_runtime: Mutex<HotkeyRuntime>,
+    /// Prévia do pump nativo (fonte do PNG de captura), anexada pela interface.
+    pub(crate) preview_hub: Mutex<Option<Arc<NativePreviewHub>>>,
+    /// Acorda a interface após uma ação de atalho executada no engine.
+    pub(crate) repaint_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     evt_tx: broadcast::Sender<RpcEvent>,
     obs_event_tx: broadcast::Sender<ObsEvent>,
     bg_cancel: CancellationToken,
@@ -330,6 +340,7 @@ impl AppEngine {
         let (obs_event_tx, _) = broadcast::channel::<ObsEvent>(512);
         let bg_cancel = CancellationToken::new();
 
+        let (hotkey_tx, mut hotkey_rx) = mpsc::unbounded_channel::<HotkeyEvent>();
         let engine = Arc::new(Self {
             store,
             twitch_login,
@@ -354,6 +365,10 @@ impl AppEngine {
             viewer_client: Arc::new(AsyncMutex::new(SignalingClient::new())),
             updater: Arc::new(UpdateManager::new()),
             hotkeys: Mutex::new(None),
+            hotkey_tx,
+            hotkey_runtime: Mutex::new(HotkeyRuntime::default()),
+            preview_hub: Mutex::new(None),
+            repaint_hook: Mutex::new(None),
             evt_tx,
             obs_event_tx,
             bg_cancel,
@@ -385,13 +400,22 @@ impl AppEngine {
             }
         });
 
+        // Atalhos (listener do SO e OBS): cada evento executa no engine, em ordem, sem depender da
+        // janela. Ver `hotkey_dispatch`.
+        let eng_hotkeys = Arc::downgrade(&engine);
+        tokio::spawn(async move {
+            while let Some(ev) = hotkey_rx.recv().await {
+                let Some(eng) = eng_hotkeys.upgrade() else {
+                    break;
+                };
+                eng.handle_hotkey_event(&ev.id, ev.pressed).await;
+            }
+        });
+
         if spawn_os_daemons {
-            let evt_hk = engine.evt_tx.clone();
+            let hk_tx = engine.hotkey_tx.clone();
             let hk = HotkeyManager::spawn(initial.hotkeys.clone(), move |ev| {
-                let _ = evt_hk.send(RpcEvent {
-                    event: "hotkey:triggered".to_string(),
-                    payload: json!({ "id": ev.id, "pressed": ev.pressed }),
-                });
+                let _ = hk_tx.send(ev);
             });
             *engine.hotkeys.lock().unwrap_or_else(|e| e.into_inner()) = Some(hk);
 
