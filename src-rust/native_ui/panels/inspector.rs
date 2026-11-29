@@ -2,8 +2,9 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::protocol::{BlendMode, SourceSettings, SourceTransform};
+use crate::protocol::{BlendMode, SourceSettings, SourceTransform, VideoFilter, VideoFilterKind};
 use crate::text_source::{parse_rgba, text_capture_key};
+use crate::video_filters::parse_hex_rgb;
 
 // ------------------------------------------------------------------ Sidebar Direita: Propriedades
 
@@ -81,6 +82,8 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             })
         })
         .flatten();
+    // Lista de filtros de vídeo editada e se a edição entra no desfazer (`true` em ações discretas).
+    let mut pending_filters: Option<(Vec<VideoFilter>, bool)> = None;
     let editing_id = app.editing_scene().map(|s| s.id.clone());
     let scene_options: Vec<(String, String)> = app
         .settings
@@ -703,6 +706,18 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         });
                 }
             }
+
+            ui.add_space(8.0);
+            GlassCard::new()
+                .elevation(GlassElevation::Subtle)
+                .padding(Margin::same(11))
+                .fill_width(true)
+                .show(ui, |ui| {
+                    let mut nf = item_snapshot.video_filters.clone();
+                    if let Some(commit) = show_filters_section(ui, &mut nf, &prism) {
+                        pending_filters = Some((nf, commit));
+                    }
+                });
         });
 
     if let Some((new_settings, record_undo)) = pending_text {
@@ -712,6 +727,17 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         if let Some(sc) = app.editing_scene_mut() {
             if let Some(it) = sc.items.iter_mut().find(|i| i.id == sel_id) {
                 it.settings = new_settings;
+                dirty = true;
+            }
+        }
+    }
+    if let Some((nf, commit)) = pending_filters {
+        if commit {
+            app.push_undo();
+        }
+        if let Some(sc) = app.editing_scene_mut() {
+            if let Some(it) = sc.items.iter_mut().find(|i| i.id == sel_id) {
+                it.video_filters = nf;
                 dirty = true;
             }
         }
@@ -1649,4 +1675,378 @@ pub(crate) fn show_chat_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             });
         }
     });
+}
+
+// ------------------------------------------------------------------ Filtros de vídeo (FILTROS)
+
+/// Ordem dos tipos no menu "Adicionar filtro" (índices de [`default_filter_kind`]).
+const FILTER_MENU_LEN: usize = 8;
+
+/// Filtro novo com parâmetros padrão para o índice do menu.
+fn default_filter_kind(idx: usize) -> VideoFilterKind {
+    match idx {
+        0 => VideoFilterKind::ChromaKey {
+            key_color: "#00ff00".into(),
+            similarity: 0.4,
+            smoothness: 0.08,
+            spill: 0.1,
+        },
+        1 => VideoFilterKind::ColorKey {
+            key_color: "#00ff00".into(),
+            similarity: 0.4,
+            smoothness: 0.08,
+        },
+        2 => VideoFilterKind::ColorCorrection {
+            gamma: 0.0,
+            contrast: 0.0,
+            brightness: 0.0,
+            saturation: 0.0,
+            hue_shift: 0.0,
+            opacity: 1.0,
+        },
+        3 => VideoFilterKind::Lut {
+            path: String::new(),
+            amount: 1.0,
+        },
+        4 => VideoFilterKind::ImageMask {
+            path: String::new(),
+            use_luma: false,
+            invert: false,
+        },
+        5 => VideoFilterKind::Sharpen { amount: 0.3 },
+        6 => VideoFilterKind::Scroll {
+            speed_x: 30.0,
+            speed_y: 0.0,
+        },
+        _ => VideoFilterKind::RenderDelay { delay_ms: 100 },
+    }
+}
+
+fn filter_kind_label(kind: &VideoFilterKind) -> &'static str {
+    match kind {
+        VideoFilterKind::ChromaKey { .. } => tr("Chroma key"),
+        VideoFilterKind::ColorKey { .. } => tr("Color key"),
+        VideoFilterKind::ColorCorrection { .. } => tr("Correção de cor"),
+        VideoFilterKind::Lut { .. } => tr("LUT"),
+        VideoFilterKind::ImageMask { .. } => tr("Máscara de imagem"),
+        VideoFilterKind::Sharpen { .. } => tr("Nitidez"),
+        VideoFilterKind::Scroll { .. } => tr("Rolagem"),
+        VideoFilterKind::RenderDelay { .. } => tr("Atraso de render"),
+    }
+}
+
+fn hex_of(rgb: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
+}
+
+/// Acumula o resultado de um controle: qualquer mudança com `commit` verdadeiro entra no desfazer.
+fn note_change(acc: &mut Option<bool>, change: Option<bool>) {
+    if let Some(c) = change {
+        *acc = Some(acc.unwrap_or(false) || c);
+    }
+}
+
+/// Controle deslizante; devolve `Some(commit)` quando mudou. Durante um arrasto só o
+/// primeiro quadro entra no desfazer.
+fn filter_slider(
+    ui: &mut Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    label: &str,
+) -> Option<bool> {
+    let r = ui.add(GlassSlider::new(value, range).label(label).decimals(2));
+    r.changed().then(|| r.drag_started() || !r.dragged())
+}
+
+enum FilterAction {
+    Up,
+    Down,
+    Remove,
+}
+
+/// Seção FILTROS do inspetor. Edita `filters` no lugar e devolve `Some(commit)` quando mudou.
+fn show_filters_section(
+    ui: &mut Ui,
+    filters: &mut Vec<VideoFilter>,
+    prism: &egui_prismglass::PrismTheme,
+) -> Option<bool> {
+    let mut commit: Option<bool> = None;
+    theme::section_heading(ui, tr("FILTROS"), prism);
+    ui.add_space(6.0);
+    if filters.is_empty() {
+        ui.label(tr("Nenhum filtro aplicado."));
+    }
+
+    let len = filters.len();
+    let mut action: Option<(usize, FilterAction)> = None;
+    for (i, f) in filters.iter_mut().enumerate() {
+        ui.push_id(i, |ui| {
+            ui.horizontal(|ui| {
+                let mut en = f.enabled;
+                if ui
+                    .add(GlassToggle::new(&mut en).label(filter_kind_label(&f.kind)))
+                    .changed()
+                {
+                    f.enabled = en;
+                    note_change(&mut commit, Some(true));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::icon_button(ui, Icon::Trash, tr("Remover filtro")).clicked() {
+                        action = Some((i, FilterAction::Remove));
+                    }
+                    if theme::icon_button(ui, Icon::ChevronDown, tr("Mover para baixo")).clicked()
+                        && i + 1 < len
+                    {
+                        action = Some((i, FilterAction::Down));
+                    }
+                    if theme::icon_button(ui, Icon::ChevronUp, tr("Mover para cima")).clicked()
+                        && i > 0
+                    {
+                        action = Some((i, FilterAction::Up));
+                    }
+                });
+            });
+            ui.indent("params", |ui| {
+                note_change(&mut commit, filter_params(ui, &mut f.kind));
+            });
+        });
+        ui.add_space(4.0);
+    }
+
+    match action {
+        Some((i, FilterAction::Remove)) => {
+            filters.remove(i);
+            commit = Some(true);
+        }
+        Some((i, FilterAction::Up)) => {
+            filters.swap(i, i - 1);
+            commit = Some(true);
+        }
+        Some((i, FilterAction::Down)) => {
+            filters.swap(i, i + 1);
+            commit = Some(true);
+        }
+        None => {}
+    }
+
+    ui.menu_button(tr("Adicionar filtro"), |ui| {
+        for idx in 0..FILTER_MENU_LEN {
+            let kind = default_filter_kind(idx);
+            let label = filter_kind_label(&kind);
+            if ui.button(label).clicked() {
+                filters.push(VideoFilter {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    name: label.to_string(),
+                    enabled: true,
+                    kind,
+                });
+                commit = Some(true);
+                ui.close();
+            }
+        }
+    });
+    commit
+}
+
+/// Controles de parâmetros de um filtro. Devolve a mudança (ver [`note_change`]).
+fn filter_params(ui: &mut Ui, kind: &mut VideoFilterKind) -> Option<bool> {
+    let mut change: Option<bool> = None;
+    match kind {
+        VideoFilterKind::ChromaKey {
+            key_color,
+            similarity,
+            smoothness,
+            spill,
+        } => {
+            note_change(&mut change, key_color_controls(ui, key_color));
+            note_change(
+                &mut change,
+                filter_slider(ui, similarity, 0.0..=1.0, tr("Similaridade")),
+            );
+            note_change(
+                &mut change,
+                filter_slider(ui, smoothness, 0.0..=1.0, tr("Suavidade")),
+            );
+            note_change(
+                &mut change,
+                filter_slider(ui, spill, 0.0..=1.0, tr("Supressão de vazamento")),
+            );
+        }
+        VideoFilterKind::ColorKey {
+            key_color,
+            similarity,
+            smoothness,
+        } => {
+            note_change(&mut change, key_color_controls(ui, key_color));
+            note_change(
+                &mut change,
+                filter_slider(ui, similarity, 0.0..=1.0, tr("Similaridade")),
+            );
+            note_change(
+                &mut change,
+                filter_slider(ui, smoothness, 0.0..=1.0, tr("Suavidade")),
+            );
+        }
+        VideoFilterKind::ColorCorrection {
+            gamma,
+            contrast,
+            brightness,
+            saturation,
+            hue_shift,
+            opacity,
+        } => {
+            note_change(
+                &mut change,
+                filter_slider(ui, gamma, -1.0..=1.0, tr("Gama")),
+            );
+            note_change(
+                &mut change,
+                filter_slider(ui, contrast, -1.0..=1.0, tr("Contraste")),
+            );
+            note_change(
+                &mut change,
+                filter_slider(ui, brightness, -1.0..=1.0, tr("Brilho")),
+            );
+            note_change(
+                &mut change,
+                filter_slider(ui, saturation, -1.0..=1.0, tr("Saturação")),
+            );
+            note_change(
+                &mut change,
+                filter_slider(ui, hue_shift, -180.0..=180.0, tr("Matiz (graus)")),
+            );
+            note_change(
+                &mut change,
+                filter_slider(ui, opacity, 0.0..=1.0, tr("Opacidade")),
+            );
+        }
+        VideoFilterKind::Lut { path, amount } => {
+            note_change(
+                &mut change,
+                file_picker_row(
+                    ui,
+                    path,
+                    tr("Arquivo LUT (.cube)"),
+                    tr("Arquivos LUT"),
+                    &["cube"],
+                ),
+            );
+            note_change(
+                &mut change,
+                filter_slider(ui, amount, 0.0..=1.0, tr("Quantidade")),
+            );
+        }
+        VideoFilterKind::ImageMask {
+            path,
+            use_luma,
+            invert,
+        } => {
+            note_change(
+                &mut change,
+                file_picker_row(
+                    ui,
+                    path,
+                    tr("Imagem da máscara"),
+                    tr("Imagens"),
+                    &["png", "jpg", "jpeg", "webp", "gif", "bmp"],
+                ),
+            );
+            if ui
+                .add(GlassToggle::new(use_luma).label(tr("Usar luminância")))
+                .changed()
+            {
+                note_change(&mut change, Some(true));
+            }
+            if ui
+                .add(GlassToggle::new(invert).label(tr("Inverter")))
+                .changed()
+            {
+                note_change(&mut change, Some(true));
+            }
+        }
+        VideoFilterKind::Sharpen { amount } => {
+            note_change(
+                &mut change,
+                filter_slider(ui, amount, 0.0..=1.0, tr("Intensidade")),
+            );
+        }
+        VideoFilterKind::Scroll { speed_x, speed_y } => {
+            note_change(
+                &mut change,
+                filter_slider(ui, speed_x, -500.0..=500.0, tr("Velocidade X (px/s)")),
+            );
+            note_change(
+                &mut change,
+                filter_slider(ui, speed_y, -500.0..=500.0, tr("Velocidade Y (px/s)")),
+            );
+        }
+        VideoFilterKind::RenderDelay { delay_ms } => {
+            let mut ms = *delay_ms as f32;
+            if let Some(c) = filter_slider(ui, &mut ms, 0.0..=2000.0, tr("Atraso (ms)")) {
+                *delay_ms = ms.round() as u32;
+                note_change(&mut change, Some(c));
+            }
+        }
+    }
+    change
+}
+
+/// Cor-chave com seletor e predefinições (Verde, Azul, Magenta).
+fn key_color_controls(ui: &mut Ui, key_color: &mut String) -> Option<bool> {
+    let mut rgb = parse_hex_rgb(key_color);
+    let mut change: Option<bool> = None;
+    ui.horizontal(|ui| {
+        ui.label(tr("Cor-chave"));
+        if ui.color_edit_button_srgb(&mut rgb).changed() {
+            *key_color = hex_of(rgb);
+            change = Some(true);
+        }
+        for (label, hex) in [
+            (tr("Verde"), "#00FF00"),
+            (tr("Azul"), "#0000FF"),
+            (tr("Magenta"), "#FF00FF"),
+        ] {
+            if theme::button(ui, label, BtnOpts::new(Btn::Secondary).small()).clicked() {
+                *key_color = hex.to_string();
+                change = Some(true);
+            }
+        }
+    });
+    change
+}
+
+/// Linha de arquivo com botão "Escolher arquivo…" (usa o seletor nativo).
+fn file_picker_row(
+    ui: &mut Ui,
+    path: &mut String,
+    title: &str,
+    filter_name: &str,
+    exts: &[&str],
+) -> Option<bool> {
+    let mut change: Option<bool> = None;
+    ui.horizontal(|ui| {
+        ui.label(title);
+        let shown = if path.trim().is_empty() {
+            tr("Nenhum arquivo").to_string()
+        } else {
+            file_name_of(path)
+        };
+        ui.label(shown);
+        if theme::button(
+            ui,
+            tr("Escolher arquivo…"),
+            BtnOpts::new(Btn::Secondary).small(),
+        )
+        .clicked()
+        {
+            if let Some(p) = rfd::FileDialog::new()
+                .add_filter(filter_name, exts)
+                .pick_file()
+            {
+                *path = p.to_string_lossy().to_string();
+                change = Some(true);
+            }
+        }
+    });
+    change
 }

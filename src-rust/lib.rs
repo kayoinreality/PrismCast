@@ -61,5 +61,6 @@ pub mod startup_log;
 pub mod store;
 pub mod text_source;
 pub mod updater;
+pub mod video_filters;
 pub mod virtual_cam;
 pub mod vst_host;

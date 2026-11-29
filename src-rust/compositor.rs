@@ -369,7 +369,7 @@ pub(crate) fn compute_scene_layers(
             continue;
         }
 
-        let Some(key) = capture_key_for_item(item) else {
+        let Some(key) = compositor_key_for_item(item) else {
             continue;
         };
         let Some(src) = captures.get_frame(&key) else {
@@ -536,6 +536,16 @@ pub fn parse_hex_bgra(hex: Option<&str>, fallback: [u8; 4]) -> [u8; 4] {
 }
 
 /// Calcula a chave de captura correspondente ao `SceneItem`.
+/// Chave do quadro que a composição deve usar: o quadro filtrado quando o item tem filtros ativos
+/// (ver `video_filters`), senão o próprio quadro de origem.
+pub fn compositor_key_for_item(item: &SceneItem) -> Option<String> {
+    let key = capture_key_for_item(item)?;
+    if crate::video_filters::has_active_filters(&item.video_filters) {
+        return Some(crate::video_filters::filtered_key(&item.id));
+    }
+    Some(key)
+}
+
 pub fn capture_key_for_item(item: &SceneItem) -> Option<String> {
     match item.source_type {
         SourceType::ScreenCapture | SourceType::WindowCapture => Some(CaptureManager::display_key(
@@ -667,7 +677,7 @@ fn compose_scene_into(
                 );
             }
             _ => {
-                let Some(key) = capture_key_for_item(item) else {
+                let Some(key) = compositor_key_for_item(item) else {
                     continue;
                 };
                 let Some(src) = captures.get_frame(&key) else {

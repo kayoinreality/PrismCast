@@ -187,6 +187,7 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
     let mut text = TextRuntime::new();
     let mut last_recovery_check = Instant::now();
     let mut frame_seq: u64 = 0;
+    let mut video_fx = crate::video_filters::FilterEngine::new();
 
     while !stop.load(Ordering::Relaxed) {
         let tick_start = Instant::now();
@@ -284,6 +285,15 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
             .collect();
         active_keys.extend(text.tick(&text_targets, &engine.capture, ts_ms));
 
+        // Quadros filtrados (um por item com filtros ativos) também sobrevivem ao prune.
+        for scene in &scenes {
+            for item in &scene.items {
+                if item.visible && crate::video_filters::has_active_filters(&item.video_filters) {
+                    active_keys.insert(crate::video_filters::filtered_key(&item.id));
+                }
+            }
+        }
+
         // Remove buffers antigos de fontes que saíram da cena
         if let Ok(mut cm) = engine.capture.lock() {
             cm.prune(&active_keys);
@@ -352,6 +362,32 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
                 }
             }
         }
+
+        // 2b. Filtros de vídeo: cadeia CPU por item sobre o quadro de origem, publicada sob a chave filtrada.
+        video_fx.begin_tick();
+        for scene in &scenes {
+            for item in &scene.items {
+                if !item.visible || !crate::video_filters::has_active_filters(&item.video_filters) {
+                    continue;
+                }
+                let Some(src_key) = capture_key_for_item(item) else {
+                    continue;
+                };
+                let out_key = crate::video_filters::filtered_key(&item.id);
+                if let Ok(mut cm) = engine.capture.lock() {
+                    let produced = match cm.get_frame(&src_key) {
+                        Some(src) => video_fx.process(&item.id, &item.video_filters, src, ts_ms),
+                        None => None,
+                    };
+                    if let Some((w, h)) = produced {
+                        if let Some(bytes) = video_fx.output(&item.id) {
+                            let _ = cm.publish_frame_copy(&out_key, w, h, bytes, ts_ms);
+                        }
+                    }
+                }
+            }
+        }
+        video_fx.end_tick();
 
         // Auto-recuperação periódica (a cada 3s) caso uma janela/jogo tenha sido reaberto
         if last_recovery_check.elapsed() >= Duration::from_secs(3) {

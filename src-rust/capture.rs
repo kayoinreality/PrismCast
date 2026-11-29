@@ -262,6 +262,56 @@ impl CaptureManager {
         Ok(())
     }
 
+    /// Publica uma cópia de quadro BGRA reaproveitando o buffer existente quando as dimensões não mudam
+    /// (usado pelos quadros filtrados, evitando alocação por quadro).
+    pub fn publish_frame_copy(
+        &mut self,
+        key: &str,
+        width: u32,
+        height: u32,
+        bgra: &[u8],
+        now_ms: u64,
+    ) -> Result<(), String> {
+        let expected = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
+        if bgra.len() != expected {
+            return Err(format!(
+                "Tamanho de buffer BGRA inválido: esperado {expected}, recebido {}",
+                bgra.len()
+            ));
+        }
+        let entry = self
+            .entries
+            .entry(key.to_string())
+            .or_insert_with(|| CaptureEntry {
+                key: key.to_string(),
+                kind: SourceKind::Screen,
+                label: key.to_string(),
+                capture_id: None,
+                capture_name: None,
+                status: CaptureStatus::Ok,
+                frame: None,
+                last_recovery_attempt_ms: 0,
+                is_browser_source: false,
+            });
+        entry.status = CaptureStatus::Ok;
+        match entry.frame.as_mut() {
+            Some(f) if f.width == width && f.height == height && f.bgra.len() == expected => {
+                f.bgra.copy_from_slice(bgra);
+                f.seq = f.seq.saturating_add(1);
+                f.updated_at_ms = now_ms;
+            }
+            prev => {
+                let seq = prev.map(|f| f.seq.saturating_add(1)).unwrap_or(1);
+                let mut fb = FrameBuffer::from_bgra(width, height, bgra.to_vec(), now_ms)?;
+                fb.seq = seq;
+                entry.frame = Some(fb);
+            }
+        }
+        Ok(())
+    }
+
     /// Ingere um retângulo sujo BGRA vindo de um Browser Source offscreen, aplicando-o no
     /// canvas persistente do widget sem alocar um novo buffer completo a cada pintura parcial.
     pub fn push_browser_source_dirty_rect(
