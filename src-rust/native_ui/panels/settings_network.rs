@@ -120,7 +120,7 @@ pub(crate) fn show_network_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             hint(
                 ui,
                 color,
-                tr("Destinos personalizados aceitam srt://host:porta (a chave vira streamid) e whip:// ou https:// para WHIP (a chave é o token). WHIP exige FFmpeg 7.1 ou mais novo."),
+                tr("Destinos personalizados aceitam srt://host:porta (a chave vira streamid), rist://host:porta (a chave vira secret), whip:// ou https:// para WHIP (a chave é o token) e hls+file:///pasta ou hls+https://host/caminho para HLS (a chave vai como Bearer). WHIP exige FFmpeg 7.1 ou mais novo; RIST exige FFmpeg com librist."),
             );
             hint(ui, color, tr("Mudanças de rede valem na próxima transmissão."));
         });
