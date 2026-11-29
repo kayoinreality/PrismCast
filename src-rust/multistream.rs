@@ -87,12 +87,54 @@ pub fn redact_secrets(text: &str, secrets: &[&str]) -> String {
     out
 }
 
-/// Resolve o binário do FFmpeg respeitando `ffmpeg_path` configurável (ou `"ffmpeg"` no PATH).
-pub fn resolve_ffmpeg_bin(custom_path: Option<&str>) -> String {
-    match custom_path.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(p) => p.to_string(),
-        None => "ffmpeg".to_string(),
+/// Candidatos de binário FFmpeg empacotado junto ao executável, em ordem de preferência.
+///
+/// Função pura (recebe o caminho do executável e o SO alvo) para ser testável em qualquer plataforma:
+/// - Windows e demais: `<dir do exe>/ffmpeg(.exe)`;
+/// - macOS: também `<bundle>/Contents/Resources/ffmpeg` (a partir de `Contents/MacOS/`);
+/// - Linux: também `<prefixo>/lib/prismcast/ffmpeg` (a partir de `<prefixo>/bin/`).
+pub fn bundled_ffmpeg_candidates(exe_path: &Path, os: &str) -> Vec<std::path::PathBuf> {
+    let Some(exe_dir) = exe_path.parent() else {
+        return Vec::new();
+    };
+    let name = if os == "windows" {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    let mut out = vec![exe_dir.join(name)];
+    match os {
+        "macos" => out.push(exe_dir.join("..").join("Resources").join(name)),
+        "linux" => out.push(exe_dir.join("..").join("lib").join("prismcast").join(name)),
+        _ => {}
     }
+    out
+}
+
+/// Resolve o binário do FFmpeg: caminho customizado > binário empacotado > `"ffmpeg"` no PATH.
+pub fn resolve_ffmpeg_bin(custom_path: Option<&str>) -> String {
+    let exe = std::env::current_exe().ok();
+    resolve_ffmpeg_bin_with(custom_path, exe.as_deref(), std::env::consts::OS)
+}
+
+/// Variante pura de [`resolve_ffmpeg_bin`] com executável e SO explícitos (para testes).
+pub fn resolve_ffmpeg_bin_with(
+    custom_path: Option<&str>,
+    exe_path: Option<&Path>,
+    os: &str,
+) -> String {
+    if let Some(p) = custom_path.map(str::trim).filter(|s| !s.is_empty()) {
+        return p.to_string();
+    }
+    if let Some(exe) = exe_path {
+        if let Some(found) = bundled_ffmpeg_candidates(exe, os)
+            .into_iter()
+            .find(|c| c.is_file())
+        {
+            return found.to_string_lossy().into_owned();
+        }
+    }
+    "ffmpeg".to_string()
 }
 
 fn configure_no_window(cmd: &mut Command) {
@@ -2556,5 +2598,65 @@ mod tests {
         let safe = redact_secrets(msg, &["live_999_secretkey"]);
         assert!(!safe.contains("live_999_secretkey"));
         assert!(safe.contains("••••"));
+    }
+
+    #[test]
+    fn test_bundled_ffmpeg_candidates_per_os() {
+        let win =
+            bundled_ffmpeg_candidates(Path::new("C:/Apps/PrismCast/prismcast.exe"), "windows");
+        assert_eq!(win.len(), 1);
+        assert_eq!(win[0].file_name().unwrap(), "ffmpeg.exe");
+        assert_eq!(win[0].parent().unwrap(), Path::new("C:/Apps/PrismCast"));
+
+        let mac = bundled_ffmpeg_candidates(
+            Path::new("/Applications/PrismCast.app/Contents/MacOS/prismcast"),
+            "macos",
+        );
+        assert_eq!(mac.len(), 2);
+        assert_eq!(mac[0].file_name().unwrap(), "ffmpeg");
+        assert!(mac[1].ends_with("Contents/MacOS/../Resources/ffmpeg"));
+
+        let linux = bundled_ffmpeg_candidates(Path::new("/opt/prismcast/bin/prismcast"), "linux");
+        assert_eq!(linux.len(), 2);
+        assert!(linux[0].ends_with("opt/prismcast/bin/ffmpeg"));
+        assert!(linux[1].ends_with("opt/prismcast/bin/../lib/prismcast/ffmpeg"));
+
+        // Caminho sem diretório pai não produz candidatos.
+        assert!(bundled_ffmpeg_candidates(Path::new("/"), "linux").is_empty());
+    }
+
+    #[test]
+    fn test_resolve_ffmpeg_bin_order() {
+        // Caminho customizado sempre vence, inclusive com espaços ao redor.
+        assert_eq!(
+            resolve_ffmpeg_bin_with(Some("  /custom/ffmpeg  "), None, "linux"),
+            "/custom/ffmpeg"
+        );
+        // Sem exe conhecido e sem custom: cai no PATH.
+        assert_eq!(
+            resolve_ffmpeg_bin_with(Some("   "), None, "linux"),
+            "ffmpeg"
+        );
+        assert_eq!(resolve_ffmpeg_bin_with(None, None, "windows"), "ffmpeg");
+
+        // Binário empacotado ao lado do executável é preferido ao PATH.
+        let dir =
+            std::env::temp_dir().join(format!("prismcast-ffmpeg-test-{}", uuid::Uuid::new_v4()));
+        let bin_dir = dir.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let exe = bin_dir.join("prismcast");
+        assert_eq!(resolve_ffmpeg_bin_with(None, Some(&exe), "linux"), "ffmpeg");
+        let bundled = bin_dir.join("ffmpeg");
+        std::fs::write(&bundled, b"").unwrap();
+        assert_eq!(
+            resolve_ffmpeg_bin_with(None, Some(&exe), "linux"),
+            bundled.to_string_lossy()
+        );
+        // Custom continua vencendo o empacotado.
+        assert_eq!(
+            resolve_ffmpeg_bin_with(Some("/x/ffmpeg"), Some(&exe), "linux"),
+            "/x/ffmpeg"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
