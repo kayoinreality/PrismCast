@@ -350,6 +350,8 @@ pub fn source_type_to_obs_input_kind(st: SourceType) -> &'static str {
         SourceType::MediaSource => "ffmpeg_source",
         SourceType::ImageSlideshow => "slideshow_v2",
         SourceType::SceneSource => "scene",
+        SourceType::NdiSource => "ndi_source",
+        SourceType::PluginSource => "prismcast_plugin_source",
     }
 }
 

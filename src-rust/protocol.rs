@@ -342,6 +342,10 @@ pub enum SourceType {
     ImageSlideshow,
     /// Outra cena usada como fonte (cena dentro de cena).
     SceneSource,
+    /// Fonte NDI da rede (nome da fonte em `settings.extra["ndiName"]`).
+    NdiSource,
+    /// Fonte fornecida por um plugin WASM (`settings.extra["pluginId"]`, `["sourceKind"]`).
+    PluginSource,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -2739,6 +2743,65 @@ impl AudioOutputSettings {
     }
 }
 
+/// Plugin WASM instalado (pasta com `plugin.json` + `plugin.wasm`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PluginEntry {
+    pub id: String,
+    pub enabled: bool,
+    /// Permissões concedidas pelo usuário (ex.: "frames", "audio", "commands", "network").
+    pub granted: Vec<String>,
+    /// Ajustes do plugin, no formato do esquema que ele declara.
+    pub settings: serde_json::Value,
+}
+
+/// Plugins WASM (Fase 5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PluginSettings {
+    pub plugins: Vec<PluginEntry>,
+}
+
+/// Script de automação (Rhai).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScriptEntry {
+    pub id: String,
+    pub path: String,
+    pub enabled: bool,
+}
+
+/// Scripts de automação (Fase 5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScriptSettings {
+    pub scripts: Vec<ScriptEntry>,
+}
+
+/// NDI: saída do programa/prévia e caminho opcional do runtime instalado.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NdiSettings {
+    pub program_output_enabled: bool,
+    pub program_output_name: String,
+    pub preview_output_enabled: bool,
+    pub preview_output_name: String,
+    /// Caminho manual da biblioteca do NDI Runtime (vazio = procurar nos locais padrão).
+    pub runtime_path: Option<String>,
+}
+
+impl Default for NdiSettings {
+    fn default() -> Self {
+        Self {
+            program_output_enabled: false,
+            program_output_name: "PrismCast Programa".to_string(),
+            preview_output_enabled: false,
+            preview_output_name: "PrismCast Prévia".to_string(),
+            runtime_path: None,
+        }
+    }
+}
+
 /// Modo Ao Vivo: foco em troca de cena + chat enquanto a live está no ar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -2797,6 +2860,9 @@ pub struct AppSettings {
     pub network: NetworkSettings,
     pub video: VideoSettings,
     pub audio_output: AudioOutputSettings,
+    pub plugins: PluginSettings,
+    pub scripts: ScriptSettings,
+    pub ndi: NdiSettings,
 }
 
 impl Default for AppSettings {
@@ -2840,6 +2906,9 @@ impl Default for AppSettings {
             network: NetworkSettings::default(),
             video: VideoSettings::default(),
             audio_output: AudioOutputSettings::default(),
+            plugins: PluginSettings::default(),
+            scripts: ScriptSettings::default(),
+            ndi: NdiSettings::default(),
         }
     }
 }

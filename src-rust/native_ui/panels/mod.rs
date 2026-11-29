@@ -130,6 +130,8 @@ pub(crate) fn source_icon(t: SourceType) -> Icon {
         SourceType::MediaSource => Icon::Replay,
         SourceType::ImageSlideshow => Icon::Columns,
         SourceType::SceneSource => Icon::Layers,
+        SourceType::NdiSource => Icon::Network,
+        SourceType::PluginSource => Icon::Bolt,
     }
 }
 

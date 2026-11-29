@@ -756,7 +756,10 @@ impl<'a> Importer<'a> {
                     "cena '{name}' referenciada como fonte não foi encontrada."
                 )),
             },
-            SourceType::AudioInput | SourceType::AudioOutput => {}
+            SourceType::AudioInput
+            | SourceType::AudioOutput
+            | SourceType::NdiSource
+            | SourceType::PluginSource => {}
         }
     }
 

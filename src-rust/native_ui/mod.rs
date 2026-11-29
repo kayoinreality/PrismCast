@@ -2977,6 +2977,8 @@ pub fn source_type_badge(t: SourceType) -> &'static str {
         SourceType::MediaSource => "MÍDIA",
         SourceType::ImageSlideshow => "SLIDES",
         SourceType::SceneSource => "CENA",
+        SourceType::NdiSource => "NDI",
+        SourceType::PluginSource => "PLUGIN",
     }
 }
 
