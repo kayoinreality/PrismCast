@@ -1372,6 +1372,7 @@ impl WgpuBackend {
         if width == 0 || height == 0 {
             return Err("Dimensões do render target GPU inválidas (0).".to_string());
         }
+        let nested_target = chain.len() > 1;
 
         self.ensure_render_target(slot, width, height);
 
@@ -1511,11 +1512,12 @@ impl WgpuBackend {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
+                        // Cena raiz: preto opaco. Cena aninhada: transparente (não esconde o fundo).
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: 0.0,
                             g: 0.0,
                             b: 0.0,
-                            a: 1.0,
+                            a: if nested_target { 0.0 } else { 1.0 },
                         }),
                         store: wgpu::StoreOp::Store,
                     },

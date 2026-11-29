@@ -602,7 +602,14 @@ fn compose_scene_into(
     scenes: &SceneLibrary,
     chain: &[String],
 ) {
-    clear_bgra(&mut target.bgra, [0, 0, 0, 255]);
+    // A cena raiz tem fundo preto; uma cena aninhada (SceneSource) começa transparente,
+    // para não esconder o que está atrás dela (comportamento do OBS).
+    let background = if chain.len() > 1 {
+        [0, 0, 0, 0]
+    } else {
+        [0, 0, 0, 255]
+    };
+    clear_bgra(&mut target.bgra, background);
     let cw = target.width as f32;
     let ch = target.height as f32;
 
@@ -2672,6 +2679,58 @@ mod tests {
         assert_eq!(&comp.program.bgra[right..right + 3], &[0, 0, 255]);
         let left_row1 = 4 * 4; // fila 1, coluna 0
         assert_eq!(&comp.program.bgra[left_row1..left_row1 + 3], &[255, 0, 0]);
+    }
+
+    /// Uma cena aninhada não cobre o fundo onde ela mesma não tem conteúdo.
+    #[test]
+    fn test_scene_source_background_is_transparent() {
+        let mut comp = Compositor::with_dimensions(
+            StudioCompositorSettings::default(),
+            (4, 2),
+            (4, 2),
+            SoftwareBackend,
+        );
+        let captures = CaptureManager::new(60);
+        // Cena interna: vermelho só na metade esquerda.
+        let inner = scene_of(
+            "inner",
+            vec![tf_item(
+                "red",
+                SourceType::ColorSource,
+                color_settings("#ff0000"),
+                rect_tf(0.0, 0.0, 0.5, 1.0),
+            )],
+        );
+        // Cena externa: fundo azul em tela cheia e a cena interna por cima, também em tela cheia.
+        let mut nested_tf = rect_tf(0.0, 0.0, 1.0, 1.0);
+        nested_tf.z_index = 1;
+        let outer = scene_of(
+            "outer",
+            vec![
+                tf_item(
+                    "blue",
+                    SourceType::ColorSource,
+                    color_settings("#0000ff"),
+                    rect_tf(0.0, 0.0, 1.0, 1.0),
+                ),
+                tf_item(
+                    "nested",
+                    SourceType::SceneSource,
+                    SourceSettings {
+                        scene_id: Some("inner".to_string()),
+                        ..Default::default()
+                    },
+                    nested_tf,
+                ),
+            ],
+        );
+        comp.set_scene_library(&[inner, outer.clone()]);
+        comp.set_scenes(Some(outer), None, TransitionType::Cut, 200, 0);
+        comp.tick(&captures, 16, Some(1.0));
+        // Esquerda: vermelho da cena interna. Direita: azul do fundo continua visível.
+        assert_eq!(&comp.program.bgra[0..3], &[0, 0, 255]);
+        let right = 3 * 4;
+        assert_eq!(&comp.program.bgra[right..right + 3], &[255, 0, 0]);
     }
 
     #[test]
