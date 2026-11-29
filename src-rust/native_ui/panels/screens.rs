@@ -745,9 +745,12 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 if theme::button(ui, tr("Restaurar padrão"), BtnOpts::new(Btn::Ghost).icon(Icon::Undo).small())
                                     .clicked()
                                 {
+                                    // Restaura só a aparência: a barra lateral e o layout dos painéis ficam como estão.
                                     let keep_collapsed = app.settings.ui_appearance.sidebar_collapsed;
+                                    let keep_docks = app.settings.ui_appearance.dock_layout.clone();
                                     app.settings.ui_appearance = UiAppearanceSettings {
                                         sidebar_collapsed: keep_collapsed,
+                                        dock_layout: keep_docks,
                                         ..Default::default()
                                     };
                                     app_dirty = true;
