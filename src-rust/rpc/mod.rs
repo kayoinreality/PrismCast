@@ -387,10 +387,10 @@ impl AppEngine {
 
         if spawn_os_daemons {
             let evt_hk = engine.evt_tx.clone();
-            let hk = HotkeyManager::spawn(initial.hotkeys.clone(), move |action| {
+            let hk = HotkeyManager::spawn(initial.hotkeys.clone(), move |ev| {
                 let _ = evt_hk.send(RpcEvent {
                     event: "hotkey:triggered".to_string(),
-                    payload: Value::String(action.as_str().to_string()),
+                    payload: json!({ "id": ev.id, "pressed": ev.pressed }),
                 });
             });
             *engine.hotkeys.lock().unwrap_or_else(|e| e.into_inner()) = Some(hk);
@@ -1228,7 +1228,7 @@ impl AppEngine {
                     .map(|c| {
                         json!({
                             "accelerator": c.accelerator,
-                            "actions": c.actions.iter().map(|a| a.as_str()).collect::<Vec<_>>(),
+                            "ids": c.ids,
                         })
                     })
                     .collect();

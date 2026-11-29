@@ -69,6 +69,9 @@ egui = { version = "0.37", optional = true }
 egui-prismglass = { version = "0.3", optional = true, features = ["blur-wgpu"] }
 rfd = { version = "0.15", optional = true, default-features = false, features = ["xdg-portal", "tokio"] }
 
+[target.'cfg(not(windows))'.dependencies]
+global-hotkey = "0.10"
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 

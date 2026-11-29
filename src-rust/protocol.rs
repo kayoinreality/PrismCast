@@ -1305,33 +1305,232 @@ impl StudioCompositorSettings {
     }
 }
 
+/// Escopo de um atalho: `Global` funciona com o app em segundo plano (quando a plataforma
+/// permite); `App` só dispara com a janela focada e sem campo de texto em foco.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum HotkeyScope {
+    #[default]
+    Global,
+    App,
+}
+
+/// O que um atalho faz. Paridade com os atalhos de cena, fonte, áudio e transmissão do OBS.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum HotkeyTarget {
+    StartStream,
+    StopStream,
+    ToggleStream,
+    StartRecording,
+    StopRecording,
+    ToggleRecording,
+    TogglePauseRecording,
+    SaveReplay,
+    /// Salva um PNG do frame do programa na pasta de gravação.
+    Screenshot,
+    /// Troca a cena do programa (no Modo Estúdio, troca direto sem transição).
+    SwitchScene {
+        scene_id: String,
+    },
+    /// Define a cena de prévia (Modo Estúdio).
+    SetPreviewScene {
+        scene_id: String,
+    },
+    /// Leva a prévia ao programa (corte/transição).
+    Transition,
+    ToggleStudioMode,
+    ToggleSourceVisibility {
+        scene_id: String,
+        item_id: String,
+    },
+    ShowSource {
+        scene_id: String,
+        item_id: String,
+    },
+    HideSource {
+        scene_id: String,
+        item_id: String,
+    },
+    MuteChannel {
+        channel_id: String,
+    },
+    UnmuteChannel {
+        channel_id: String,
+    },
+    ToggleMuteChannel {
+        channel_id: String,
+    },
+    /// Enquanto a tecla está pressionada o canal fica ativo; ao soltar, volta ao mudo (200 ms).
+    PushToTalk {
+        channel_id: String,
+    },
+    /// Inverso do pressionar para falar: mudo enquanto a tecla está pressionada.
+    PushToMute {
+        channel_id: String,
+    },
+    ToggleVirtualCamera,
+    /// Liga/desliga a câmera do estúdio (ação legada `toggle-camera`).
+    ToggleCamera,
+    /// Liga/desliga o escudo de privacidade (ação legada `toggle-privacy-shield`).
+    TogglePrivacyShield,
+    /// Alterna a prévia vertical no modo Dual Output (ação legada `toggle-vertical-preview`).
+    ToggleVerticalPreview,
+}
+
+impl HotkeyTarget {
+    /// Ações de manter pressionado: precisam de evento de soltar a tecla.
+    pub fn is_hold(&self) -> bool {
+        matches!(
+            self,
+            HotkeyTarget::PushToTalk { .. } | HotkeyTarget::PushToMute { .. }
+        )
+    }
+}
+
+/// Um atalho configurado pelo usuário.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyBinding {
+    pub id: String,
+    pub action: HotkeyTarget,
+    /// Formato Electron (`CommandOrControl+Shift+M`) ou `e.code` do DOM. Vazio = sem atalho.
+    #[serde(default)]
+    pub accelerator: String,
+    #[serde(default)]
+    pub scope: HotkeyScope,
+}
+
+/// Atalhos do app. Os campos `toggle_*` são o formato antigo (fixo em 7 ações), mantidos para
+/// ler configurações salvas; `normalize` move-os para `custom` e zera os campos antigos.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct HotkeyBindings {
+    #[serde(default)]
     pub toggle_mic_mute: String,
+    #[serde(default)]
     pub toggle_system_mute: String,
+    #[serde(default)]
     pub toggle_privacy_shield: String,
+    #[serde(default)]
     pub save_replay_clip: String,
+    #[serde(default)]
     pub toggle_vertical_preview: String,
+    #[serde(default)]
     pub toggle_camera: String,
     /// Vazio = sem atalho (o padrão de pausa da gravação não é atribuído).
+    #[serde(default)]
     pub toggle_pause_recording: String,
+    /// Lista geral de atalhos (todas as ações).
+    #[serde(default)]
+    pub custom: Vec<HotkeyBinding>,
 }
 
 impl Default for HotkeyBindings {
     fn default() -> Self {
         Self {
-            toggle_mic_mute: "CommandOrControl+Shift+M".to_string(),
-            toggle_system_mute: "CommandOrControl+Shift+D".to_string(),
-            toggle_privacy_shield: "CommandOrControl+Shift+P".to_string(),
-            save_replay_clip: "CommandOrControl+Shift+S".to_string(),
-            toggle_vertical_preview: "CommandOrControl+Shift+V".to_string(),
-            toggle_camera: "CommandOrControl+Shift+C".to_string(),
+            toggle_mic_mute: String::new(),
+            toggle_system_mute: String::new(),
+            toggle_privacy_shield: String::new(),
+            save_replay_clip: String::new(),
+            toggle_vertical_preview: String::new(),
+            toggle_camera: String::new(),
             toggle_pause_recording: String::new(),
+            custom: Self::default_custom(),
         }
     }
 }
 
+impl HotkeyBindings {
+    /// Atalhos padrão de um app novo (os mesmos de antes da lista geral).
+    pub fn default_custom() -> Vec<HotkeyBinding> {
+        HotkeyAction::ALL
+            .iter()
+            .filter_map(|action| {
+                let accelerator = action.default_accelerator();
+                (!accelerator.is_empty()).then(|| HotkeyBinding {
+                    id: action.as_str().to_string(),
+                    action: action.to_target(),
+                    accelerator: accelerator.to_string(),
+                    scope: HotkeyScope::Global,
+                })
+            })
+            .collect()
+    }
+
+    /// Converte os campos antigos em entradas de `custom` (ids iguais ao nome legado).
+    fn legacy_entries(&self) -> Vec<HotkeyBinding> {
+        HotkeyAction::ALL
+            .iter()
+            .filter_map(|action| {
+                let accelerator = self.legacy_accelerator(*action);
+                (!accelerator.trim().is_empty()).then(|| HotkeyBinding {
+                    id: action.as_str().to_string(),
+                    action: action.to_target(),
+                    accelerator: accelerator.to_string(),
+                    scope: HotkeyScope::Global,
+                })
+            })
+            .collect()
+    }
+
+    fn legacy_accelerator(&self, action: HotkeyAction) -> &str {
+        match action {
+            HotkeyAction::ToggleMicMute => &self.toggle_mic_mute,
+            HotkeyAction::ToggleSystemMute => &self.toggle_system_mute,
+            HotkeyAction::TogglePrivacyShield => &self.toggle_privacy_shield,
+            HotkeyAction::SaveReplayClip => &self.save_replay_clip,
+            HotkeyAction::ToggleVerticalPreview => &self.toggle_vertical_preview,
+            HotkeyAction::ToggleCamera => &self.toggle_camera,
+            HotkeyAction::TogglePauseRecording => &self.toggle_pause_recording,
+        }
+    }
+
+    /// Todas as entradas efetivas: a lista geral mais os campos antigos que ainda têm valor.
+    pub fn entries(&self) -> Vec<HotkeyBinding> {
+        let mut out = self.legacy_entries();
+        out.extend(self.custom.iter().cloned());
+        out
+    }
+
+    /// Migra os campos antigos para `custom` e zera-os. Idempotente: um campo antigo preenchido
+    /// (de uma configuração antiga ou de um patch no formato antigo) atualiza a entrada de mesmo
+    /// id. Também garante ids únicos e não vazios.
+    pub fn normalize(&mut self) {
+        for entry in self.legacy_entries() {
+            match self.custom.iter_mut().find(|c| c.id == entry.id) {
+                Some(existing) => existing.accelerator = entry.accelerator,
+                None => self.custom.push(entry),
+            }
+        }
+        self.toggle_mic_mute.clear();
+        self.toggle_system_mute.clear();
+        self.toggle_privacy_shield.clear();
+        self.save_replay_clip.clear();
+        self.toggle_vertical_preview.clear();
+        self.toggle_camera.clear();
+        self.toggle_pause_recording.clear();
+        let mut seen = std::collections::HashSet::new();
+        for entry in &mut self.custom {
+            if entry.id.trim().is_empty() || !seen.insert(entry.id.clone()) {
+                entry.id = uuid::Uuid::new_v4().to_string();
+                seen.insert(entry.id.clone());
+            }
+        }
+    }
+
+    /// Volta à configuração padrão (a lista geral passa a ser só os atalhos padrão).
+    pub fn reset_to_defaults(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Ações legadas (7) usadas pelo obs-websocket e pelos atalhos antigos. Cada uma é um
+/// [`HotkeyTarget`] equivalente, então os nomes continuam válidos.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HotkeyAction {
@@ -1345,6 +1544,16 @@ pub enum HotkeyAction {
 }
 
 impl HotkeyAction {
+    pub const ALL: [HotkeyAction; 7] = [
+        HotkeyAction::ToggleMicMute,
+        HotkeyAction::ToggleSystemMute,
+        HotkeyAction::TogglePrivacyShield,
+        HotkeyAction::SaveReplayClip,
+        HotkeyAction::ToggleVerticalPreview,
+        HotkeyAction::ToggleCamera,
+        HotkeyAction::TogglePauseRecording,
+    ];
+
     pub fn as_str(&self) -> &'static str {
         match self {
             HotkeyAction::ToggleMicMute => "toggle-mic-mute",
@@ -1354,6 +1563,36 @@ impl HotkeyAction {
             HotkeyAction::ToggleVerticalPreview => "toggle-vertical-preview",
             HotkeyAction::ToggleCamera => "toggle-camera",
             HotkeyAction::TogglePauseRecording => "toggle-pause-recording",
+        }
+    }
+
+    /// Acelerador padrão de cada ação legada (vazio = sem atalho).
+    pub fn default_accelerator(&self) -> &'static str {
+        match self {
+            HotkeyAction::ToggleMicMute => "CommandOrControl+Shift+M",
+            HotkeyAction::ToggleSystemMute => "CommandOrControl+Shift+D",
+            HotkeyAction::TogglePrivacyShield => "CommandOrControl+Shift+P",
+            HotkeyAction::SaveReplayClip => "CommandOrControl+Shift+S",
+            HotkeyAction::ToggleVerticalPreview => "CommandOrControl+Shift+V",
+            HotkeyAction::ToggleCamera => "CommandOrControl+Shift+C",
+            HotkeyAction::TogglePauseRecording => "",
+        }
+    }
+
+    /// Ação equivalente no modelo geral. Mute do microfone e do sistema usam os canais padrão.
+    pub fn to_target(self) -> HotkeyTarget {
+        match self {
+            HotkeyAction::ToggleMicMute => HotkeyTarget::ToggleMuteChannel {
+                channel_id: "mic".to_string(),
+            },
+            HotkeyAction::ToggleSystemMute => HotkeyTarget::ToggleMuteChannel {
+                channel_id: "desktop".to_string(),
+            },
+            HotkeyAction::TogglePrivacyShield => HotkeyTarget::TogglePrivacyShield,
+            HotkeyAction::SaveReplayClip => HotkeyTarget::SaveReplay,
+            HotkeyAction::ToggleVerticalPreview => HotkeyTarget::ToggleVerticalPreview,
+            HotkeyAction::ToggleCamera => HotkeyTarget::ToggleCamera,
+            HotkeyAction::TogglePauseRecording => HotkeyTarget::TogglePauseRecording,
         }
     }
 }

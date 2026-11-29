@@ -62,6 +62,14 @@ fn canonical_hotkey_action(name: &str) -> Option<HotkeyAction> {
     }
 }
 
+/// Nome sem separadores e em minúsculas, para comparar ids de atalho com o que o OBS envia.
+fn normalize_hotkey_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !matches!(c, '-' | '_' | ' '))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 impl AppEngine {
     /// Publica o status do gravador após pausar ou retomar e converte o erro para o protocolo OBS.
     async fn finish_record_control(&self, res: Result<(), String>) -> ObsResult<()> {
@@ -110,28 +118,38 @@ impl ObsControlHost for AppEngine {
 
     fn get_hotkey_list(&self) -> ObsFuture<'_, ObsResult<Vec<String>>> {
         Box::pin(async move {
-            Ok(vec![
-                HotkeyAction::ToggleMicMute.as_str().to_string(),
-                HotkeyAction::ToggleSystemMute.as_str().to_string(),
-                HotkeyAction::TogglePrivacyShield.as_str().to_string(),
-                HotkeyAction::SaveReplayClip.as_str().to_string(),
-                HotkeyAction::ToggleVerticalPreview.as_str().to_string(),
-                HotkeyAction::ToggleCamera.as_str().to_string(),
-            ])
+            Ok(self
+                .store
+                .snapshot()
+                .hotkeys
+                .entries()
+                .into_iter()
+                .map(|b| b.id)
+                .collect())
         })
     }
 
     fn trigger_hotkey_by_name(&self, hotkey_name: String) -> ObsFuture<'_, ObsResult<()>> {
         Box::pin(async move {
-            let Some(action) = canonical_hotkey_action(&hotkey_name) else {
+            // Aceita o id do atalho (ex.: `toggle-mic-mute`) e os aliases legados (`togglemicmute`).
+            let wanted = normalize_hotkey_name(&hotkey_name);
+            let legacy = canonical_hotkey_action(&hotkey_name).map(|a| a.as_str());
+            let entries = self.store.snapshot().hotkeys.entries();
+            let Some(binding) = entries
+                .iter()
+                .find(|b| normalize_hotkey_name(&b.id) == wanted || legacy == Some(b.id.as_str()))
+            else {
                 return Err(ObsRequestError::resource_not_found(format!(
                     "Unknown hotkey: {hotkey_name}"
                 )));
             };
-            self.emit(
-                "hotkey:triggered",
-                Value::String(action.as_str().to_string()),
-            );
+            // Dispara como um toque: pressionar e soltar (atalhos de disparo único ignoram o soltar).
+            for pressed in [true, false] {
+                self.emit(
+                    "hotkey:triggered",
+                    json!({ "id": binding.id, "pressed": pressed }),
+                );
+            }
             Ok(())
         })
     }

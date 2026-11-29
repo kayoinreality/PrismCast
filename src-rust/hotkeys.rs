@@ -1,4 +1,17 @@
-use crate::protocol::{HotkeyAction, HotkeyBindings};
+//! Atalhos globais e de app. O modelo (`HotkeyBinding`, `HotkeyTarget`) fica em `protocol.rs`;
+//! aqui ficam o parse dos aceleradores, a detecção de conflitos e o listener do SO:
+//!
+//! - Windows: `RegisterHotKey` para ações de disparo único; ações "manter pressionado"
+//!   (pressionar para falar/mudo) fazem polling de `GetAsyncKeyState` (~15 ms).
+//! - Linux/macOS: crate `global-hotkey` (X11 no Linux, Carbon no macOS), que informa
+//!   pressionar e soltar.
+//! - Wayland não tem atalhos globais: o escopo `Global` cai para `App` (ver
+//!   [`global_hotkeys_supported`]).
+//!
+//! Cada evento vai para o callback como [`HotkeyEvent`] (id do atalho + pressionado/solto).
+//! O despacho para as ações do app fica em `native_ui`.
+
+use crate::protocol::{HotkeyBinding, HotkeyBindings, HotkeyScope};
 use std::collections::HashMap;
 #[cfg(windows)]
 use std::sync::{Arc, Mutex};
@@ -17,7 +30,37 @@ pub struct ParsedAccelerator {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotkeyConflict {
     pub accelerator: String,
-    pub actions: Vec<HotkeyAction>,
+    /// Ids dos atalhos que usam o mesmo acelerador.
+    pub ids: Vec<String>,
+}
+
+/// Evento do listener: o atalho `id` foi pressionado (`pressed`) ou solto.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HotkeyEvent {
+    pub id: String,
+    pub pressed: bool,
+}
+
+/// `false` quando o SO não entrega atalhos globais (sessão Wayland). Nesse caso os atalhos de
+/// escopo global funcionam só com a janela focada.
+pub fn global_hotkeys_supported() -> bool {
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        let wayland_session = std::env::var("XDG_SESSION_TYPE")
+            .map(|v| v.eq_ignore_ascii_case("wayland"))
+            .unwrap_or(false)
+            || std::env::var_os("WAYLAND_DISPLAY").is_some();
+        !wayland_session
+    } else {
+        true
+    }
+}
+
+/// Escopo efetivo de um atalho na plataforma atual (Global vira App sem suporte do SO).
+pub fn effective_scope(binding: &HotkeyBinding) -> HotkeyScope {
+    match binding.scope {
+        HotkeyScope::Global if !global_hotkeys_supported() => HotkeyScope::App,
+        other => other,
+    }
 }
 
 /// Faz parse de uma string de acelerador (suporta formato Electron `CommandOrControl+Shift+M`,
@@ -186,101 +229,75 @@ fn parse_key_vk(raw: &str) -> Option<(u32, String)> {
     Some((mapped.0, mapped.1.to_string()))
 }
 
-pub fn bindings_entries(bindings: &HotkeyBindings) -> [(HotkeyAction, &str); 7] {
-    [
-        (
-            HotkeyAction::ToggleMicMute,
-            bindings.toggle_mic_mute.as_str(),
-        ),
-        (
-            HotkeyAction::ToggleSystemMute,
-            bindings.toggle_system_mute.as_str(),
-        ),
-        (
-            HotkeyAction::TogglePrivacyShield,
-            bindings.toggle_privacy_shield.as_str(),
-        ),
-        (
-            HotkeyAction::SaveReplayClip,
-            bindings.save_replay_clip.as_str(),
-        ),
-        (
-            HotkeyAction::ToggleVerticalPreview,
-            bindings.toggle_vertical_preview.as_str(),
-        ),
-        (HotkeyAction::ToggleCamera, bindings.toggle_camera.as_str()),
-        (
-            HotkeyAction::TogglePauseRecording,
-            bindings.toggle_pause_recording.as_str(),
-        ),
-    ]
+/// Entradas com acelerador válido, na ordem em que foram configuradas.
+fn valid_entries(bindings: &HotkeyBindings) -> Vec<(HotkeyBinding, ParsedAccelerator)> {
+    bindings
+        .entries()
+        .into_iter()
+        .filter(|b| !b.accelerator.trim().is_empty())
+        .filter_map(|b| {
+            let parsed = parse_accelerator(&b.accelerator).ok()?;
+            Some((b, parsed))
+        })
+        .collect()
 }
 
-/// Detecta atalhos duplicados entre as acoes configuradas em `HotkeyBindings`.
+/// Detecta atalhos duplicados entre todas as entradas configuradas (qualquer escopo).
 pub fn detect_conflicts(bindings: &HotkeyBindings) -> Vec<HotkeyConflict> {
-    let mut by_canonical: HashMap<String, Vec<HotkeyAction>> = HashMap::new();
-    for (action, raw) in bindings_entries(bindings) {
-        if raw.trim().is_empty() {
-            continue;
-        }
-        if let Ok(parsed) = parse_accelerator(raw) {
-            by_canonical
-                .entry(parsed.canonical)
-                .or_default()
-                .push(action);
-        }
+    let mut by_canonical: HashMap<String, Vec<String>> = HashMap::new();
+    for (binding, parsed) in valid_entries(bindings) {
+        by_canonical
+            .entry(parsed.canonical)
+            .or_default()
+            .push(binding.id);
     }
     let mut conflicts: Vec<HotkeyConflict> = by_canonical
         .into_iter()
-        .filter(|(_, actions)| actions.len() > 1)
-        .map(|(accelerator, actions)| HotkeyConflict {
-            accelerator,
-            actions,
-        })
+        .filter(|(_, ids)| ids.len() > 1)
+        .map(|(accelerator, ids)| HotkeyConflict { accelerator, ids })
         .collect();
     conflicts.sort_by(|a, b| a.accelerator.cmp(&b.accelerator));
     conflicts
 }
 
 enum HotkeyCmd {
-    #[cfg_attr(not(windows), allow(dead_code))]
     Update(HotkeyBindings),
     Stop,
 }
 
-/// Gerenciador dinamico de atalhos globais nativos ligados a `HotkeyBindings`.
-/// No Windows usa `RegisterHotKey`/`UnregisterHotKey` + `GetMessageW` (`WM_HOTKEY`).
+/// Gerenciador dos atalhos globais ligados a `HotkeyBindings`. Só registra entradas com
+/// escopo `Global` que a plataforma suporta; as de escopo `App` são tratadas pela UI.
 pub struct HotkeyManager {
     cmd_tx: Option<mpsc::UnboundedSender<HotkeyCmd>>,
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     thread_id: Arc<Mutex<Option<u32>>>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl HotkeyManager {
-    pub fn spawn<F>(initial: HotkeyBindings, on_hotkey: F) -> Self
+    pub fn spawn<F>(initial: HotkeyBindings, on_event: F) -> Self
     where
-        F: Fn(HotkeyAction) + Send + Sync + 'static,
+        F: Fn(HotkeyEvent) + Send + Sync + 'static,
     {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        #[cfg(target_os = "windows")]
+        #[cfg(windows)]
         let thread_id = Arc::new(Mutex::new(None));
-        #[cfg(target_os = "windows")]
+        #[cfg(windows)]
         let tid_ref = thread_id.clone();
 
         let worker = std::thread::Builder::new()
             .name("prismcast-hotkeys".to_string())
             .spawn(move || {
-                #[cfg(target_os = "windows")]
-                run_windows_hotkey_loop(initial, cmd_rx, tid_ref, on_hotkey);
-                #[cfg(not(target_os = "windows"))]
-                run_noop_loop(initial, cmd_rx, on_hotkey);
+                #[cfg(windows)]
+                run_windows_hotkey_loop(initial, cmd_rx, tid_ref, on_event);
+                #[cfg(not(windows))]
+                run_global_hotkey_loop(initial, cmd_rx, on_event);
             })
             .ok();
 
         Self {
             cmd_tx: Some(cmd_tx),
-            #[cfg(target_os = "windows")]
+            #[cfg(windows)]
             thread_id,
             worker,
         }
@@ -303,7 +320,7 @@ impl HotkeyManager {
         }
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     fn wake_loop(&self) {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP};
@@ -315,7 +332,7 @@ impl HotkeyManager {
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(windows))]
     fn wake_loop(&self) {}
 }
 
@@ -325,31 +342,235 @@ impl Drop for HotkeyManager {
     }
 }
 
-/// Compatibilidade com o chamador legado em `main.rs` antes da integracao da Fase 5.
-pub fn spawn_global_hotkey_listener<F>(on_hotkey: F) -> HotkeyManager
-where
-    F: Fn(HotkeyAction) + Send + Sync + 'static,
-{
-    HotkeyManager::spawn(HotkeyBindings::default(), on_hotkey)
+/// Tecla W3C (`e.code`) do acelerador, para o crate `global-hotkey`.
+#[cfg(not(windows))]
+fn global_code(key: &str) -> Option<global_hotkey::hotkey::Code> {
+    use global_hotkey::hotkey::Code;
+    let code = match key {
+        "A" => Code::KeyA,
+        "B" => Code::KeyB,
+        "C" => Code::KeyC,
+        "D" => Code::KeyD,
+        "E" => Code::KeyE,
+        "F" => Code::KeyF,
+        "G" => Code::KeyG,
+        "H" => Code::KeyH,
+        "I" => Code::KeyI,
+        "J" => Code::KeyJ,
+        "K" => Code::KeyK,
+        "L" => Code::KeyL,
+        "M" => Code::KeyM,
+        "N" => Code::KeyN,
+        "O" => Code::KeyO,
+        "P" => Code::KeyP,
+        "Q" => Code::KeyQ,
+        "R" => Code::KeyR,
+        "S" => Code::KeyS,
+        "T" => Code::KeyT,
+        "U" => Code::KeyU,
+        "V" => Code::KeyV,
+        "W" => Code::KeyW,
+        "X" => Code::KeyX,
+        "Y" => Code::KeyY,
+        "Z" => Code::KeyZ,
+        "0" => Code::Digit0,
+        "1" => Code::Digit1,
+        "2" => Code::Digit2,
+        "3" => Code::Digit3,
+        "4" => Code::Digit4,
+        "5" => Code::Digit5,
+        "6" => Code::Digit6,
+        "7" => Code::Digit7,
+        "8" => Code::Digit8,
+        "9" => Code::Digit9,
+        "Numpad0" => Code::Numpad0,
+        "Numpad1" => Code::Numpad1,
+        "Numpad2" => Code::Numpad2,
+        "Numpad3" => Code::Numpad3,
+        "Numpad4" => Code::Numpad4,
+        "Numpad5" => Code::Numpad5,
+        "Numpad6" => Code::Numpad6,
+        "Numpad7" => Code::Numpad7,
+        "Numpad8" => Code::Numpad8,
+        "Numpad9" => Code::Numpad9,
+        "NumpadAdd" => Code::NumpadAdd,
+        "NumpadSubtract" => Code::NumpadSubtract,
+        "NumpadMultiply" => Code::NumpadMultiply,
+        "NumpadDivide" => Code::NumpadDivide,
+        "NumpadDecimal" => Code::NumpadDecimal,
+        "Space" => Code::Space,
+        "Return" => Code::Enter,
+        "Tab" => Code::Tab,
+        "Backspace" => Code::Backspace,
+        "Delete" => Code::Delete,
+        "Insert" => Code::Insert,
+        "Home" => Code::Home,
+        "End" => Code::End,
+        "PageUp" => Code::PageUp,
+        "PageDown" => Code::PageDown,
+        "Up" => Code::ArrowUp,
+        "Down" => Code::ArrowDown,
+        "Left" => Code::ArrowLeft,
+        "Right" => Code::ArrowRight,
+        "Comma" => Code::Comma,
+        "Period" => Code::Period,
+        "Slash" => Code::Slash,
+        "Minus" => Code::Minus,
+        "Equal" => Code::Equal,
+        "BracketLeft" => Code::BracketLeft,
+        "BracketRight" => Code::BracketRight,
+        "Backslash" => Code::Backslash,
+        "Semicolon" => Code::Semicolon,
+        "Quote" => Code::Quote,
+        "Backquote" => Code::Backquote,
+        "Pause" => Code::Pause,
+        "PrintScreen" => Code::PrintScreen,
+        other => {
+            let n: u8 = other.strip_prefix('F')?.parse().ok()?;
+            match n {
+                1 => Code::F1,
+                2 => Code::F2,
+                3 => Code::F3,
+                4 => Code::F4,
+                5 => Code::F5,
+                6 => Code::F6,
+                7 => Code::F7,
+                8 => Code::F8,
+                9 => Code::F9,
+                10 => Code::F10,
+                11 => Code::F11,
+                12 => Code::F12,
+                _ => return None,
+            }
+        }
+    };
+    Some(code)
 }
 
-#[cfg(target_os = "windows")]
+/// Converte o acelerador canônico (`CommandOrControl+Shift+M`) em `HotKey` do crate.
+#[cfg(not(windows))]
+fn global_hotkey_of(canonical: &str) -> Option<global_hotkey::hotkey::HotKey> {
+    use global_hotkey::hotkey::{HotKey, Modifiers};
+    let mut mods = Modifiers::empty();
+    let mut key = "";
+    for part in canonical.split('+') {
+        match part {
+            "CommandOrControl" => {
+                mods |= if cfg!(target_os = "macos") {
+                    Modifiers::META
+                } else {
+                    Modifiers::CONTROL
+                }
+            }
+            "Alt" => mods |= Modifiers::ALT,
+            "Shift" => mods |= Modifiers::SHIFT,
+            "Super" => mods |= Modifiers::META,
+            other => key = other,
+        }
+    }
+    let code = global_code(key)?;
+    Some(HotKey::new(Some(mods), code))
+}
+
+#[cfg(not(windows))]
+fn run_global_hotkey_loop<F>(
+    initial: HotkeyBindings,
+    mut cmd_rx: mpsc::UnboundedReceiver<HotkeyCmd>,
+    on_event: F,
+) where
+    F: Fn(HotkeyEvent) + Send + Sync + 'static,
+{
+    use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+
+    // Sem servidor gráfico (ou Wayland) o gerenciador não sobe: o app segue com escopo App.
+    let manager = match GlobalHotKeyManager::new() {
+        Ok(m) => Some(m),
+        Err(err) => {
+            log::warn!("atalhos globais indisponíveis: {err}");
+            None
+        }
+    };
+    // id do HotKey do crate -> (id do atalho, dispara ao soltar também)
+    let mut registered: HashMap<u32, (String, bool)> = HashMap::new();
+    let mut held: Vec<global_hotkey::hotkey::HotKey> = Vec::new();
+
+    let apply = |bindings: &HotkeyBindings,
+                 held: &mut Vec<global_hotkey::hotkey::HotKey>,
+                 registered: &mut HashMap<u32, (String, bool)>| {
+        if let Some(m) = manager.as_ref() {
+            for hk in held.drain(..) {
+                let _ = m.unregister(hk);
+            }
+        }
+        registered.clear();
+        let Some(m) = manager.as_ref() else {
+            return;
+        };
+        for (binding, parsed) in valid_entries(bindings) {
+            if effective_scope(&binding) != HotkeyScope::Global {
+                continue;
+            }
+            let Some(hk) = global_hotkey_of(&parsed.canonical) else {
+                continue;
+            };
+            if m.register(hk).is_ok() {
+                registered.insert(hk.id(), (binding.id.clone(), binding.action.is_hold()));
+                held.push(hk);
+            }
+        }
+    };
+
+    apply(&initial, &mut held, &mut registered);
+
+    loop {
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                HotkeyCmd::Update(bindings) => apply(&bindings, &mut held, &mut registered),
+                HotkeyCmd::Stop => {
+                    if let Some(m) = manager.as_ref() {
+                        for hk in held.drain(..) {
+                            let _ = m.unregister(hk);
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+        while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
+            let Some((id, is_hold)) = registered.get(&ev.id) else {
+                continue;
+            };
+            let pressed = ev.state == HotKeyState::Pressed;
+            // Ações de disparo único só reagem ao pressionar.
+            if pressed || *is_hold {
+                on_event(HotkeyEvent {
+                    id: id.clone(),
+                    pressed,
+                });
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+}
+
+#[cfg(windows)]
 fn run_windows_hotkey_loop<F>(
     initial: HotkeyBindings,
     mut cmd_rx: mpsc::UnboundedReceiver<HotkeyCmd>,
     tid_ref: Arc<Mutex<Option<u32>>>,
-    on_hotkey: F,
+    on_event: F,
 ) where
-    F: Fn(HotkeyAction) + Send + Sync + 'static,
+    F: Fn(HotkeyEvent) + Send + Sync + 'static,
 {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-        MOD_SHIFT, MOD_WIN,
+        GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT,
+        MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetMessageW, PeekMessageW, MSG, PM_NOREMOVE, WM_APP, WM_HOTKEY, WM_QUIT,
+        DispatchMessageW, GetMessageW, PeekMessageW, MSG, PM_NOREMOVE, PM_REMOVE, WM_APP,
+        WM_HOTKEY, WM_QUIT,
     };
 
     unsafe {
@@ -359,9 +580,21 @@ fn run_windows_hotkey_loop<F>(
         *tid_ref.lock().unwrap() = Some(GetCurrentThreadId());
     }
 
-    let mut registered: HashMap<i32, HotkeyAction> = HashMap::new();
+    /// Atalho "manter pressionado": acompanha a tecla por polling para ver a transição.
+    struct HoldWatch {
+        id: String,
+        vk: u32,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        meta: bool,
+        down: bool,
+    }
 
-    let unregister_all = |reg: &mut HashMap<i32, HotkeyAction>| {
+    let mut registered: HashMap<i32, String> = HashMap::new();
+    let mut holds: Vec<HoldWatch> = Vec::new();
+
+    let unregister_all = |reg: &mut HashMap<i32, String>| {
         for id in reg.keys() {
             unsafe {
                 let _ = UnregisterHotKey(None, *id);
@@ -370,16 +603,28 @@ fn run_windows_hotkey_loop<F>(
         reg.clear();
     };
 
-    let apply_bindings = |bindings: &HotkeyBindings, reg: &mut HashMap<i32, HotkeyAction>| {
+    let apply_bindings = |bindings: &HotkeyBindings,
+                          reg: &mut HashMap<i32, String>,
+                          holds: &mut Vec<HoldWatch>| {
         unregister_all(reg);
+        holds.clear();
         let mut next_id = 1i32;
-        for (action, raw) in bindings_entries(bindings) {
-            if raw.trim().is_empty() {
+        for (binding, parsed) in valid_entries(bindings) {
+            if effective_scope(&binding) != HotkeyScope::Global {
                 continue;
             }
-            let Ok(parsed) = parse_accelerator(raw) else {
+            if binding.action.is_hold() {
+                holds.push(HoldWatch {
+                    id: binding.id,
+                    vk: parsed.vk,
+                    ctrl: parsed.ctrl,
+                    alt: parsed.alt,
+                    shift: parsed.shift,
+                    meta: parsed.meta,
+                    down: false,
+                });
                 continue;
-            };
+            }
             let mut mods = MOD_NOREPEAT;
             if parsed.ctrl {
                 mods |= MOD_CONTROL;
@@ -398,36 +643,80 @@ fn run_windows_hotkey_loop<F>(
             let ok =
                 unsafe { RegisterHotKey(None, id, HOT_KEY_MODIFIERS(mods.0), parsed.vk).is_ok() };
             if ok {
-                reg.insert(id, action);
+                reg.insert(id, binding.id);
             }
         }
     };
 
-    apply_bindings(&initial, &mut registered);
+    apply_bindings(&initial, &mut registered, &mut holds);
+
+    let key_down = |vk: u32| unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 };
 
     let mut msg = MSG::default();
     loop {
-        let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
-        if ret.0 <= 0 {
-            break;
-        }
-        if msg.message == WM_HOTKEY {
-            let id = msg.wParam.0 as i32;
-            if let Some(action) = registered.get(&id).copied() {
-                on_hotkey(action);
-            }
-        } else if msg.message == WM_APP + 1 {
-            let mut should_stop = false;
-            while let Ok(cmd) = cmd_rx.try_recv() {
-                match cmd {
-                    HotkeyCmd::Update(bindings) => apply_bindings(&bindings, &mut registered),
-                    HotkeyCmd::Stop => should_stop = true,
-                }
-            }
-            if should_stop {
+        // Com atalhos "manter pressionado" ativos, acorda a cada 15 ms para ler o teclado.
+        if holds.is_empty() {
+            let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+            if ret.0 <= 0 {
                 break;
             }
-        } else if msg.message == WM_QUIT {
+            if msg.message == WM_HOTKEY {
+                if let Some(id) = registered.get(&(msg.wParam.0 as i32)) {
+                    on_event(HotkeyEvent {
+                        id: id.clone(),
+                        pressed: true,
+                    });
+                }
+            } else if msg.message == WM_QUIT {
+                break;
+            }
+        } else {
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                if msg.message == WM_QUIT {
+                    unregister_all(&mut registered);
+                    *tid_ref.lock().unwrap() = None;
+                    return;
+                }
+                if msg.message == WM_HOTKEY {
+                    if let Some(id) = registered.get(&(msg.wParam.0 as i32)) {
+                        on_event(HotkeyEvent {
+                            id: id.clone(),
+                            pressed: true,
+                        });
+                    }
+                } else if msg.message != WM_APP + 1 {
+                    unsafe {
+                        DispatchMessageW(&msg);
+                    }
+                }
+            }
+            for watch in &mut holds {
+                let mods_ok = (!watch.ctrl || key_down(0x11))
+                    && (!watch.alt || key_down(0x12))
+                    && (!watch.shift || key_down(0x10))
+                    && (!watch.meta || key_down(0x5B) || key_down(0x5C));
+                let now_down = mods_ok && key_down(watch.vk);
+                if now_down != watch.down {
+                    watch.down = now_down;
+                    on_event(HotkeyEvent {
+                        id: watch.id.clone(),
+                        pressed: now_down,
+                    });
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+
+        let mut should_stop = false;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                HotkeyCmd::Update(bindings) => {
+                    apply_bindings(&bindings, &mut registered, &mut holds)
+                }
+                HotkeyCmd::Stop => should_stop = true,
+            }
+        }
+        if should_stop {
             break;
         }
     }
@@ -436,24 +725,18 @@ fn run_windows_hotkey_loop<F>(
     *tid_ref.lock().unwrap() = None;
 }
 
-#[cfg(not(target_os = "windows"))]
-fn run_noop_loop<F>(
-    _initial: HotkeyBindings,
-    mut cmd_rx: mpsc::UnboundedReceiver<HotkeyCmd>,
-    _on_hotkey: F,
-) where
-    F: Fn(HotkeyAction) + Send + Sync + 'static,
+/// Compatibilidade: listener sem configuração, só para testes e chamadores antigos.
+pub fn spawn_global_hotkey_listener<F>(on_event: F) -> HotkeyManager
+where
+    F: Fn(HotkeyEvent) + Send + Sync + 'static,
 {
-    while let Some(cmd) = cmd_rx.blocking_recv() {
-        if matches!(cmd, HotkeyCmd::Stop) {
-            break;
-        }
-    }
+    HotkeyManager::spawn(HotkeyBindings::default(), on_event)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::HotkeyTarget;
 
     #[test]
     fn test_parse_accelerator_standard_and_dom_code() {
@@ -489,15 +772,85 @@ mod tests {
     }
 
     #[test]
+    fn test_default_bindings_match_legacy_defaults() {
+        let entries = HotkeyBindings::default().entries();
+        assert_eq!(entries.len(), 6, "pausa da gravação não tem atalho padrão");
+        assert!(entries
+            .iter()
+            .any(|b| b.id == "toggle-mic-mute" && b.accelerator == "CommandOrControl+Shift+M"));
+        assert!(detect_conflicts(&HotkeyBindings::default()).is_empty());
+    }
+
+    #[test]
     fn test_detect_conflicts_finds_normalized_duplicates() {
         let mut bindings = HotkeyBindings::default();
-        assert!(detect_conflicts(&bindings).is_empty());
-
-        bindings.toggle_camera = "Ctrl+Shift+KeyM".to_string();
+        bindings.custom.push(HotkeyBinding {
+            id: "extra".to_string(),
+            action: HotkeyTarget::StartStream,
+            accelerator: "Ctrl+Shift+KeyM".to_string(),
+            scope: HotkeyScope::Global,
+        });
         let conflicts = detect_conflicts(&bindings);
         assert_eq!(conflicts.len(), 1);
         assert_eq!(conflicts[0].accelerator, "CommandOrControl+Shift+M");
-        assert!(conflicts[0].actions.contains(&HotkeyAction::ToggleMicMute));
-        assert!(conflicts[0].actions.contains(&HotkeyAction::ToggleCamera));
+        assert!(conflicts[0].ids.contains(&"toggle-mic-mute".to_string()));
+        assert!(conflicts[0].ids.contains(&"extra".to_string()));
+    }
+
+    #[test]
+    fn test_legacy_fields_migrate_without_losing_bindings() {
+        let raw = serde_json::json!({
+            "toggleMicMute": "CommandOrControl+Alt+M",
+            "toggleCamera": "",
+            "saveReplayClip": "Ctrl+Shift+R"
+        });
+        let mut bindings: HotkeyBindings = serde_json::from_value(raw).unwrap();
+        bindings.normalize();
+        assert!(bindings.toggle_mic_mute.is_empty());
+        let entries = bindings.entries();
+        let mic = entries.iter().find(|b| b.id == "toggle-mic-mute").unwrap();
+        assert_eq!(mic.accelerator, "CommandOrControl+Alt+M");
+        assert_eq!(
+            mic.action,
+            HotkeyTarget::ToggleMuteChannel {
+                channel_id: "mic".to_string()
+            }
+        );
+        // Campo vazio não vira entrada, e campos ausentes contam como vazios.
+        assert!(entries.iter().all(|b| b.id != "toggle-camera"));
+        assert!(entries.iter().any(|b| b.id == "save-replay-clip"));
+    }
+
+    #[test]
+    fn test_missing_legacy_fields_keep_old_defaults() {
+        let mut bindings: HotkeyBindings =
+            serde_json::from_value(serde_json::json!({ "toggleCamera": "Ctrl+Alt+K" })).unwrap();
+        bindings.normalize();
+        let entries = bindings.entries();
+        assert!(entries.iter().any(|b| b.id == "toggle-camera"));
+        assert!(entries.iter().all(|b| b.id != "toggle-mic-mute"));
+    }
+
+    #[test]
+    fn test_custom_bindings_roundtrip_and_unique_ids() {
+        let mut bindings = HotkeyBindings::default();
+        let dup = bindings.custom[0].clone();
+        bindings.custom.push(dup);
+        bindings.normalize();
+        let ids: std::collections::HashSet<_> = bindings.custom.iter().map(|b| &b.id).collect();
+        assert_eq!(ids.len(), bindings.custom.len());
+
+        let json = serde_json::to_value(&bindings).unwrap();
+        let back: HotkeyBindings = serde_json::from_value(json).unwrap();
+        assert_eq!(back.custom, bindings.custom);
+    }
+
+    #[test]
+    fn test_hold_targets_are_marked() {
+        assert!(HotkeyTarget::PushToTalk {
+            channel_id: "mic".into()
+        }
+        .is_hold());
+        assert!(!HotkeyTarget::SaveReplay.is_hold());
     }
 }

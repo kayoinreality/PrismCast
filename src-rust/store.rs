@@ -422,6 +422,7 @@ pub fn fresh_settings() -> AppSettings {
         scenes: default_scenes_state(),
         ..Default::default()
     };
+    s.hotkeys.normalize();
     s.normalize();
     s
 }
@@ -718,6 +719,8 @@ fn validate_and_normalize(
         settings.twitch_client_id.clear();
     }
 
+    // Migra os atalhos antigos (campos fixos) para a lista geral `custom`.
+    settings.hotkeys.normalize();
     settings.normalize();
     sync_video_fps(None, &mut settings);
     settings

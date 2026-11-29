@@ -24,11 +24,11 @@ use crate::native_ui::picker::{PickerPurpose, PickerSelection, SourcePickerModal
 use crate::native_ui::stage::{StageAction, StageInteraction};
 use crate::protocol::{
     AppSettings, AudioChannel, AudioChannelKind, AudioFilters, AudioLevelSample, CanvasOrientation,
-    Destination, DiscoveredHost, ExternalControlStatus, GpuPipelineStatus, KitInfo, MultiChatEvent,
-    MultiChatMessage, MultistreamEngineStatus, PlatformId, RecorderStatus, Scene, SceneItem,
-    SourceKind, SourceSettings, SourceTransform, SourceType, StudioScenesState, TelemetryStats,
-    TransitionType, TwitchCapabilities, TwitchLoginState, UiAppearanceSettings, UpdateStatus,
-    VirtualCameraStatus,
+    Destination, DiscoveredHost, ExternalControlStatus, GpuPipelineStatus, HotkeyScope,
+    HotkeyTarget, KitInfo, MultiChatEvent, MultiChatMessage, MultistreamEngineStatus, PlatformId,
+    RecorderStatus, Scene, SceneItem, SourceKind, SourceSettings, SourceTransform, SourceType,
+    StudioScenesState, TelemetryStats, TransitionType, TwitchCapabilities, TwitchLoginState,
+    UiAppearanceSettings, UpdateStatus, VirtualCameraStatus,
 };
 use crate::rpc::{AppEngine, RpcEvent};
 use crate::scene_groups;
@@ -109,6 +109,16 @@ pub enum BgUiMsg {
     FirewallChecked(bool),
     EncoderList(Option<EncoderProbe>),
     ExitRequested,
+}
+
+/// Atalho "manter pressionado" em andamento: ao soltar, o canal volta ao estado normal após 200 ms.
+#[derive(Debug, Clone)]
+pub struct HoldState {
+    pub channel_id: String,
+    /// `true` = pressionar para falar (mudo ao soltar); `false` = pressionar para silenciar.
+    pub talk: bool,
+    pub held: bool,
+    pub release_at: Option<Instant>,
 }
 
 pub struct PrismCastNativeApp {
@@ -210,6 +220,10 @@ pub struct PrismCastNativeApp {
 
     rpc_rx: tokio::sync::broadcast::Receiver<RpcEvent>,
     pub bg_tx: Sender<BgUiMsg>,
+    /// Estado do editor de atalhos (Ajustes › Atalhos).
+    pub hotkey_ui: panels::settings_hotkeys::HotkeyEditorState,
+    /// Atalhos "manter pressionado" em andamento, por id do atalho.
+    pub hold_states: HashMap<String, HoldState>,
     bg_rx: Receiver<BgUiMsg>,
 }
 
@@ -334,6 +348,8 @@ impl PrismCastNativeApp {
             multistream: MultistreamEngineStatus::default(),
             recorder: RecorderStatus::default(),
             virtual_cam: VirtualCameraStatus::default(),
+            hotkey_ui: Default::default(),
+            hold_states: HashMap::new(),
             external_ctrl: ExternalControlStatus::default(),
             updater: UpdateStatus::default(),
             audio_levels: HashMap::new(),
@@ -1609,9 +1625,350 @@ impl PrismCastNativeApp {
         }
     }
 
+    /// Executa um atalho disparado (pelo listener global, pela janela ou pelo OBS).
+    pub fn dispatch_hotkey(&mut self, id: &str, pressed: bool) {
+        let Some(binding) = self
+            .settings
+            .hotkeys
+            .entries()
+            .into_iter()
+            .find(|b| b.id == id)
+        else {
+            return;
+        };
+        self.run_hotkey_target(&binding.id, &binding.action, pressed);
+    }
+
+    /// Roteia uma ação de atalho para o mesmo código que os botões usam.
+    pub fn run_hotkey_target(&mut self, id: &str, target: &HotkeyTarget, pressed: bool) {
+        match target {
+            HotkeyTarget::PushToTalk { channel_id } => {
+                self.run_push_hold(id, channel_id, true, pressed);
+                return;
+            }
+            HotkeyTarget::PushToMute { channel_id } => {
+                self.run_push_hold(id, channel_id, false, pressed);
+                return;
+            }
+            _ => {}
+        }
+        // Ações de disparo único só reagem ao pressionar.
+        if !pressed {
+            return;
+        }
+        match target {
+            HotkeyTarget::StartStream => {
+                if !self.multistream.active {
+                    self.toggle_live();
+                }
+            }
+            HotkeyTarget::StopStream => {
+                if self.multistream.active {
+                    self.toggle_live();
+                }
+            }
+            HotkeyTarget::ToggleStream => self.toggle_live(),
+            HotkeyTarget::StartRecording => {
+                if !self.recorder.recording {
+                    self.toggle_recording();
+                }
+            }
+            HotkeyTarget::StopRecording => {
+                if self.recorder.recording {
+                    self.toggle_recording();
+                }
+            }
+            HotkeyTarget::ToggleRecording => self.toggle_recording(),
+            HotkeyTarget::TogglePauseRecording => {
+                if self.recorder.recording {
+                    self.toggle_recording_pause();
+                }
+            }
+            HotkeyTarget::SaveReplay => self.save_replay(),
+            HotkeyTarget::Screenshot => self.take_screenshot(),
+            HotkeyTarget::SwitchScene { scene_id } => self.switch_program_scene(scene_id),
+            HotkeyTarget::SetPreviewScene { scene_id } => {
+                let exists = self
+                    .settings
+                    .scenes
+                    .scenes
+                    .iter()
+                    .any(|s| &s.id == scene_id);
+                if exists && self.settings.scenes.studio_mode {
+                    self.settings.scenes.preview_scene_id = scene_id.clone();
+                    self.persist_scenes();
+                }
+            }
+            HotkeyTarget::Transition => self.transition_to_program(),
+            HotkeyTarget::ToggleStudioMode => {
+                self.apply_palette_action(palette::PaletteAction::ToggleStudioMode)
+            }
+            HotkeyTarget::ToggleSourceVisibility { scene_id, item_id } => {
+                self.set_scene_item_visible(scene_id, item_id, None)
+            }
+            HotkeyTarget::ShowSource { scene_id, item_id } => {
+                self.set_scene_item_visible(scene_id, item_id, Some(true))
+            }
+            HotkeyTarget::HideSource { scene_id, item_id } => {
+                self.set_scene_item_visible(scene_id, item_id, Some(false))
+            }
+            HotkeyTarget::MuteChannel { channel_id } => {
+                self.set_channel_muted(channel_id, Some(true))
+            }
+            HotkeyTarget::UnmuteChannel { channel_id } => {
+                self.set_channel_muted(channel_id, Some(false))
+            }
+            HotkeyTarget::ToggleMuteChannel { channel_id } => {
+                self.set_channel_muted(channel_id, None)
+            }
+            HotkeyTarget::ToggleVirtualCamera => self.toggle_virtual_camera(),
+            HotkeyTarget::ToggleCamera => {
+                self.settings.studio.camera_enabled = !self.settings.studio.camera_enabled;
+                self.persist_studio();
+            }
+            HotkeyTarget::TogglePrivacyShield => {
+                self.apply_palette_action(palette::PaletteAction::TogglePrivacy)
+            }
+            HotkeyTarget::ToggleVerticalPreview => {
+                if self.settings.studio.dual_output_enabled {
+                    self.edit_vertical = !self.edit_vertical;
+                }
+            }
+            HotkeyTarget::PushToTalk { .. } | HotkeyTarget::PushToMute { .. } => {}
+        }
+    }
+
+    /// Define o mudo de um canal (`None` alterna) e persiste só quando muda.
+    fn set_channel_muted(&mut self, channel_id: &str, muted: Option<bool>) {
+        let Some(ch) = self
+            .settings
+            .audio_mixer
+            .channels
+            .iter_mut()
+            .find(|c| c.id == channel_id)
+        else {
+            return;
+        };
+        let next = muted.unwrap_or(!ch.muted);
+        if ch.muted == next {
+            return;
+        }
+        ch.muted = next;
+        self.persist_audio();
+    }
+
+    /// Pressionar para falar (`talk`) ou para silenciar: muda o canal ao apertar e volta 200 ms
+    /// depois de soltar.
+    fn run_push_hold(&mut self, id: &str, channel_id: &str, talk: bool, pressed: bool) {
+        let st = self
+            .hold_states
+            .entry(id.to_string())
+            .or_insert_with(|| HoldState {
+                channel_id: channel_id.to_string(),
+                talk,
+                held: false,
+                release_at: None,
+            });
+        if pressed {
+            st.held = true;
+            st.release_at = None;
+            // Pressionar para falar desmuta; pressionar para silenciar muta.
+            self.set_channel_muted(channel_id, Some(!talk));
+        } else if st.held {
+            st.held = false;
+            st.release_at = Some(Instant::now() + Duration::from_millis(200));
+        }
+    }
+
+    /// Aplica os soltares pendentes (após 200 ms) e mantém o laço de repintura enquanto houver.
+    fn tick_hotkey_holds(&mut self, ctx: &Context) {
+        if self.hold_states.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let due: Vec<String> = self
+            .hold_states
+            .iter()
+            .filter(|(_, s)| !s.held && s.release_at.is_some_and(|t| now >= t))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in due {
+            if let Some(st) = self.hold_states.remove(&key) {
+                // Ao soltar, pressionar para falar volta ao mudo; pressionar para silenciar, ao ativo.
+                self.set_channel_muted(&st.channel_id, Some(st.talk));
+            }
+        }
+        if self.hold_states.values().any(|s| s.release_at.is_some()) {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
+    }
+
+    /// Atalhos de escopo App: só com a janela focada (o `handle_global_shortcuts` já saiu se
+    /// houver campo de texto ou paleta abertos). Escopo Global sem suporte do SO também cai aqui.
+    fn handle_app_hotkeys(&mut self, ctx: &Context) {
+        if self.hotkey_ui.capturing.is_some() {
+            return;
+        }
+        let app_bindings: Vec<(String, crate::hotkeys::ParsedAccelerator)> = self
+            .settings
+            .hotkeys
+            .entries()
+            .into_iter()
+            .filter(|b| {
+                !b.accelerator.trim().is_empty()
+                    && crate::hotkeys::effective_scope(b) == HotkeyScope::App
+            })
+            .filter_map(|b| {
+                let parsed = crate::hotkeys::parse_accelerator(&b.accelerator).ok()?;
+                Some((b.id, parsed))
+            })
+            .collect();
+        for (id, parsed) in app_bindings {
+            let Some(token) = parsed.canonical.rsplit('+').next() else {
+                continue;
+            };
+            let Some(key) = panels::settings_hotkeys::token_to_key(token) else {
+                continue;
+            };
+            let (pressed, released) = ctx.input(|i| {
+                let m = i.modifiers;
+                let mods_ok = m.command == parsed.ctrl
+                    && m.alt == parsed.alt
+                    && m.shift == parsed.shift
+                    && (!parsed.meta || m.mac_cmd);
+                (mods_ok && i.key_pressed(key), i.key_released(key))
+            });
+            if pressed {
+                self.dispatch_hotkey(&id, true);
+            }
+            if released {
+                self.dispatch_hotkey(&id, false);
+            }
+        }
+    }
+
+    fn switch_program_scene(&mut self, scene_id: &str) {
+        if !self.settings.scenes.scenes.iter().any(|s| s.id == scene_id) {
+            return;
+        }
+        self.settings.scenes.active_scene_id = scene_id.to_string();
+        if !self.settings.scenes.studio_mode {
+            self.settings.scenes.preview_scene_id = scene_id.to_string();
+        }
+        self.persist_scenes();
+    }
+
+    /// Mostra ou oculta um item de cena (`None` alterna).
+    fn set_scene_item_visible(&mut self, scene_id: &str, item_id: &str, visible: Option<bool>) {
+        let Some(item) = self
+            .settings
+            .scenes
+            .scenes
+            .iter_mut()
+            .find(|s| s.id == scene_id)
+            .and_then(|s| s.items.iter_mut().find(|i| i.id == item_id))
+        else {
+            return;
+        };
+        item.visible = visible.unwrap_or(!item.visible);
+        self.persist_scenes();
+    }
+
+    fn toggle_virtual_camera(&mut self) {
+        let active = self.virtual_cam.active;
+        let orientation = match self.settings.virtual_camera.orientation {
+            CanvasOrientation::Horizontal => "horizontal",
+            CanvasOrientation::Vertical => "vertical",
+        };
+        let engine = self.engine.clone();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            let res = if active {
+                engine.handle_command("virtual_cam_stop", Value::Null).await
+            } else {
+                engine
+                    .handle_command("virtual_cam_start", json!({ "orientation": orientation }))
+                    .await
+            };
+            if let Ok(st) = serde_json::from_value::<VirtualCameraStatus>(res) {
+                let _ = tx.send(BgUiMsg::VirtualCamStatus(st));
+            }
+        });
+    }
+
+    /// Salva o frame do programa como PNG na pasta de gravação (em segundo plano).
+    fn take_screenshot(&self) {
+        let snap = self
+            .pump
+            .previews
+            .program_h
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|s| s.width > 0 && s.height > 0);
+        let tx = self.bg_tx.clone();
+        let Some(snap) = snap else {
+            let _ = tx.send(BgUiMsg::Toast {
+                message: tr("Nenhum frame do programa disponível.").to_string(),
+                is_error: true,
+            });
+            return;
+        };
+        let dir = self
+            .settings
+            .recording_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| dirs::video_dir().map(|d| d.join("PrismCast")))
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        std::thread::spawn(move || {
+            let result = image::RgbaImage::from_raw(snap.width, snap.height, snap.rgba)
+                .ok_or_else(|| "Frame do programa inválido.".to_string())
+                .and_then(|img| {
+                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                    let path = dir.join(format!("PrismCast-{}.png", now_ms()));
+                    img.save_with_format(&path, image::ImageFormat::Png)
+                        .map_err(|e| e.to_string())?;
+                    Ok(path)
+                });
+            let msg = match result {
+                Ok(path) => BgUiMsg::Toast {
+                    message: crate::native_ui::i18n::pick(
+                        format!("Captura salva: {}", path.display()),
+                        format!("Screenshot saved: {}", path.display()),
+                    ),
+                    is_error: false,
+                },
+                Err(err) => BgUiMsg::Toast {
+                    message: err,
+                    is_error: true,
+                },
+            };
+            let _ = tx.send(msg);
+        });
+    }
+
     fn drain_events(&mut self, ctx: &Context) {
         while let Ok(ev) = self.rpc_rx.try_recv() {
             match ev.event.as_str() {
+                "hotkey:triggered" => {
+                    let id = ev
+                        .payload
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let pressed = ev
+                        .payload
+                        .get("pressed")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    if !id.is_empty() {
+                        self.dispatch_hotkey(&id, pressed);
+                    }
+                }
                 "audio:levels" => {
                     if let Ok(levels) = serde_json::from_value::<Vec<AudioLevelSample>>(ev.payload)
                     {
@@ -1850,6 +2207,7 @@ impl PrismCastNativeApp {
         if self.palette.open || self.picker.open || ctx.egui_wants_keyboard_input() {
             return;
         }
+        self.handle_app_hotkeys(ctx);
         // 1–9 trocam de cena (prévia no Modo Estúdio, programa caso contrário).
         if self.active_tab == NavTab::Studio {
             let digit = ctx.input(|i| {
@@ -1965,6 +2323,7 @@ impl eframe::App for PrismCastNativeApp {
         );
         self.sync_theme(&ctx);
         self.upload_live_previews(&ctx);
+        self.tick_hotkey_holds(&ctx);
         self.handle_global_shortcuts(&ctx);
 
         // Os status chegam por eventos do AppEngine (multistream/recorder/vcam/controle externo/GPU);
