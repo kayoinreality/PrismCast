@@ -150,6 +150,12 @@ impl CommandPalette {
 
     /// Desenha a paleta e devolve a ação escolhida (se houver).
     pub fn show(&mut self, ctx: &Context) -> Option<PaletteAction> {
+        // Fade de entrada/saída: precisa rodar mesmo com a paleta fechada para animar o fechamento.
+        let fade = crate::native_ui::motion::fade_scale_in(
+            ctx,
+            egui::Id::NULL.with("palette_fade"),
+            self.open,
+        );
         if !self.open {
             return None;
         }
@@ -164,8 +170,11 @@ impl CommandPalette {
             .order(egui::Order::Middle)
             .show(ctx, |ui| {
                 let (_, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-                ui.painter()
-                    .rect_filled(screen, 0.0, Color32::from_black_alpha(110));
+                ui.painter().rect_filled(
+                    screen,
+                    0.0,
+                    Color32::from_black_alpha((110.0 * fade) as u8),
+                );
                 if resp.clicked() {
                     close = true;
                 }
@@ -188,8 +197,13 @@ impl CommandPalette {
         let top = screen.top() + screen.height() * 0.16;
         egui::Area::new(egui::Id::unique("palette_panel"))
             .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(screen.center().x - width * 0.5, top))
+            // Desliza ~10 px para o lugar enquanto aparece (sem escala, para manter o texto nítido).
+            .fixed_pos(egui::pos2(
+                screen.center().x - width * 0.5,
+                top + (1.0 - fade) * 10.0,
+            ))
             .show(ctx, |ui| {
+                ui.set_opacity(fade);
                 ui.set_width(width);
                 let bg = ui.painter().add(egui::Shape::Noop);
                 let inner = egui::Frame::NONE

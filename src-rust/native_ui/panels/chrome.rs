@@ -51,12 +51,22 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             ));
                         }
                         ui.add_space(10.0);
-                        theme::paint_tally_pill(
-                            ui,
-                            app.multistream.active,
-                            app.recorder.recording,
-                            live_uptime(app),
-                        );
+                        // Ao iniciar/parar live ou gravação, a pílula e o cronômetro entram com fade.
+                        let now = std::time::Instant::now();
+                        let fade = app
+                            .motion
+                            .live_transition
+                            .progress(now)
+                            .min(app.motion.record_transition.progress(now));
+                        ui.scope(|ui| {
+                            ui.set_opacity(0.35 + 0.65 * fade);
+                            theme::paint_tally_pill(
+                                ui,
+                                app.multistream.active,
+                                app.recorder.recording,
+                                live_uptime(app),
+                            );
+                        });
                         ui.add_space(6.0);
                         let search = theme::button(
                             ui,
@@ -93,6 +103,32 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             };
                             if cta.clicked() {
                                 app.toggle_live();
+                            }
+
+                            // Transição do CTA: brilho pulsante + flash da cor nova que se dissolve.
+                            let now = std::time::Instant::now();
+                            let lt = &app.motion.live_transition;
+                            if lt.is_active(now) {
+                                let glow = lt.pulse(now);
+                                let fade_out = 1.0 - lt.progress(now);
+                                let col = if app.multistream.active {
+                                    theme::TALLY
+                                } else {
+                                    prism.palette.accent
+                                };
+                                let radius = egui::CornerRadius::same(10);
+                                ui.painter().rect_stroke(
+                                    cta.rect.expand(2.0 + glow * 6.0),
+                                    radius,
+                                    egui::Stroke::new(2.0, col.gamma_multiply(0.9 * glow)),
+                                    egui::StrokeKind::Outside,
+                                );
+                                ui.painter().rect_filled(
+                                    cta.rect,
+                                    radius,
+                                    col.gamma_multiply(0.3 * fade_out),
+                                );
+                                ui.ctx().request_repaint();
                             }
 
                             let rec_label = if app.recorder.recording {
@@ -188,9 +224,68 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
 // ------------------------------------------------------------------ Barra de Status
 
+/// Ponto de saúde, nome, kbps e sparkline de um destino na barra de status (durante a live).
+fn paint_destination_health(
+    ui: &mut Ui,
+    app: &PrismCastNativeApp,
+    d: &crate::protocol::DestinationStatus,
+) {
+    let prism = ui.ctx().prism_theme();
+    let name = app
+        .settings
+        .destinations
+        .iter()
+        .find(|x| x.id == d.id)
+        .map(|x| x.name.clone())
+        .unwrap_or_else(|| d.id.clone());
+    use crate::native_ui::motion::{health_level, HealthLevel};
+    let color = match health_level(&d.state, d.error.is_some(), d.bitrate_kbps) {
+        HealthLevel::Good => theme::METER_OK,
+        HealthLevel::Warning => theme::METER_WARN,
+        HealthLevel::Critical => theme::METER_CLIP,
+    };
+    theme::status_dot(ui, color, false);
+    ui.label(theme::text(
+        ui,
+        truncate(&name, 16),
+        11.0,
+        FontWeight::Medium,
+        prism.palette.text_primary,
+    ));
+    ui.label(theme::num_text(
+        ui,
+        format!("{} kbps", d.bitrate_kbps),
+        11.0,
+        FontWeight::Regular,
+        prism.palette.text_secondary,
+    ));
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 14.0), egui::Sense::hover());
+    let pts = crate::native_ui::motion::sparkline_points(&app.motion.history(&d.id), rect);
+    if pts.len() >= 2 {
+        ui.painter()
+            .add(egui::Shape::line(pts, egui::Stroke::new(1.2, color)));
+    }
+    ui.add_space(6.0);
+}
+
 pub(crate) fn show_status_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     if !app.settings.ui_appearance.show_status_bar {
         return;
+    }
+    // Amostras de bitrate por destino para as sparklines (1 Hz); sem live, o histórico é descartado.
+    if app.multistream.active {
+        let samples: Vec<(String, u32)> = app
+            .multistream
+            .destinations
+            .iter()
+            .map(|d| (d.id.clone(), d.bitrate_kbps))
+            .collect();
+        app.motion.record_bitrates(
+            std::time::Instant::now(),
+            samples.iter().map(|(id, k)| (id.as_str(), *k)),
+        );
+    } else {
+        app.motion.clear_history();
     }
     let prism = ui.ctx().prism_theme();
     egui::Panel::bottom("prismcast_status_bar")
@@ -242,21 +337,23 @@ pub(crate) fn show_status_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 );
                 if app.multistream.active {
                     ui.add_space(8.0);
-                    let kbps = if t.encode_bitrate_kbps > 0 {
-                        t.encode_bitrate_kbps
+                    if app.multistream.destinations.is_empty() {
+                        let kbps = if t.encode_bitrate_kbps > 0 {
+                            t.encode_bitrate_kbps
+                        } else {
+                            0
+                        };
+                        theme::stat(
+                            ui,
+                            tr("Bitrate"),
+                            &format!("{kbps} kbps"),
+                            prism.palette.text_secondary,
+                        );
                     } else {
-                        app.multistream
-                            .destinations
-                            .iter()
-                            .map(|d| d.bitrate_kbps)
-                            .sum()
-                    };
-                    theme::stat(
-                        ui,
-                        tr("Bitrate"),
-                        &format!("{kbps} kbps"),
-                        prism.palette.text_secondary,
-                    );
+                        for d in &app.multistream.destinations {
+                            paint_destination_health(ui, app, d);
+                        }
+                    }
                     if t.abr_active {
                         theme::chip(ui, "ABR", prism.palette.accent);
                     }

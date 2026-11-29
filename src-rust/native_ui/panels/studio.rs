@@ -8,6 +8,11 @@ use super::*;
 pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     let prism = ctx.prism_theme();
+    // Modo ao vivo: durante a transmissão só Palco, Cenas e Chat ficam à vista.
+    let focus = app.motion.settings_hidden(
+        app.multistream.active,
+        app.settings.live_mode.hide_settings_when_live,
+    );
 
     // 1. Inspetor à direita (Propriedades / Multichat)
     egui::Panel::right("studio_right_panel")
@@ -26,6 +31,10 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 .padding(Margin::same(12))
                 .min_height((panel_h - 24.0).max(180.0))
                 .show(ui, |ui| {
+                    if focus {
+                        show_chat_panel(app, ui);
+                        return;
+                    }
                     let mut idx = match app.right_tab {
                         RightTab::Properties => 0usize,
                         RightTab::Chat => 1usize,
@@ -82,11 +91,15 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                let cols: [(f32, fn(&mut PrismCastNativeApp, &mut Ui)); 3] = [
-                    (col_scenes_w, show_scenes_dock),
-                    (col_sources_w, show_sources_dock),
-                    (col_mixer_w, show_mixer_dock),
-                ];
+                let cols: Vec<(f32, fn(&mut PrismCastNativeApp, &mut Ui))> = if focus {
+                    vec![(total_w, show_scenes_dock)]
+                } else {
+                    vec![
+                        (col_scenes_w, show_scenes_dock),
+                        (col_sources_w, show_sources_dock),
+                        (col_mixer_w, show_mixer_dock),
+                    ]
+                };
                 for (w, f) in cols {
                     ui.allocate_ui_with_layout(
                         Vec2::new(w, dock_h),
@@ -157,6 +170,32 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // Modo ao vivo: preferência persistida + revelação temporária dos ajustes.
+                    let mut hide = app.settings.live_mode.hide_settings_when_live;
+                    if ui
+                        .checkbox(&mut hide, tr("Ocultar ajustes durante a live"))
+                        .changed()
+                    {
+                        app.settings.live_mode.hide_settings_when_live = hide;
+                        app.persist_settings(
+                            json!({ "liveMode": { "hideSettingsWhenLive": hide } }),
+                        );
+                    }
+                    if app.multistream.active
+                        && app.settings.live_mode.hide_settings_when_live
+                        && theme::button(
+                            ui,
+                            if app.motion.settings_revealed() {
+                                tr("Ocultar ajustes")
+                            } else {
+                                tr("Mostrar ajustes")
+                            },
+                            BtnOpts::new(Btn::Ghost).icon(Icon::Settings).small(),
+                        )
+                        .clicked()
+                    {
+                        app.motion.toggle_settings_reveal();
+                    }
                     if studio_mode
                         && theme::button(
                             ui,

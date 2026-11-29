@@ -177,6 +177,8 @@ pub struct PrismCastNativeApp {
     pub force_close: bool,
 
     pub toast: Option<ToastNotice>,
+    /// Animações de início/fim de live e gravação, sparkline e modo ao vivo.
+    pub motion: motion::MotionState,
     pub start_instant: Instant,
     last_status_poll: Instant,
 
@@ -334,6 +336,7 @@ impl PrismCastNativeApp {
             confirm_quit_open: false,
             force_close: false,
             toast: None,
+            motion: motion::MotionState::default(),
             start_instant: Instant::now(),
             last_status_poll: Instant::now() - Duration::from_secs(5),
             rpc_rx,
@@ -1570,6 +1573,11 @@ impl eframe::App for PrismCastNativeApp {
         }
 
         self.drain_events(&ctx);
+        self.motion.observe_frame(
+            self.multistream.active,
+            self.recorder.recording,
+            Instant::now(),
+        );
         self.sync_theme(&ctx);
         self.upload_live_previews(&ctx);
         self.handle_global_shortcuts(&ctx);

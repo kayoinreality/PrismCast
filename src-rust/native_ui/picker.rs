@@ -130,6 +130,12 @@ impl SourcePickerModal {
 
     /// Renderiza o modal flutuante `egui-prismglass` do seletor e retorna `Some(PickerSelection)` ao confirmar.
     pub fn show(&mut self, ctx: &Context) -> Option<PickerSelection> {
+        // Fade de entrada/saída: precisa rodar mesmo com o modal fechado para animar o fechamento.
+        let fade = crate::native_ui::motion::fade_scale_in(
+            ctx,
+            egui::Id::NULL.with("source_picker_fade"),
+            self.open,
+        );
         if !self.open {
             return None;
         }
@@ -150,7 +156,8 @@ impl SourcePickerModal {
                     ThemeMode::Dark => Color32::from_black_alpha(150),
                     ThemeMode::Light => Color32::from_rgba_unmultiplied(15, 18, 26, 86),
                 };
-                ui.painter().rect_filled(screen_rect, 0.0, scrim);
+                ui.painter()
+                    .rect_filled(screen_rect, 0.0, scrim.gamma_multiply(fade));
                 if resp.clicked() {
                     close_now = true;
                 }
@@ -172,6 +179,7 @@ impl SourcePickerModal {
             .order(egui::Order::Foreground)
             .frame(Frame::NONE.inner_margin(Margin::same(20)))
             .show(ctx, |ui| {
+                ui.set_opacity(fade);
                 // Superfície 3D floating glass (`egui-prismglass`) no fundo do modal
                 let outer_rect = ui.max_rect().expand(20.0);
                 paint_glass_surface(
