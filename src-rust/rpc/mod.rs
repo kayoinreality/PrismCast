@@ -2015,9 +2015,24 @@ impl AppEngine {
                 json!({ "ffmpegFound": res.ffmpeg_found, "encoder": res.encoder })
             }
             "encoder.list" | "encoder_list" => {
-                let mut ms = self.multistream.lock().await;
-                let encoders = ms.available_encoders().await;
-                let detected = ms.detected_encoder().to_string();
+                // A detecção roda fora do lock do multistream: pode levar segundos e não
+                // deve travar a transmissão nem outros comandos.
+                let (cached, bin) = {
+                    let ms = self.multistream.lock().await;
+                    (ms.cached_encoders(), ms.ffmpeg_bin())
+                };
+                let encoders = match cached {
+                    Some(list) => list,
+                    None => {
+                        let found = crate::encoder::probe_available_encoders(&bin).await;
+                        self.multistream
+                            .lock()
+                            .await
+                            .store_available_encoders(&bin, found.clone());
+                        found
+                    }
+                };
+                let detected = self.multistream.lock().await.detected_encoder().to_string();
                 json!({ "ok": true, "encoders": encoders, "detected": detected })
             }
             "multistream.start" | "multistream_start" => {

@@ -379,36 +379,42 @@ pub fn av_encoder_args(
 /// Testa cada encoder de [`ENCODER_CANDIDATES`] codificando 1 frame preto. Retorna os que funcionam,
 /// na ordem da lista. Se o binário não existir, retorna vazio.
 pub async fn probe_available_encoders(ffmpeg_bin: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    for &name in ENCODER_CANDIDATES {
-        let vaapi = name.ends_with("_vaapi");
-        let mut args: Vec<&str> = vec!["-hide_banner", "-loglevel", "error"];
-        if vaapi {
-            args.extend(["-vaapi_device", "/dev/dri/renderD128"]);
-        }
-        args.extend([
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=black:s=320x240:r=30",
-            "-frames:v",
-            "1",
-            "-c:v",
-            name,
-        ]);
-        if vaapi {
-            args.extend(["-vf", "format=nv12,hwupload"]);
-        }
-        args.extend(["-f", "null", "-"]);
-
-        if matches!(
-            run_ffmpeg_probe(ffmpeg_bin, &args, PROBE_TIMEOUT).await,
-            Ok(true)
-        ) {
-            found.push(name.to_string());
+    // Todos os candidatos em paralelo: um driver que trava custa no máximo um PROBE_TIMEOUT.
+    let mut set = tokio::task::JoinSet::new();
+    for (idx, &name) in ENCODER_CANDIDATES.iter().enumerate() {
+        let bin = ffmpeg_bin.to_string();
+        set.spawn(async move {
+            let vaapi = name.ends_with("_vaapi");
+            let mut args: Vec<&str> = vec!["-hide_banner", "-loglevel", "error"];
+            if vaapi {
+                args.extend(["-vaapi_device", "/dev/dri/renderD128"]);
+            }
+            args.extend([
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x240:r=30",
+                "-frames:v",
+                "1",
+                "-c:v",
+                name,
+            ]);
+            if vaapi {
+                args.extend(["-vf", "format=nv12,hwupload"]);
+            }
+            args.extend(["-f", "null", "-"]);
+            let ok = matches!(run_ffmpeg_probe(&bin, &args, PROBE_TIMEOUT).await, Ok(true));
+            (idx, name, ok)
+        });
+    }
+    let mut hits: Vec<(usize, &'static str)> = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok((idx, name, true)) = res {
+            hits.push((idx, name));
         }
     }
-    found
+    hits.sort_by_key(|(idx, _)| *idx);
+    hits.into_iter().map(|(_, name)| name.to_string()).collect()
 }
 
 #[cfg(test)]

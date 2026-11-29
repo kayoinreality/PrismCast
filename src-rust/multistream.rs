@@ -812,16 +812,33 @@ impl MultistreamEngine {
         &self.encoder_settings
     }
 
+    /// Encoders já detectados (cache), sem rodar o FFmpeg.
+    pub fn cached_encoders(&self) -> Option<Vec<String>> {
+        self.available_encoders.clone()
+    }
+
+    /// Binário do FFmpeg em uso (caminho configurado, empacotado ou do PATH).
+    pub fn ffmpeg_bin(&self) -> String {
+        resolve_ffmpeg_bin(self.ffmpeg_path.as_deref())
+    }
+
+    /// Guarda o resultado da detecção, se ainda valer para o mesmo binário do FFmpeg.
+    pub fn store_available_encoders(&mut self, bin: &str, found: Vec<String>) {
+        if !found.is_empty() && self.ffmpeg_bin() == bin {
+            self.available_encoders = Some(found);
+        }
+    }
+
     /// Encoders disponíveis no FFmpeg atual. O teste roda uma vez e fica em cache.
+    /// Quem segura o lock do motor deve preferir `cached_encoders` + `probe_available_encoders`
+    /// fora do lock + `store_available_encoders`, porque a detecção pode levar segundos.
     pub async fn available_encoders(&mut self) -> Vec<String> {
         if let Some(cached) = &self.available_encoders {
             return cached.clone();
         }
-        let bin = resolve_ffmpeg_bin(self.ffmpeg_path.as_deref());
+        let bin = self.ffmpeg_bin();
         let found = probe_available_encoders(&bin).await;
-        if !found.is_empty() {
-            self.available_encoders = Some(found.clone());
-        }
+        self.store_available_encoders(&bin, found.clone());
         found
     }
 
