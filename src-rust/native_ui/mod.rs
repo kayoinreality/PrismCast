@@ -8,8 +8,8 @@
 
 pub mod errors;
 pub mod i18n;
-pub mod motion;
 pub mod icons;
+pub mod motion;
 pub mod palette;
 pub mod panels;
 pub mod picker;
@@ -371,8 +371,7 @@ impl PrismCastNativeApp {
             message: err.title,
             detail: (!err.detail.is_empty()).then_some(err.detail),
             is_error: true,
-            expires_at: Instant::now()
-                + Duration::from_secs(if has_action { 8 } else { 5 }),
+            expires_at: Instant::now() + Duration::from_secs(if has_action { 8 } else { 5 }),
             action_label: err.action.as_ref().map(|a| a.label().to_string()),
             action: err.action,
         });
@@ -852,8 +851,7 @@ impl PrismCastNativeApp {
                 .await;
             let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
             if let Some(st_val) = res.get("status") {
-                if let Ok(st) = serde_json::from_value::<MultistreamEngineStatus>(st_val.clone())
-                {
+                if let Ok(st) = serde_json::from_value::<MultistreamEngineStatus>(st_val.clone()) {
                     let _ = tx.send(BgUiMsg::MultistreamStatus(st));
                 }
             }
@@ -872,10 +870,15 @@ impl PrismCastNativeApp {
 
     pub fn toggle_recording(&mut self) {
         let active = self.recorder.recording;
-        let (cmd, msg) = if active {
-            ("recorder_stop", tr("Gravação salva."))
+        let cmd = if active {
+            "recorder_stop"
         } else {
-            ("recorder_start", tr("Gravação iniciada."))
+            "recorder_start"
+        };
+        let msg = if active {
+            tr("Gravação salva.")
+        } else {
+            tr("Gravação iniciada.")
         };
         // O status atualizado do gravador chega pelo evento "recorder:status".
         self.run_command(cmd, Value::Null, Some(msg.to_string()));

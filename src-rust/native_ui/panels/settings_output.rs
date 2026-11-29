@@ -147,10 +147,8 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             );
             let heights: Vec<u32> = RESOLUTIONS.iter().map(|(_, h)| *h).collect();
             let res_labels: Vec<&str> = RESOLUTIONS.iter().map(|(l, _)| *l).collect();
-            let mut res_idx = nearest_index(
-                &heights,
-                app.settings.quality.max_height.unwrap_or(1080),
-            );
+            let mut res_idx =
+                nearest_index(&heights, app.settings.quality.max_height.unwrap_or(1080));
             if ui
                 .add(GlassSegmented::new(&mut res_idx, &res_labels).height(30.0))
                 .changed()

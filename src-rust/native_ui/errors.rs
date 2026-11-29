@@ -50,7 +50,11 @@ pub fn humanize(raw: &str) -> FriendlyError {
     let lower = trimmed.to_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|n| lower.contains(n));
 
-    if has(&["método desconhecido", "metodo desconhecido", "unknown method"]) {
+    if has(&[
+        "método desconhecido",
+        "metodo desconhecido",
+        "unknown method",
+    ]) {
         return err(
             "Erro interno do aplicativo",
             "Uma ação não foi reconhecida pelo aplicativo. Isso é um defeito interno; por favor, informe-o aos desenvolvedores.",
@@ -59,7 +63,14 @@ pub fn humanize(raw: &str) -> FriendlyError {
     }
 
     let ffmpeg_missing = (has(&["ffmpeg"])
-        && has(&["not found", "notfound", "no such file", "não encontrado", "nao encontrado", "os error 2"]))
+        && has(&[
+            "not found",
+            "notfound",
+            "no such file",
+            "não encontrado",
+            "nao encontrado",
+            "os error 2",
+        ]))
         || (has(&["spawn"]) && has(&["notfound", "not found", "os error 2"]));
     if ffmpeg_missing {
         return err(
@@ -69,7 +80,13 @@ pub fn humanize(raw: &str) -> FriendlyError {
         );
     }
 
-    if has(&["no space left", "disk full", "espaço insuficiente", "espaço em disco", "sem espaço"]) {
+    if has(&[
+        "no space left",
+        "disk full",
+        "espaço insuficiente",
+        "espaço em disco",
+        "sem espaço",
+    ]) {
         return err(
             "Sem espaço em disco",
             "Não há espaço suficiente para gravar. Libere espaço ou escolha outra pasta nas configurações.",
@@ -77,7 +94,13 @@ pub fn humanize(raw: &str) -> FriendlyError {
         );
     }
 
-    if has(&["permission denied", "access is denied", "acesso negado", "permissão negada", "os error 13"]) {
+    if has(&[
+        "permission denied",
+        "access is denied",
+        "acesso negado",
+        "permissão negada",
+        "os error 13",
+    ]) {
         return err(
             "Sem permissão para gravar",
             "O PrismCast não pode gravar nessa pasta. Escolha outra pasta nas configurações.",
@@ -85,7 +108,11 @@ pub fn humanize(raw: &str) -> FriendlyError {
         );
     }
 
-    if has(&["twitch"]) && has(&["login", "entrar", "autoriza", "expir", "recus", "denied", "expired", "token"]) {
+    if has(&["twitch"])
+        && has(&[
+            "login", "entrar", "autoriza", "expir", "recus", "denied", "expired", "token",
+        ])
+    {
         return err(
             "Login na Twitch não concluído",
             "A autorização da Twitch foi recusada ou expirou. Tente entrar novamente.",
@@ -93,7 +120,14 @@ pub fn humanize(raw: &str) -> FriendlyError {
         );
     }
 
-    if has(&["401", "403", "unauthorized", "forbidden", "invalid stream key", "chave inválida"]) {
+    if has(&[
+        "401",
+        "403",
+        "unauthorized",
+        "forbidden",
+        "invalid stream key",
+        "chave inválida",
+    ]) {
         return err(
             "Chave de transmissão recusada",
             "A plataforma recusou a chave de transmissão. Gere uma nova chave no site da plataforma e atualize o destino.",
@@ -109,7 +143,11 @@ pub fn humanize(raw: &str) -> FriendlyError {
         );
     }
 
-    if has(&["connection refused", "recusou a conexão", "conexão recusada"]) {
+    if has(&[
+        "connection refused",
+        "recusou a conexão",
+        "conexão recusada",
+    ]) {
         return err(
             "Servidor recusou a conexão",
             "O servidor de transmissão não aceitou a conexão. Verifique o endereço RTMP do destino.",
@@ -117,7 +155,13 @@ pub fn humanize(raw: &str) -> FriendlyError {
         );
     }
 
-    if has(&["dns", "failed to lookup", "name or service not known", "nodename nor servname", "no such host"]) {
+    if has(&[
+        "dns",
+        "failed to lookup",
+        "name or service not known",
+        "nodename nor servname",
+        "no such host",
+    ]) {
         return err(
             "Endereço do servidor não encontrado",
             "Não foi possível localizar o endereço do servidor de transmissão. Confira o endereço RTMP.",
@@ -125,7 +169,13 @@ pub fn humanize(raw: &str) -> FriendlyError {
         );
     }
 
-    if has(&["offline", "network is unreachable", "no route to host", "sem conexão", "sem internet"]) {
+    if has(&[
+        "offline",
+        "network is unreachable",
+        "no route to host",
+        "sem conexão",
+        "sem internet",
+    ]) {
         return err(
             "Sem conexão com a internet",
             "Verifique sua conexão e tente novamente.",

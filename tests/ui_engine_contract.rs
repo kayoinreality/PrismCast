@@ -71,9 +71,39 @@ fn line_of(src: &str, offset: usize) -> usize {
 /// Aceita o nome como literal logo após o parêntese (mesmo em outra linha) ou como variável
 /// cuja declaração `let x = ...;` anterior contém literais (ex.: `if active { "a" } else { "b" }`).
 /// Variável sem declaração localizável vira erro, para não ser descartada em silêncio.
+///
+/// Também lê `.run_command(...)`, o helper da UI que repassa o nome ao motor e reporta falhas.
+/// Um parâmetro de função repassado adiante (`fn run_command(&self, method: &'static str, …)`)
+/// não é um comando: quem chama o helper é que é verificado.
 fn ui_calls_in_file(path: &Path, unresolved: &mut Vec<String>) -> Vec<UiCall> {
-    const CALL: &str = ".handle_command(";
     let src = read_source(path);
+    let mut calls = Vec::new();
+    for call in [".handle_command(", ".run_command("] {
+        calls.extend(ui_calls_for(&src, path, call, unresolved));
+    }
+    calls
+}
+
+/// Literal com cara de nome de comando (`multistream_start`, `destinations.twitchLogin`).
+fn looks_like_command(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+}
+
+/// `ident` é parâmetro da função que contém `offset` (repasse, não comando literal).
+fn is_forwarded_param(src: &str, offset: usize, ident: &str) -> bool {
+    let Some(fn_pos) = src[..offset].rfind("fn ") else {
+        return false;
+    };
+    let sig_end = src[fn_pos..offset].find('{').map_or(offset, |e| fn_pos + e);
+    src[fn_pos..sig_end].contains(&format!("{ident}:"))
+}
+
+fn ui_calls_for(src: &str, path: &Path, call: &str, unresolved: &mut Vec<String>) -> Vec<UiCall> {
+    let src = src.to_string();
     let rel = path
         .strip_prefix(env!("CARGO_MANIFEST_DIR"))
         .unwrap_or(path)
@@ -82,8 +112,8 @@ fn ui_calls_in_file(path: &Path, unresolved: &mut Vec<String>) -> Vec<UiCall> {
     let mut calls = Vec::new();
     let mut from = 0;
 
-    while let Some(pos) = src[from..].find(CALL) {
-        let arg_start = from + pos + CALL.len();
+    while let Some(pos) = src[from..].find(call) {
+        let arg_start = from + pos + call.len();
         from = arg_start;
         let rest = src[arg_start..].trim_start();
         let offset = src.len() - rest.len();
@@ -105,9 +135,12 @@ fn ui_calls_in_file(path: &Path, unresolved: &mut Vec<String>) -> Vec<UiCall> {
             .iter()
             .filter_map(|pat| src[..offset].rfind(pat.as_str()))
             .max();
+        if !ident.is_empty() && is_forwarded_param(&src, offset, &ident) {
+            continue;
+        }
         let Some(decl) = decl.filter(|_| !ident.is_empty()) else {
             unresolved.push(format!(
-                "{rel}:{}: argumento de handle_command não resolvido (`{}`)",
+                "{rel}:{}: argumento de {call} não resolvido (`{}`)",
                 line_of(&src, offset),
                 rest.lines().next().unwrap_or_default()
             ));
@@ -115,6 +148,9 @@ fn ui_calls_in_file(path: &Path, unresolved: &mut Vec<String>) -> Vec<UiCall> {
         };
         let end = src[decl..].find(';').map_or(src.len(), |e| decl + e);
         for (lit_off, name) in quoted_literals(&src[decl..end]) {
+            if !looks_like_command(name) {
+                continue;
+            }
             calls.push(UiCall {
                 name: name.to_string(),
                 location: format!("{rel}:{}", line_of(&src, decl + lit_off)),
@@ -216,7 +252,9 @@ fn every_ui_command_is_handled_by_engine() {
     for (name, locations) in &commands {
         if !handled.contains(name) {
             for location in locations {
-                missing.push(format!("{location}: comando \"{name}\" não tem braço em handle_command"));
+                missing.push(format!(
+                    "{location}: comando \"{name}\" não tem braço em handle_command"
+                ));
             }
         }
     }

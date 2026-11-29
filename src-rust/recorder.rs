@@ -143,7 +143,9 @@ pub async fn remux_recording(
 
         match cmd.status().await {
             Ok(st) if st.success() => {
-                let valid = fs::metadata(&out_path).map(|m| m.len() > 0).unwrap_or(false);
+                let valid = fs::metadata(&out_path)
+                    .map(|m| m.len() > 0)
+                    .unwrap_or(false);
                 if valid {
                     let _ = fs::remove_file(&webm_path);
                     return Ok(out_path);
@@ -582,9 +584,19 @@ mod tests {
         {
             let webm = dir.join(format!("vp8-{i}.webm"));
             let made = std::process::Command::new("ffmpeg")
-                .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                ])
                 .arg("testsrc=d=1:s=160x120")
-                .args(["-f", "lavfi", "-i", "sine=d=1", "-c:v", "libvpx", "-c:a", "libopus"])
+                .args([
+                    "-f", "lavfi", "-i", "sine=d=1", "-c:v", "libvpx", "-c:a", "libopus",
+                ])
                 .arg(&webm)
                 .status();
             if !matches!(made, Ok(st) if st.success()) {
@@ -594,7 +606,10 @@ mod tests {
             let out = remux_recording(webm.clone(), format, None)
                 .await
                 .expect("VP8 deve converter via re-encode H.264");
-            assert_eq!(out.extension().and_then(|e| e.to_str()), Some(recording_extension(format)));
+            assert_eq!(
+                out.extension().and_then(|e| e.to_str()),
+                Some(recording_extension(format))
+            );
             assert!(fs::metadata(&out).map(|m| m.len() > 0).unwrap_or(false));
             assert!(!webm.exists(), "o .webm deve ser removido após sucesso");
         }

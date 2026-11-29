@@ -322,6 +322,10 @@ pub const EN: &[(&str, &str)] = &[
     ("Animar a luz do fundo", "Animate backdrop light"),
     ("Barra de status com telemetria", "Status bar with telemetry"),
     ("Barra lateral compacta", "Compact sidebar"),
+    // Modo Ao Vivo
+    ("Ocultar ajustes durante a live", "Hide settings while live"),
+    ("Ocultar ajustes", "Hide settings"),
+    ("Mostrar ajustes", "Show settings"),
     ("Desfoque real na GPU", "Real GPU blur"),
 ];
 
