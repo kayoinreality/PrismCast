@@ -17,6 +17,7 @@ mod docks;
 mod inspector;
 mod onboarding;
 mod screens;
+mod settings_output;
 mod studio;
 
 pub(crate) use chrome::{

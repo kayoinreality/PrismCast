@@ -1830,6 +1830,42 @@ impl UiAppearanceSettings {
     }
 }
 
+// ------------------------------------------------------------------ Gravação & Modo Ao Vivo
+
+/// Contêiner final da gravação local (o motor grava WebM e remuxa com o FFmpeg empacotado).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum RecordingFormat {
+    #[default]
+    Mp4,
+    Mkv,
+    Mov,
+    Webm,
+}
+
+/// Ajustes de gravação local (Fase 0/1 do plano de paridade com o OBS).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RecordingSettings {
+    pub format: RecordingFormat,
+}
+
+/// Modo Ao Vivo: foco em troca de cena + chat enquanto a live está no ar.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LiveModeSettings {
+    /// Oculta os painéis de ajuste enquanto alguma transmissão estiver no ar.
+    pub hide_settings_when_live: bool,
+}
+
+impl Default for LiveModeSettings {
+    fn default() -> Self {
+        Self {
+            hide_settings_when_live: true,
+        }
+    }
+}
+
 // ------------------------------------------------------------------ Preferências Globais (AppSettings Schema v3)
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1865,6 +1901,8 @@ pub struct AppSettings {
     pub ui_appearance: UiAppearanceSettings,
     /// Assistente de primeiro uso (tela → microfone → destino) já concluído ou pulado.
     pub onboarding_completed: bool,
+    pub recording: RecordingSettings,
+    pub live_mode: LiveModeSettings,
 }
 
 impl Default for AppSettings {
@@ -1902,6 +1940,8 @@ impl Default for AppSettings {
             updater: UpdaterSettings::default(),
             ui_appearance: UiAppearanceSettings::default(),
             onboarding_completed: false,
+            recording: RecordingSettings::default(),
+            live_mode: LiveModeSettings::default(),
         }
     }
 }

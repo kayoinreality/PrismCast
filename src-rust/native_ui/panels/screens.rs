@@ -92,8 +92,8 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                                     app.rt.spawn(async move {
                                         let res = engine
                                             .handle_command(
-                                                "dest_twitch_start",
-                                                json!({ "destinationId": "twitch" }),
+                                                "dest_twitch_login",
+                                                json!({ "id": "twitch-main" }),
                                             )
                                             .await;
                                         if let Ok(st) =
@@ -711,6 +711,8 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     .color(prism.palette.text_secondary),
                 );
                 ui.add_space(14.0);
+
+                super::settings_output::show_output_settings(app, ui);
 
                 // 0. Aparência: galeria de temas Prism / clássicos, cor de destaque e material
                 GlassCard::new()

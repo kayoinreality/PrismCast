@@ -6,7 +6,9 @@
 //! - Visual inspirado diretamente na landing page GitHub Pages (carbono fosco, vermilion tally,
 //!   feixes espectrais do prisma e painéis translúcidos glassmorphism).
 
+pub mod errors;
 pub mod i18n;
+pub mod motion;
 pub mod icons;
 pub mod palette;
 pub mod panels;
