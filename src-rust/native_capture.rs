@@ -202,7 +202,8 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
 
         for scene in &scenes {
             for item in &scene.items {
-                if !item.visible {
+                // Visibilidade efetiva: um grupo oculto também desliga a captura dos membros.
+                if !crate::scene_groups::effective_visible(scene, item) {
                     continue;
                 }
                 match item.source_type {
@@ -256,30 +257,30 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
         // 1b. Fontes de arquivo (MediaSource), slideshow e texto: publicam quadros e áudio próprios.
         let media_targets: Vec<MediaTarget<'_>> = scenes
             .iter()
-            .flat_map(|sc| sc.items.iter())
-            .filter(|it| {
+            .flat_map(|sc| sc.items.iter().map(move |it| (sc, it)))
+            .filter(|(_, it)| {
                 matches!(
                     it.source_type,
                     SourceType::MediaSource | SourceType::ImageSlideshow | SourceType::TextSource
                 )
             })
-            .map(|it| MediaTarget {
+            .map(|(sc, it)| MediaTarget {
                 id: &it.id,
                 source_type: it.source_type,
                 settings: &it.settings,
-                visible: it.visible,
+                visible: crate::scene_groups::effective_visible(sc, it),
             })
             .collect();
         active_keys.extend(media.tick(&media_targets, &engine.capture, &engine.audio_mixer, ts_ms));
         // Fontes de texto: renderizam só quando o estilo ou o texto do arquivo mudam.
         let text_targets: Vec<TextTarget<'_>> = scenes
             .iter()
-            .flat_map(|sc| sc.items.iter())
-            .filter(|it| it.source_type == SourceType::TextSource)
-            .map(|it| TextTarget {
+            .flat_map(|sc| sc.items.iter().map(move |it| (sc, it)))
+            .filter(|(_, it)| it.source_type == SourceType::TextSource)
+            .map(|(sc, it)| TextTarget {
                 id: &it.id,
                 settings: &it.settings,
-                visible: it.visible,
+                visible: crate::scene_groups::effective_visible(sc, it),
                 file_text: media.text_for_item(&it.id),
             })
             .collect();
@@ -288,7 +289,9 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
         // Quadros filtrados (um por item com filtros ativos) também sobrevivem ao prune.
         for scene in &scenes {
             for item in &scene.items {
-                if item.visible && crate::video_filters::has_active_filters(&item.video_filters) {
+                if crate::scene_groups::effective_visible(scene, item)
+                    && crate::video_filters::has_active_filters(&item.video_filters)
+                {
                     active_keys.insert(crate::video_filters::filtered_key(&item.id));
                 }
             }
@@ -367,7 +370,9 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
         video_fx.begin_tick();
         for scene in &scenes {
             for item in &scene.items {
-                if !item.visible || !crate::video_filters::has_active_filters(&item.video_filters) {
+                if !crate::scene_groups::effective_visible(scene, item)
+                    || !crate::video_filters::has_active_filters(&item.video_filters)
+                {
                     continue;
                 }
                 let Some(src_key) = capture_key_for_item(item) else {
