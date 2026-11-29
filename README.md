@@ -2,13 +2,20 @@
   <img src="build/icon.svg" alt="PrismCast Studio" width="64" height="64" />
 </p>
 
-# PrismCast Studio (`v3.3.1`)
+# PrismCast Studio (`v4.0.0`)
 
 Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 30`)** para **Windows e Linux** — **sem Tauri, sem WebView2, sem Electron e sem popups de navegador**. Monta cenas com captura nativa direta de telas, janelas e imagens em saída dupla (**16:9 + 9:16**), transmite simultaneamente para **Twitch, YouTube, Kick, TikTok e RTMP/RTMPS próprio** com controle dinâmico de bitrate (ABR), compartilha a tela em **LAN P2P de baixíssima latência** e entrega recursos de produção profissional — GPU zero-copy, isolamento de áudio por aplicativo, plugins VST3/CLAP, câmera virtual nativa, transições personalizadas e servidor `obs-websocket` v5 para Stream Deck.
 
 ---
 
 ![PrismCast Studio v3.2 — tema Prism Carbon](docs/screenshots/studio-prism-carbon.png)
+
+## O que mudou na `v4.0.0`
+
+- **Paridade com o OBS, com UX própria**: encoders de CPU e GPU (H.264, HEVC, AV1), CBR/VBR/CQP, gravação nativa em MP4/MKV/MOV com divisão, pausa e 6 faixas de áudio; destinos SRT, RIST, WHIP e HLS.
+- **Vídeo e fontes**: resolução base/saída, FPS fracionário, mídia, slideshow, texto, cena como fonte, grupos, rotação, 7 modos de mesclagem e 8 filtros por fonte; projetores, Multiview e Estatísticas.
+- **Fluxo de trabalho**: atalhos para qualquer ação (até minimizado), perfis e coleções de cenas, importar do OBS, assistente de configuração, desfazer/refazer e painéis reorganizáveis.
+- **Ecossistema**: plugins WASM isolados, scripts em Rhai e NDI.
 
 ## O que mudou na `v3.3.1`
 
