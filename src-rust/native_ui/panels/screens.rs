@@ -92,11 +92,15 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                                     app.rt.spawn(async move {
                                         let res = engine
                                             .handle_command(
-                                                "dest_twitch_start",
-                                                json!({ "destinationId": "twitch" }),
+                                                "dest_twitch_login",
+                                                json!({ "id": "twitch-main" }),
                                             )
                                             .await;
-                                        if let Ok(st) =
+                                        if let Some(err) =
+                                            crate::native_ui::errors::check_response(&res)
+                                        {
+                                            let _ = tx.send(BgUiMsg::Error(err));
+                                        } else if let Ok(st) =
                                             serde_json::from_value::<TwitchLoginState>(res)
                                         {
                                             let _ = tx.send(BgUiMsg::TwitchLogin(st));
@@ -154,6 +158,11 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                                 }
                                 platform_mark(ui, dest.platform);
                                 ui.label(theme::text(ui, &dest.name, 15.0, FontWeight::Semibold, prism.palette.text_primary));
+                                if dest.platform == PlatformId::Custom {
+                                    if let Some(proto) = crate::multistream::destination_protocol_badge(&dest.server) {
+                                        ui.add(GlassBadge::new(proto).variant(BadgeVariant::Neutral));
+                                    }
+                                }
                                 ui.add_space(6.0);
                                 let mut orient_idx = usize::from(dest.orientation == CanvasOrientation::Vertical);
                                 if ui
@@ -711,6 +720,18 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     .color(prism.palette.text_secondary),
                 );
                 ui.add_space(14.0);
+                super::autoconfig::show_settings_tools_card(app, ui);
+                ui.add_space(14.0);
+
+                super::settings_video::show_video_settings(app, ui);
+                super::settings_audio::show_audio_settings(app, ui);
+                super::settings_output::show_output_settings(app, ui);
+                super::settings_ndi::show_ndi_settings(app, ui);
+                super::settings_network::show_network_settings(app, ui);
+                super::settings_hotkeys::show_hotkeys_settings(app, ui);
+                super::settings_scripts::show_scripts_settings(app, ui);
+                super::settings_plugins::show_plugins_settings(app, ui);
+                super::show_obs_import_card(app, ui);
 
                 // 0. Aparência: galeria de temas Prism / clássicos, cor de destaque e material
                 GlassCard::new()
@@ -727,9 +748,12 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 if theme::button(ui, tr("Restaurar padrão"), BtnOpts::new(Btn::Ghost).icon(Icon::Undo).small())
                                     .clicked()
                                 {
+                                    // Restaura só a aparência: a barra lateral e o layout dos painéis ficam como estão.
                                     let keep_collapsed = app.settings.ui_appearance.sidebar_collapsed;
+                                    let keep_docks = app.settings.ui_appearance.dock_layout.clone();
                                     app.settings.ui_appearance = UiAppearanceSettings {
                                         sidebar_collapsed: keep_collapsed,
+                                        dock_layout: keep_docks,
                                         ..Default::default()
                                     };
                                     app_dirty = true;

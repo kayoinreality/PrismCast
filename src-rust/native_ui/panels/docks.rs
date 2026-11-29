@@ -2,8 +2,93 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::native_ui::layout::{self, DockAction, DockArea, DockDrag};
+use crate::native_ui::GroupAction;
+use crate::protocol::{DockId, SceneGroup};
+use egui::{Color32, Sense};
 
 // ------------------------------------------------------------------ Dock: Cenas
+
+/// Alça de arraste e menu ⋯ do cabeçalho de um dock (também usados pela barra lateral).
+///
+/// Arrastar a alça move o dock para a faixa inferior ou para a barra lateral (soltar sobre a
+/// área destacada). O menu tem as mesmas ações em forma de lista.
+pub(crate) fn dock_actions(app: &mut PrismCastNativeApp, ui: &mut Ui, id: DockId) {
+    let ctx = ui.ctx().clone();
+    let prism = ctx.prism_theme();
+    let color = prism.palette.text_muted;
+
+    // Layout direita-para-esquerda: o menu é o item mais à direita, a alça fica à esquerda dele.
+    let menu = ui.allocate_response(Vec2::new(22.0, 22.0), Sense::click());
+    paint_grip(ui, menu.rect, color, 1, 3, 2.0);
+    let menu = menu.on_hover_text(tr("Opções do dock"));
+    let layout = app.settings.ui_appearance.dock_layout.clone();
+    let mut action: Option<DockAction> = None;
+    egui::Popup::menu(&menu).show(|ui| {
+        ui.set_min_width(210.0);
+        let (area_label, target) = match layout.area_of(id) {
+            Some(DockArea::Bottom) => (tr("Mover para a barra lateral"), DockArea::Right),
+            _ => (tr("Mover para o dock inferior"), DockArea::Bottom),
+        };
+        if layout.area_of(id).is_some() && menu_entry(ui, Icon::Swap, area_label) {
+            action = Some(DockAction::ToArea(target));
+        }
+        let list = match layout.area_of(id) {
+            Some(DockArea::Bottom) => &layout.bottom,
+            _ => &layout.right,
+        };
+        let pos = list.iter().position(|d| *d == id).unwrap_or(0);
+        if pos > 0 && menu_entry(ui, Icon::ChevronLeft, tr("Mover para a esquerda")) {
+            action = Some(DockAction::Order(-1));
+        }
+        if pos + 1 < list.len() && menu_entry(ui, Icon::ChevronRight, tr("Mover para a direita")) {
+            action = Some(DockAction::Order(1));
+        }
+        if menu_entry(ui, Icon::EyeOff, tr("Ocultar")) {
+            action = Some(DockAction::Hide);
+        }
+    });
+    if let Some(a) = action {
+        app.settings.ui_appearance.dock_layout.apply(id, a);
+        app.persist_appearance();
+    }
+
+    // Alça de arraste: o estado fica em `layout::drag_*` e é resolvido ao soltar (em studio.rs).
+    let grip = ui.allocate_response(Vec2::new(14.0, 22.0), Sense::drag());
+    paint_grip(ui, grip.rect, color, 2, 3, 1.6);
+    let grip = grip
+        .on_hover_cursor(egui::CursorIcon::Grab)
+        .on_hover_text(tr("Arraste para mover o dock"));
+    if grip.drag_started() {
+        layout::drag_set(
+            &ctx,
+            Some(DockDrag {
+                id,
+                pos: ctx.input(|i| i.pointer.latest_pos()),
+            }),
+        );
+    } else if grip.dragged() {
+        if let Some(mut drag) = layout::drag_get(&ctx).filter(|d| d.id == id) {
+            drag.pos = ctx.input(|i| i.pointer.latest_pos());
+            layout::drag_set(&ctx, Some(drag));
+        }
+    }
+}
+
+/// Pontos de uma alça (cols x rows), centrados em `rect`.
+fn paint_grip(ui: &Ui, rect: egui::Rect, color: Color32, cols: usize, rows: usize, r: f32) {
+    let painter = ui.painter();
+    let gap = 4.0;
+    let total_w = gap * (cols as f32 - 1.0).max(0.0);
+    let total_h = gap * (rows as f32 - 1.0);
+    let origin = rect.center() - Vec2::new(total_w / 2.0, total_h / 2.0);
+    for c in 0..cols {
+        for rr in 0..rows {
+            let p = origin + Vec2::new(c as f32 * gap, rr as f32 * gap);
+            painter.circle_filled(p, r, color);
+        }
+    }
+}
 
 pub(crate) fn transition_combo(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     egui::ComboBox::from_id_salt("transition_combo")
@@ -38,6 +123,7 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let n = app.settings.scenes.scenes.len();
 
     theme::dock_header(ui, tr("Cenas"), Some(n), &prism, |ui| {
+        dock_actions(app, ui, DockId::Scenes);
         if theme::icon_button(ui, Icon::Plus, tr("Nova cena")).clicked() {
             app.adding_scene = true;
             app.new_scene_name = crate::native_ui::i18n::pick(
@@ -53,6 +139,7 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
     let mut select_scene: Option<String> = None;
     let mut delete_scene: Option<String> = None;
+    let mut duplicate_scene: Option<String> = None;
     let mut start_rename: Option<(String, String)> = None;
     let mut scene_move: Option<(usize, usize)> = None;
     let mut commit_rename = false;
@@ -130,6 +217,12 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         });
                     });
                 reorder.track(idx, &resp);
+                resp.context_menu(|ui| {
+                    if ui.button(tr("Duplicar cena")).clicked() {
+                        duplicate_scene = Some(scene.id.clone());
+                        ui.close();
+                    }
+                });
                 if resp.clicked() {
                     select_scene = Some(scene.id.clone());
                 }
@@ -172,6 +265,7 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             items: Vec::new(),
                             created_at: crate::native_ui::now_ms(),
                             transition_override: None,
+                            groups: Vec::new(),
                         });
                         if studio_mode {
                             app.settings.scenes.preview_scene_id = new_id;
@@ -217,6 +311,10 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         app.select_scene(id);
     }
 
+    if let Some(id) = duplicate_scene {
+        duplicate_scene_in_place(app, &id);
+    }
+
     if let Some(id) = delete_scene {
         app.push_undo();
         app.settings.scenes.scenes.retain(|s| s.id != id);
@@ -255,12 +353,41 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
 // ------------------------------------------------------------------ Dock: Fontes
 
+/// Linha da lista de fontes: cabeçalho de grupo ou item (com recuo quando pertence a um grupo aberto).
+enum SourceRow {
+    Group(SceneGroup),
+    Item { idx: usize, indent: bool },
+}
+
+/// Cópia profunda da cena `id` logo após a original: ids novos para a cena e os itens, e
+/// grupos reassociados (`remap_for_duplicate`). A cópia não fica ativa.
+fn duplicate_scene_in_place(app: &mut PrismCastNativeApp, id: &str) {
+    let Some(pos) = app.settings.scenes.scenes.iter().position(|s| s.id == id) else {
+        return;
+    };
+    app.push_undo();
+    let mut copy = app.settings.scenes.scenes[pos].clone();
+    copy.id = format!("scene-{}", Uuid::new_v4());
+    copy.name = crate::native_ui::i18n::pick(
+        format!("{} (cópia)", copy.name),
+        format!("{} (copy)", copy.name),
+    );
+    copy.created_at = crate::native_ui::now_ms();
+    for item in &mut copy.items {
+        item.id = format!("item-{}", Uuid::new_v4());
+    }
+    crate::scene_groups::remap_for_duplicate(&mut copy);
+    app.settings.scenes.scenes.insert(pos + 1, copy);
+    app.persist_scenes();
+}
+
 pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
     let count = app.editing_scene().map(|s| s.items.len()).unwrap_or(0);
 
     let mut open_add_menu = None;
     theme::dock_header(ui, tr("Fontes"), Some(count), &prism, |ui| {
+        dock_actions(app, ui, DockId::Sources);
         let r = theme::icon_button(ui, Icon::Plus, tr("Adicionar fonte"));
         open_add_menu = Some(r);
     });
@@ -271,21 +398,66 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         });
     }
 
-    let items_snapshot: Vec<SceneItem> = app
+    let (items_snapshot, groups): (Vec<SceneItem>, Vec<SceneGroup>) = app
         .editing_scene()
         .map(|sc| {
             let mut v = sc.items.clone();
             v.sort_by_key(|it| std::cmp::Reverse(it.transform.z_index));
-            v
+            (v, sc.groups.clone())
         })
         .unwrap_or_default();
+    let group_of = |it: &SceneItem| -> Option<SceneGroup> {
+        let gid = it.group_id.as_deref()?;
+        groups.iter().find(|g| g.id == gid).cloned()
+    };
 
-    let mut select_id: Option<String> = None;
+    // Ordem de exibição: itens soltos e grupos (no lugar do membro mais alto); membros sob o cabeçalho.
+    let mut rows: Vec<SourceRow> = Vec::new();
+    let mut emitted: Vec<String> = Vec::new();
+    for (idx, it) in items_snapshot.iter().enumerate() {
+        match group_of(it) {
+            None => rows.push(SourceRow::Item { idx, indent: false }),
+            Some(g) => {
+                if !emitted.contains(&g.id) {
+                    emitted.push(g.id.clone());
+                    let collapsed = g.collapsed;
+                    let gid = g.id.clone();
+                    rows.push(SourceRow::Group(g));
+                    if !collapsed {
+                        for (j, m) in items_snapshot.iter().enumerate() {
+                            if m.group_id.as_deref() == Some(gid.as_str()) {
+                                rows.push(SourceRow::Item {
+                                    idx: j,
+                                    indent: true,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let selection = app.effective_selection();
+    let members_of = |gid: &str| -> Vec<String> {
+        items_snapshot
+            .iter()
+            .filter(|m| m.group_id.as_deref() == Some(gid))
+            .map(|m| m.id.clone())
+            .collect()
+    };
+    let mut select_id: Option<(String, egui::Modifiers)> = None;
     let mut toggle_vis: Option<String> = None;
     let mut toggle_lock: Option<String> = None;
     let mut remove_id: Option<String> = None;
     let mut move_delta: Option<(String, i32)> = None;
     let mut source_move: Option<(usize, usize)> = None;
+    let mut group_actions: Vec<GroupAction> = Vec::new();
+    let mut begin_rename: Option<(String, String)> = None;
+    let mut ask_delete: Option<String> = None;
+    let mut rename_commit = false;
+    // Ids dos itens (linhas arrastáveis) na ordem exibida.
+    let mut item_rows: Vec<String> = Vec::new();
 
     egui::ScrollArea::vertical()
         .id_salt("sources_scroll")
@@ -302,8 +474,116 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 );
             }
             let mut reorder = theme::ReorderList::default();
-            for (idx, item) in items_snapshot.iter().enumerate() {
-                let selected = app.selected_item_id.as_deref() == Some(item.id.as_str());
+            for row in rows {
+                let (idx, indent) = match row {
+                    SourceRow::Group(g) => {
+                        let members = members_of(&g.id);
+                        let group_selected =
+                            !members.is_empty() && members.iter().all(|m| selection.contains(m));
+                        let renaming = app
+                            .renaming_group
+                            .as_ref()
+                            .is_some_and(|(id, _)| *id == g.id);
+                        let resp = theme::list_row(
+                            ui,
+                            group_selected,
+                            30.0,
+                            Some(prism.palette.accent),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let chev = if g.collapsed {
+                                    Icon::ChevronRight
+                                } else {
+                                    Icon::ChevronDown
+                                };
+                                if theme::icon_button(ui, chev, tr("Expandir / recolher")).clicked()
+                                {
+                                    group_actions.push(GroupAction::ToggleCollapsed(g.id.clone()));
+                                }
+                                let col = if !g.visible {
+                                    prism.palette.text_muted
+                                } else {
+                                    prism.palette.text_secondary
+                                };
+                                theme::icon(ui, Icon::Folder, 15.0, col);
+                                if renaming {
+                                    if let Some((_, buf)) = app.renaming_group.as_mut() {
+                                        let r = ui.add(
+                                            egui::TextEdit::singleline(buf)
+                                                .desired_width(ui.available_width() - 96.0),
+                                        );
+                                        r.request_focus();
+                                        if r.lost_focus() {
+                                            rename_commit = true;
+                                        }
+                                    }
+                                } else {
+                                    ui.label(theme::text(
+                                        ui,
+                                        format!("{} ({})", truncate(&g.name, 18), members.len()),
+                                        12.5,
+                                        if group_selected {
+                                            FontWeight::Medium
+                                        } else {
+                                            FontWeight::Regular
+                                        },
+                                        if !g.visible {
+                                            prism.palette.text_muted
+                                        } else {
+                                            prism.palette.text_primary
+                                        },
+                                    ));
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    if theme::icon_button(
+                                        ui,
+                                        if g.locked { Icon::Lock } else { Icon::Unlock },
+                                        tr("Travar / destravar grupo"),
+                                    )
+                                    .clicked()
+                                    {
+                                        group_actions.push(GroupAction::ToggleLock(g.id.clone()));
+                                    }
+                                    if theme::icon_button(
+                                        ui,
+                                        if g.visible { Icon::Eye } else { Icon::EyeOff },
+                                        tr("Mostrar / ocultar grupo"),
+                                    )
+                                    .clicked()
+                                    {
+                                        group_actions
+                                            .push(GroupAction::ToggleVisible(g.id.clone()));
+                                    }
+                                });
+                            },
+                        );
+                        if resp.clicked() {
+                            group_actions.push(GroupAction::SelectMembers(g.id.clone()));
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button(tr("Renomear grupo")).clicked() {
+                                begin_rename = Some((g.id.clone(), g.name.clone()));
+                                ui.close();
+                            }
+                            if ui.button(tr("Desagrupar")).clicked() {
+                                group_actions.push(GroupAction::Ungroup(g.id.clone()));
+                                ui.close();
+                            }
+                            if ui.button(tr("Remover grupo")).clicked() {
+                                ask_delete = Some(g.id.clone());
+                                ui.close();
+                            }
+                        });
+                        resp.on_hover_text(tr("Clique para selecionar os membros do grupo"));
+                        continue;
+                    }
+                    SourceRow::Item { idx, indent } => (idx, indent),
+                };
+
+                let item = &items_snapshot[idx];
+                let selected = selection.contains(&item.id);
+                let item_group = group_of(item);
                 let status = capture_key_for_item(item)
                     .and_then(|k| app.capture_statuses.get(&k))
                     .copied();
@@ -311,9 +591,13 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     item.source_type,
                     SourceType::ScreenCapture | SourceType::WindowCapture
                 );
+                item_rows.push(item.id.clone());
 
                 let resp = theme::list_row(ui, selected, 32.0, Some(prism.palette.accent), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
+                    if indent {
+                        ui.add_space(16.0);
+                    }
                     let icon_col = if !item.visible {
                         prism.palette.text_muted
                     } else if selected {
@@ -395,10 +679,40 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         }
                     });
                 });
-                reorder.track(idx, &resp);
+                reorder.track(item_rows.len() - 1, &resp);
                 if resp.clicked() {
-                    select_id = Some(item.id.clone());
+                    select_id = Some((item.id.clone(), ui.input(|i| i.modifiers)));
                 }
+                resp.context_menu(|ui| {
+                    if selection.len() >= 2 && ui.button(tr("Agrupar itens selecionados")).clicked()
+                    {
+                        group_actions.push(GroupAction::Create(selection.clone()));
+                        ui.close();
+                    }
+                    if !groups.is_empty() {
+                        ui.menu_button(tr("Mover para o grupo"), |ui| {
+                            for g in &groups {
+                                if item_group.as_ref().is_some_and(|cur| cur.id == g.id) {
+                                    continue;
+                                }
+                                if ui.button(truncate(&g.name, 24)).clicked() {
+                                    group_actions.push(GroupAction::SetItemGroup {
+                                        item_id: item.id.clone(),
+                                        group_id: Some(g.id.clone()),
+                                    });
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                    if item_group.is_some() && ui.button(tr("Remover do grupo")).clicked() {
+                        group_actions.push(GroupAction::SetItemGroup {
+                            item_id: item.id.clone(),
+                            group_id: None,
+                        });
+                        ui.close();
+                    }
+                });
                 resp.on_hover_text(format!(
                     "{} · arraste para mudar a camada",
                     source_type_badge(item.source_type)
@@ -408,23 +722,71 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         });
 
     if let Some((from, to)) = source_move {
-        // A lista exibe a camada mais alta primeiro: reatribui z-index pela nova ordem.
-        let mut order: Vec<String> = items_snapshot.iter().map(|i| i.id.clone()).collect();
-        theme::move_item(&mut order, from, to);
-        app.push_undo();
-        if let Some(sc) = app.editing_scene_mut() {
-            let n = order.len() as i32;
-            for (pos, id) in order.iter().enumerate() {
-                if let Some(it) = sc.items.iter_mut().find(|i| &i.id == id) {
-                    it.transform.z_index = n - 1 - pos as i32;
-                    it.vertical_transform.z_index = n - 1 - pos as i32;
+        // `from`/`to` são índices entre as linhas de itens exibidas (após remover `from`, como `move_item`).
+        // O item é reposicionado na lista visível; na ordem completa ele entra antes do vizinho que
+        // passou a seguí-lo, mantendo os itens ocultos pelo recolhimento de grupos no lugar.
+        if from < item_rows.len() {
+            let moved = item_rows[from].clone();
+            let mut visible_after = item_rows.clone();
+            theme::move_item(&mut visible_after, from, to);
+            let mut order: Vec<String> = items_snapshot.iter().map(|i| i.id.clone()).collect();
+            order.retain(|i| *i != moved);
+            let mpos = visible_after.iter().position(|i| *i == moved).unwrap_or(0);
+            let insert_at = if let Some(next) = visible_after.get(mpos + 1) {
+                order.iter().position(|i| i == next).unwrap_or(order.len())
+            } else if mpos > 0 {
+                let prev = &visible_after[mpos - 1];
+                order
+                    .iter()
+                    .position(|i| i == prev)
+                    .map_or(order.len(), |p| p + 1)
+            } else {
+                order.len()
+            };
+            order.insert(insert_at.min(order.len()), moved);
+            app.push_undo();
+            if let Some(sc) = app.editing_scene_mut() {
+                let n = order.len() as i32;
+                for (pos, id) in order.iter().enumerate() {
+                    if let Some(it) = sc.items.iter_mut().find(|i| &i.id == id) {
+                        it.transform.z_index = n - 1 - pos as i32;
+                        it.vertical_transform.z_index = n - 1 - pos as i32;
+                    }
                 }
             }
+            app.persist_scenes();
         }
-        app.persist_scenes();
     }
-    if let Some(id) = select_id {
-        app.selected_item_id = Some(id);
+    if let Some((id, mods)) = select_id {
+        // Ctrl/Cmd alterna o item na seleção; Shift seleciona do item de referência até ele.
+        let mut sel = app.effective_selection();
+        if mods.command {
+            if let Some(p) = sel.iter().position(|i| *i == id) {
+                sel.remove(p);
+            } else {
+                sel.push(id.clone());
+            }
+            let primary = if sel.contains(&id) {
+                Some(id.clone())
+            } else {
+                sel.last().cloned()
+            };
+            app.set_selection(sel, primary);
+        } else if mods.shift && app.selected_item_id.is_some() {
+            let anchor = app.selected_item_id.clone().unwrap_or_default();
+            match (
+                item_rows.iter().position(|i| *i == anchor),
+                item_rows.iter().position(|i| *i == id),
+            ) {
+                (Some(a), Some(b)) => {
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    app.set_selection(item_rows[lo..=hi].to_vec(), Some(id));
+                }
+                _ => app.set_selection(vec![id.clone()], Some(id)),
+            }
+        } else {
+            app.set_selection(vec![id.clone()], Some(id));
+        }
         app.right_tab = RightTab::Properties;
     }
     if let Some(id) = toggle_vis {
@@ -451,6 +813,66 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             }
         }
         app.persist_scenes();
+    }
+    if let Some((gid, name)) = begin_rename {
+        app.renaming_group = Some((gid, name));
+    }
+    if rename_commit {
+        if let Some((gid, name)) = app.renaming_group.take() {
+            group_actions.push(GroupAction::Rename {
+                group_id: gid,
+                name,
+            });
+        }
+    }
+    if let Some(gid) = ask_delete {
+        app.pending_group_delete = Some(gid);
+    }
+    app.apply_group_actions(group_actions);
+
+    // Confirmação ao remover grupo: remover os membros também, só desagrupar ou cancelar.
+    if let Some(gid) = app.pending_group_delete.clone() {
+        let name = groups
+            .iter()
+            .find(|g| g.id == gid)
+            .map(|g| g.name.clone())
+            .unwrap_or_default();
+        let mut open = true;
+        // `None` = cancelar; `Some(b)` = remover o grupo (com `b` para os membros).
+        let mut decision: Option<Option<bool>> = None;
+        egui::Window::new(tr("Remover grupo"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut open)
+            .show(ui.ctx(), |ui| {
+                ui.label(format!("“{name}”"));
+                ui.label(tr("Os itens do grupo devem ser removidos também?"));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(tr("Só desagrupar")).clicked() {
+                        decision = Some(Some(false));
+                    }
+                    if ui.button(tr("Remover itens também")).clicked() {
+                        decision = Some(Some(true));
+                    }
+                    if ui.button(tr("Cancelar")).clicked() {
+                        decision = Some(None);
+                    }
+                });
+            });
+        match decision {
+            Some(Some(delete_members)) => {
+                app.pending_group_delete = None;
+                app.apply_group_actions(vec![GroupAction::Delete {
+                    group_id: gid,
+                    delete_members,
+                }]);
+            }
+            Some(None) => app.pending_group_delete = None,
+            None if !open => app.pending_group_delete = None,
+            None => {}
+        }
     }
 
     // Rodapé: atalhos de captura nativa
@@ -530,12 +952,29 @@ pub(crate) fn add_source_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         app.add_simple_source(SourceType::TextSource);
         close = true;
     }
+    super::settings_plugins::plugin_source_menu(app, ui);
     if menu_entry(ui, Icon::Globe, tr("Widget HTML / URL")) {
         app.add_simple_source(SourceType::BrowserSource);
         close = true;
     }
     if menu_entry(ui, Icon::Camera, tr("Câmera")) {
         app.add_simple_source(SourceType::CameraInput);
+        close = true;
+    }
+    if menu_entry(ui, Icon::Replay, tr("Arquivo de mídia")) {
+        app.add_simple_source(SourceType::MediaSource);
+        close = true;
+    }
+    if menu_entry(ui, Icon::Network, tr("Fonte NDI")) {
+        app.add_simple_source(SourceType::NdiSource);
+        close = true;
+    }
+    if menu_entry(ui, Icon::Columns, tr("Slideshow de imagens")) {
+        app.add_simple_source(SourceType::ImageSlideshow);
+        close = true;
+    }
+    if menu_entry(ui, Icon::Layers, tr("Cena")) {
+        app.add_simple_source(SourceType::SceneSource);
         close = true;
     }
     if close {
@@ -548,9 +987,16 @@ pub(crate) fn add_source_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
     let n = app.settings.audio_mixer.channels.len();
+    let audio_before = app.settings.audio_mixer.channels.clone();
 
     let mut add_channel = false;
+    let mut open_advanced = false;
     theme::dock_header(ui, tr("Mixer"), Some(n), &prism, |ui| {
+        dock_actions(app, ui, DockId::Mixer);
+        if theme::icon_button(ui, Icon::Settings, tr("Propriedades avançadas de áudio")).clicked()
+        {
+            open_advanced = true;
+        }
         if theme::button(
             ui,
             tr("Canal de app"),
@@ -563,7 +1009,11 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         }
         theme::chip(ui, "48K", prism.palette.text_muted);
     });
+    if open_advanced {
+        app.audio_advanced_open = true;
+    }
     if add_channel {
+        app.push_undo_labeled(tr("Adicionar canal"));
         app.settings.audio_mixer.channels.push(AudioChannel {
             id: format!("app-{}", Uuid::new_v4()),
             kind: AudioChannelKind::App,
@@ -582,7 +1032,9 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     // Saída (bus de programa): pico + pico retido + loudness BS.1770 (M = 400 ms, S = 3 s)
     let program = app.audio_levels.get(PROGRAM_BUS_LEVEL_ID).cloned();
     let prog_peak = program.as_ref().map(|l| l.peak_db).unwrap_or(-60.0);
-    let prog_hold = theme::update_peak_hold(&mut app.peak_holds, PROGRAM_BUS_LEVEL_ID, prog_peak);
+    let decay = crate::audio_mixer::meter_decay_db_per_s(app.settings.audio_output.meter_decay);
+    let (prog_bar, prog_hold) =
+        theme::update_meter(&mut app.peak_holds, PROGRAM_BUS_LEVEL_ID, prog_peak, decay);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         theme::icon(ui, Icon::Broadcast, 14.0, prism.palette.accent);
@@ -601,7 +1053,7 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             ui.label(theme::text(ui, "M", 10.5, FontWeight::Medium, prism.palette.text_muted));
         });
     });
-    theme::paint_vu_meter_ex(ui, prog_peak, Some(prog_hold), false, avail_w, 8.0);
+    theme::paint_vu_meter_ex(ui, prog_bar, Some(prog_hold), false, avail_w, 8.0);
     ui.add_space(6.0);
     theme::hairline(ui, &prism);
     ui.add_space(6.0);
@@ -626,7 +1078,7 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     .get(&ch.id)
                     .map(|l| l.peak_db)
                     .unwrap_or(-60.0);
-                let hold = theme::update_peak_hold(&mut app.peak_holds, &ch.id, peak);
+                let (bar, hold) = theme::update_meter(&mut app.peak_holds, &ch.id, peak, decay);
                 let has_dsp = ch.filters.gate.enabled
                     || ch.filters.compressor.enabled
                     || ch.filters.eq_enabled
@@ -714,7 +1166,7 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     });
                 });
                 ui.add_space(2.0);
-                theme::paint_vu_meter_ex(ui, peak, Some(hold), ch.muted, avail_w - 22.0, 6.0);
+                theme::paint_vu_meter_ex(ui, bar, Some(hold), ch.muted, avail_w - 22.0, 6.0);
                 let fader_accent = if ch.muted {
                     prism.palette.text_muted
                 } else {
@@ -735,12 +1187,14 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         });
 
     if let Some(id) = remove_ch {
+        app.push_undo_labeled(tr("Remover canal"));
         app.settings.audio_mixer.channels.retain(|c| c.id != id);
         dirty = true;
     }
     if let Some(id) = open_filters {
         app.filter_channel_id = Some(id);
     }
+    app.commit_audio_undo(&audio_before);
     if dirty {
         app.persist_audio();
     }
@@ -750,6 +1204,8 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
     let prism = ctx.prism_theme();
     let mut open = true;
     let mut dirty = false;
+    let audio_before = app.settings.audio_mixer.channels.clone();
+    let audio_options = super::settings_plugins::audio_filter_options(app);
 
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         open = false;
@@ -877,6 +1333,26 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                             });
                             ui.add_space(6.0);
 
+                            ui.horizontal(|ui| {
+                                ui.label(tr("Faixas de áudio:"));
+                                for track in 0..6u8 {
+                                    let bit = 1u8 << track;
+                                    let on = ch.tracks & bit != 0;
+                                    let resp = ui
+                                        .selectable_label(on, (track + 1).to_string())
+                                        .on_hover_text(format!(
+                                            "{} {}",
+                                            tr("Incluir na faixa"),
+                                            track + 1
+                                        ));
+                                    if resp.clicked() {
+                                        ch.tracks ^= bit;
+                                        dirty = true;
+                                    }
+                                }
+                            });
+                            ui.add_space(6.0);
+
                             if ui
                                 .add(
                                     GlassSlider::new(&mut ch.filters.highpass_hz, 0.0..=300.0)
@@ -902,7 +1378,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                             let mut sync_f = ch.sync_offset_ms as f32;
                             if ui
                                 .add(
-                                    GlassSlider::new(&mut sync_f, -500.0..=500.0)
+                                    GlassSlider::new(&mut sync_f, -950.0..=20_000.0)
                                         .label(tr("Atraso de sincronia"))
                                         .suffix(" ms")
                                         .decimals(0),
@@ -912,6 +1388,29 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                                 ch.sync_offset_ms = sync_f.round() as i32;
                                 dirty = true;
                             }
+                            ui.add_space(6.0);
+
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(GlassToggle::new(&mut ch.mono).label(tr("Mono")))
+                                    .on_hover_text(tr("Mistura L e R em mono antes do balanço"))
+                                    .changed()
+                                {
+                                    dirty = true;
+                                }
+                            });
+                            let balance_resp = ui.add(
+                                GlassSlider::new(&mut ch.balance, -1.0..=1.0)
+                                    .label(tr("Balanço"))
+                                    .decimals(2),
+                            );
+                            if balance_resp.double_clicked() {
+                                ch.balance = 0.0;
+                                dirty = true;
+                            } else if balance_resp.changed() {
+                                dirty = true;
+                            }
+                            balance_resp.on_hover_text(tr("Duplo clique centraliza o balanço"));
                         });
 
                     ui.add_space(8.0);
@@ -1059,6 +1558,26 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                                 }
                             }
                         });
+                    ui.add_space(10.0);
+                    GlassCard::new()
+                        .elevation(GlassElevation::Subtle)
+                        .padding(Margin::same(12))
+                        .fill_width(true)
+                        .show(ui, |ui| {
+                            theme::section_heading(ui, tr("FILTROS DE PLUGIN"), &prism);
+                            ui.add_space(6.0);
+                            let action = super::settings_plugins::plugin_filter_menu(
+                                ui,
+                                &format!("dsp-{ch_id}"),
+                                &ch.plugin_filters,
+                                &audio_options,
+                                tr("Nenhum plugin com filtros de áudio ativo."),
+                            );
+                            if let Some(a) = action {
+                                a.apply(&mut ch.plugin_filters);
+                                dirty = true;
+                            }
+                        });
                 });
             let card = ui.min_rect().expand(18.0);
             ui.painter().set(
@@ -1070,6 +1589,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
             );
         });
 
+    app.commit_audio_undo(&audio_before);
     if dirty {
         app.persist_audio();
     }

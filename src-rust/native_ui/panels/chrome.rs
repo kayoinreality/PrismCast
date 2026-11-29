@@ -2,6 +2,8 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::native_ui::layout;
+use crate::protocol::{DockLayout, ALL_DOCKS};
 
 // ------------------------------------------------------------------ Barra Superior
 
@@ -51,12 +53,22 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             ));
                         }
                         ui.add_space(10.0);
-                        theme::paint_tally_pill(
-                            ui,
-                            app.multistream.active,
-                            app.recorder.recording,
-                            live_uptime(app),
-                        );
+                        // Ao iniciar/parar live ou gravação, a pílula e o cronômetro entram com fade.
+                        let now = std::time::Instant::now();
+                        let fade = app
+                            .motion
+                            .live_transition
+                            .progress(now)
+                            .min(app.motion.record_transition.progress(now));
+                        ui.scope(|ui| {
+                            ui.set_opacity(0.35 + 0.65 * fade);
+                            theme::paint_tally_pill(
+                                ui,
+                                app.multistream.active,
+                                app.recorder.recording,
+                                live_uptime(app),
+                            );
+                        });
                         ui.add_space(6.0);
                         let search = theme::button(
                             ui,
@@ -95,8 +107,39 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 app.toggle_live();
                             }
 
+                            // Transição do CTA: brilho pulsante + flash da cor nova que se dissolve.
+                            let now = std::time::Instant::now();
+                            let lt = &app.motion.live_transition;
+                            if lt.is_active(now) {
+                                let glow = lt.pulse(now);
+                                let fade_out = 1.0 - lt.progress(now);
+                                let col = if app.multistream.active {
+                                    theme::TALLY
+                                } else {
+                                    prism.palette.accent
+                                };
+                                let radius = egui::CornerRadius::same(10);
+                                ui.painter().rect_stroke(
+                                    cta.rect.expand(2.0 + glow * 6.0),
+                                    radius,
+                                    egui::Stroke::new(2.0, col.gamma_multiply(0.9 * glow)),
+                                    egui::StrokeKind::Outside,
+                                );
+                                ui.painter().rect_filled(
+                                    cta.rect,
+                                    radius,
+                                    col.gamma_multiply(0.3 * fade_out),
+                                );
+                                ui.ctx().request_repaint();
+                            }
+
                             let rec_label = if app.recorder.recording {
-                                theme::format_hms(app.recorder.recordingDurationSec)
+                                let time = theme::format_hms(app.recorder.recordingDurationSec);
+                                if app.recorder.paused {
+                                    format!("{} {time}", tr("PAUSADO"))
+                                } else {
+                                    time
+                                }
                             } else {
                                 tr("Gravar").to_string()
                             };
@@ -116,6 +159,35 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             .clicked()
                             {
                                 app.toggle_recording();
+                            }
+
+                            if app.recorder.recording {
+                                let (pause_label, pause_icon, pause_hint) = if app.recorder.paused {
+                                    (
+                                        tr("Retomar"),
+                                        Icon::Record,
+                                        tr("Retoma a gravação em um arquivo novo."),
+                                    )
+                                } else {
+                                    (
+                                        tr("Pausar"),
+                                        Icon::Pause,
+                                        tr("Pausa a gravação; cada trecho vira um arquivo novo."),
+                                    )
+                                };
+                                if theme::button(
+                                    ui,
+                                    pause_label,
+                                    BtnOpts::new(Btn::Secondary)
+                                        .icon(pause_icon)
+                                        .selected(app.recorder.paused)
+                                        .height(32.0),
+                                )
+                                .on_hover_text(pause_hint)
+                                .clicked()
+                                {
+                                    app.toggle_recording_pause();
+                                }
                             }
 
                             if theme::button(
@@ -180,6 +252,62 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 }
                                 app.persist_scenes();
                             }
+                            ui.menu_button(tr("Editar"), |ui| {
+                                let undo_text = app
+                                    .undo_history
+                                    .undo_label()
+                                    .map(|l| format!("{}: {}", tr("Desfazer"), l));
+                                if ui
+                                    .add_enabled(
+                                        undo_text.is_some(),
+                                        egui::Button::new(
+                                            undo_text.unwrap_or_else(|| tr("Desfazer").into()),
+                                        )
+                                        .shortcut_text("Ctrl Z"),
+                                    )
+                                    .clicked()
+                                {
+                                    app.undo();
+                                    ui.close();
+                                }
+                                let redo_text = app
+                                    .undo_history
+                                    .redo_label()
+                                    .map(|l| format!("{}: {}", tr("Refazer"), l));
+                                if ui
+                                    .add_enabled(
+                                        redo_text.is_some(),
+                                        egui::Button::new(
+                                            redo_text.unwrap_or_else(|| tr("Refazer").into()),
+                                        )
+                                        .shortcut_text("Ctrl Shift Z"),
+                                    )
+                                    .clicked()
+                                {
+                                    app.redo();
+                                    ui.close();
+                                }
+                            });
+                            ui.menu_button(tr("Projetores"), |ui| {
+                                projectors::show_projector_menu(app, ui);
+                            });
+                            ui.menu_button(tr("Perfil"), |ui| {
+                                profiles_menu::show_library_menu(
+                                    app,
+                                    ui,
+                                    profiles_menu::LibraryTarget::Profile,
+                                );
+                            });
+                            ui.menu_button(tr("Coleção de cenas"), |ui| {
+                                profiles_menu::show_library_menu(
+                                    app,
+                                    ui,
+                                    profiles_menu::LibraryTarget::Collection,
+                                );
+                            });
+                            ui.menu_button(tr("Painéis"), |ui| {
+                                show_panels_menu(app, ui);
+                            });
                         });
                     });
                 });
@@ -188,9 +316,79 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
 // ------------------------------------------------------------------ Barra de Status
 
+/// Ponto de saúde, nome, kbps e sparkline de um destino na barra de status (durante a live).
+fn paint_destination_health(
+    ui: &mut Ui,
+    app: &PrismCastNativeApp,
+    d: &crate::protocol::DestinationStatus,
+) {
+    let prism = ui.ctx().prism_theme();
+    let name = app
+        .settings
+        .destinations
+        .iter()
+        .find(|x| x.id == d.id)
+        .map(|x| x.name.clone())
+        .unwrap_or_else(|| d.id.clone());
+    use crate::native_ui::motion::{health_level, HealthLevel};
+    let color = match health_level(&d.state, d.error.is_some(), d.bitrate_kbps) {
+        HealthLevel::Good => theme::METER_OK,
+        HealthLevel::Warning => theme::METER_WARN,
+        HealthLevel::Critical => theme::METER_CLIP,
+    };
+    theme::status_dot(ui, color, false);
+    ui.label(theme::text(
+        ui,
+        truncate(&name, 16),
+        11.0,
+        FontWeight::Medium,
+        prism.palette.text_primary,
+    ));
+    if d.reconnect_attempt > 0 {
+        // Reconectando: o texto substitui o bitrate (que está em zero durante a tentativa).
+        ui.label(theme::text(
+            ui,
+            crate::multistream::reconnect_label(d.reconnect_attempt, d.reconnect_max_retries),
+            11.0,
+            FontWeight::Medium,
+            theme::METER_WARN,
+        ));
+    } else {
+        ui.label(theme::num_text(
+            ui,
+            format!("{} kbps", d.bitrate_kbps),
+            11.0,
+            FontWeight::Regular,
+            prism.palette.text_secondary,
+        ));
+    }
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 14.0), egui::Sense::hover());
+    let pts = crate::native_ui::motion::sparkline_points(&app.motion.history(&d.id), rect);
+    if pts.len() >= 2 {
+        ui.painter()
+            .add(egui::Shape::line(pts, egui::Stroke::new(1.2, color)));
+    }
+    ui.add_space(6.0);
+}
+
 pub(crate) fn show_status_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     if !app.settings.ui_appearance.show_status_bar {
         return;
+    }
+    // Amostras de bitrate por destino para as sparklines (1 Hz); sem live, o histórico é descartado.
+    if app.multistream.active {
+        let samples: Vec<(String, u32)> = app
+            .multistream
+            .destinations
+            .iter()
+            .map(|d| (d.id.clone(), d.bitrate_kbps))
+            .collect();
+        app.motion.record_bitrates(
+            std::time::Instant::now(),
+            samples.iter().map(|(id, k)| (id.as_str(), *k)),
+        );
+    } else {
+        app.motion.clear_history();
     }
     let prism = ui.ctx().prism_theme();
     egui::Panel::bottom("prismcast_status_bar")
@@ -242,21 +440,23 @@ pub(crate) fn show_status_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 );
                 if app.multistream.active {
                     ui.add_space(8.0);
-                    let kbps = if t.encode_bitrate_kbps > 0 {
-                        t.encode_bitrate_kbps
+                    if app.multistream.destinations.is_empty() {
+                        let kbps = if t.encode_bitrate_kbps > 0 {
+                            t.encode_bitrate_kbps
+                        } else {
+                            0
+                        };
+                        theme::stat(
+                            ui,
+                            tr("Bitrate"),
+                            &format!("{kbps} kbps"),
+                            prism.palette.text_secondary,
+                        );
                     } else {
-                        app.multistream
-                            .destinations
-                            .iter()
-                            .map(|d| d.bitrate_kbps)
-                            .sum()
-                    };
-                    theme::stat(
-                        ui,
-                        tr("Bitrate"),
-                        &format!("{kbps} kbps"),
-                        prism.palette.text_secondary,
-                    );
+                        for d in &app.multistream.destinations {
+                            paint_destination_health(ui, app, d);
+                        }
+                    }
                     if t.abr_active {
                         theme::chip(ui, "ABR", prism.palette.accent);
                     }
@@ -764,8 +964,13 @@ pub(crate) fn show_confirm_quit_modal(app: &mut PrismCastNativeApp, ctx: &Contex
         });
 }
 
-pub(crate) fn show_toast_overlay(ctx: &Context, toast: &ToastNotice) {
+/// Desenha o toast flutuante. Devolve a ação escolhida pelo usuário, se o botão foi clicado.
+pub(crate) fn show_toast_overlay(
+    ctx: &Context,
+    toast: &ToastNotice,
+) -> Option<crate::native_ui::errors::FriendlyAction> {
     let prism = ctx.prism_theme();
+    let mut clicked = None;
 
     egui::Area::new(egui::Id::unique("prismcast_toast"))
         .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -48.0))
@@ -805,13 +1010,33 @@ pub(crate) fn show_toast_overlay(ctx: &Context, toast: &ToastNotice) {
                             accent,
                         );
                         ui.add_space(2.0);
-                        ui.label(theme::text(
-                            ui,
-                            &toast.message,
-                            13.0,
-                            FontWeight::Medium,
-                            prism.palette.text_primary,
-                        ));
+                        ui.vertical(|ui| {
+                            ui.label(theme::text(
+                                ui,
+                                &toast.message,
+                                13.0,
+                                FontWeight::Medium,
+                                prism.palette.text_primary,
+                            ));
+                            if let Some(detail) = toast.detail.as_deref().filter(|d| !d.is_empty())
+                            {
+                                ui.label(theme::text(
+                                    ui,
+                                    detail,
+                                    12.0,
+                                    FontWeight::Regular,
+                                    prism.palette.text_secondary,
+                                ));
+                            }
+                            if let (Some(label), Some(action)) =
+                                (toast.action_label.as_deref(), toast.action.as_ref())
+                            {
+                                ui.add_space(4.0);
+                                if theme::tally_button_compact(ui, label).clicked() {
+                                    clicked = Some(action.clone());
+                                }
+                            }
+                        });
                     });
                 });
 
@@ -827,4 +1052,33 @@ pub(crate) fn show_toast_overlay(ctx: &Context, toast: &ToastNotice) {
             ));
             ui.painter().set(bg_idx, egui::Shape::Vec(shapes));
         });
+
+    clicked
+}
+
+/// Menu "Painéis": mostra ou oculta cada dock do Estúdio e restaura o layout padrão.
+fn show_panels_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    ui.set_min_width(200.0);
+    let hidden = app.settings.ui_appearance.dock_layout.hidden.clone();
+    let mut changed = false;
+    for id in ALL_DOCKS {
+        let mut shown = !hidden.contains(&id);
+        if ui.checkbox(&mut shown, layout::dock_title(id)).changed() {
+            let action = if shown {
+                layout::DockAction::Show
+            } else {
+                layout::DockAction::Hide
+            };
+            app.settings.ui_appearance.dock_layout.apply(id, action);
+            changed = true;
+        }
+    }
+    ui.separator();
+    if ui.button(tr("Restaurar layout padrão")).clicked() {
+        app.settings.ui_appearance.dock_layout = DockLayout::default();
+        changed = true;
+    }
+    if changed {
+        app.persist_appearance();
+    }
 }

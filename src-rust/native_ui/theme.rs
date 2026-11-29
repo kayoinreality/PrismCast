@@ -1332,11 +1332,38 @@ pub fn paint_vu_meter_ex(
     }
 }
 
-/// Estado de pico retido de um medidor (segura 1,5 s e depois cai 20 dB/s).
+/// Estado de pico retido de um medidor (segura 1,5 s e depois cai 20 dB/s) e da barra
+/// com a ballística de `Ajustes → Áudio` (ver [`update_meter`]).
 #[derive(Debug, Clone, Copy)]
 pub struct PeakHold {
     pub db: f32,
     pub at: std::time::Instant,
+    /// Nível atual da barra, que cai à taxa do medidor (`MeterDecay`).
+    pub bar_db: f32,
+    pub bar_at: std::time::Instant,
+}
+
+/// Barra e marca retida de um medidor: a barra sobe com o pico e cai à taxa `decay_db_per_s`
+/// (ballística do OBS); a marca segura o pico por 1,5 s (ver [`update_peak_hold`]).
+/// Devolve `(barra, marca)` em dBFS.
+pub fn update_meter(
+    holds: &mut std::collections::HashMap<String, PeakHold>,
+    id: &str,
+    current_db: f32,
+    decay_db_per_s: f32,
+) -> (f32, f32) {
+    let hold = update_peak_hold(holds, id, current_db);
+    let Some(entry) = holds.get_mut(id) else {
+        return (current_db, hold);
+    };
+    let now = std::time::Instant::now();
+    // Limita o passo: um repintura atrasada não deve derrubar a barra de uma vez.
+    let dt = now.duration_since(entry.bar_at).as_secs_f32().min(0.25);
+    entry.bar_db = (entry.bar_db - decay_db_per_s * dt)
+        .max(current_db)
+        .max(-60.0);
+    entry.bar_at = now;
+    (entry.bar_db, hold)
 }
 
 /// Atualiza o pico retido de `id` com a leitura atual e devolve o valor a desenhar.
@@ -1349,6 +1376,8 @@ pub fn update_peak_hold(
     let entry = holds.entry(id.to_owned()).or_insert(PeakHold {
         db: current_db,
         at: now,
+        bar_db: current_db,
+        bar_at: now,
     });
     let held_for = now.duration_since(entry.at).as_secs_f32();
     let decayed = if held_for > 1.5 {
@@ -1357,10 +1386,8 @@ pub fn update_peak_hold(
         entry.db
     };
     if current_db >= decayed {
-        *entry = PeakHold {
-            db: current_db,
-            at: now,
-        };
+        entry.db = current_db;
+        entry.at = now;
         current_db
     } else {
         decayed.max(-60.0)

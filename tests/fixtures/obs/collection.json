@@ -1,0 +1,359 @@
+{
+    "name": "Stream Principal",
+    "current_scene": "Cena Principal",
+    "current_program_scene": "Cena Principal",
+    "current_transition": "Fade",
+    "transition_duration": 500,
+    "scene_order": [
+        { "name": "Cena Principal" },
+        { "name": "Cena Secundária" }
+    ],
+    "transitions": [
+        { "name": "Fade", "id": "fade_transition", "uuid": "u-tr-fade", "settings": {} },
+        { "name": "Corte", "id": "cut_transition", "uuid": "u-tr-cut", "settings": {} },
+        { "name": "Estilingue", "id": "obs_stinger_transition", "uuid": "u-tr-stinger", "settings": {} }
+    ],
+    "sources": [
+        {
+            "name": "Cena Principal",
+            "uuid": "u-scene-main",
+            "id": "scene",
+            "versioned_id": "scene",
+            "settings": {
+                "custom_size": false,
+                "items": [
+                    {
+                        "name": "Webcam",
+                        "source_uuid": "u-cam",
+                        "visible": true,
+                        "locked": false,
+                        "pos": { "x": 1440.0, "y": 600.0 },
+                        "scale": { "x": 0.5, "y": 0.5 },
+                        "rot": 0.0,
+                        "align": 5,
+                        "bounds_type": 0,
+                        "bounds_align": 0,
+                        "bounds": { "x": 0.0, "y": 0.0 },
+                        "crop_left": 0,
+                        "crop_top": 0,
+                        "crop_right": 0,
+                        "crop_bottom": 0,
+                        "blend_type": "normal",
+                        "id": 1
+                    },
+                    {
+                        "name": "Moldura",
+                        "source_uuid": "u-img",
+                        "visible": true,
+                        "locked": true,
+                        "pos": { "x": 100.0, "y": 100.0 },
+                        "scale": { "x": 1.0, "y": 1.0 },
+                        "rot": 90.0,
+                        "align": 5,
+                        "bounds_type": 0,
+                        "bounds_align": 0,
+                        "bounds": { "x": 0.0, "y": 0.0 },
+                        "crop_left": 40,
+                        "crop_top": 10,
+                        "crop_right": 0,
+                        "crop_bottom": 0,
+                        "blend_type": "screen",
+                        "id": 2
+                    },
+                    {
+                        "name": "Titulo",
+                        "source_uuid": "u-text",
+                        "visible": true,
+                        "locked": false,
+                        "pos": { "x": 60.0, "y": 900.0 },
+                        "scale": { "x": 1.0, "y": 1.0 },
+                        "rot": 0.0,
+                        "align": 5,
+                        "bounds_type": 0,
+                        "crop_left": 0,
+                        "crop_top": 0,
+                        "crop_right": 0,
+                        "crop_bottom": 0,
+                        "id": 3
+                    },
+                    {
+                        "name": "Intro",
+                        "source_uuid": "u-media",
+                        "visible": false,
+                        "locked": false,
+                        "pos": { "x": 0.0, "y": 0.0 },
+                        "scale": { "x": 1.0, "y": 1.0 },
+                        "rot": 0.0,
+                        "align": 5,
+                        "bounds_type": 0,
+                        "crop_left": 0,
+                        "crop_top": 0,
+                        "crop_right": 0,
+                        "crop_bottom": 0,
+                        "id": 4
+                    },
+                    {
+                        "name": "Painel",
+                        "source_uuid": "u-group",
+                        "visible": true,
+                        "locked": false,
+                        "pos": { "x": 1000.0, "y": 20.0 },
+                        "scale": { "x": 1.0, "y": 1.0 },
+                        "rot": 0.0,
+                        "align": 5,
+                        "bounds_type": 0,
+                        "crop_left": 0,
+                        "crop_top": 0,
+                        "crop_right": 0,
+                        "crop_bottom": 0,
+                        "id": 5
+                    },
+                    {
+                        "name": "Cena Secundária",
+                        "source_uuid": "u-scene-2",
+                        "visible": true,
+                        "locked": false,
+                        "pos": { "x": 0.0, "y": 0.0 },
+                        "scale": { "x": 0.25, "y": 0.25 },
+                        "rot": 0.0,
+                        "align": 5,
+                        "bounds_type": 0,
+                        "crop_left": 0,
+                        "crop_top": 0,
+                        "crop_right": 0,
+                        "crop_bottom": 0,
+                        "id": 6
+                    },
+                    {
+                        "name": "Chat",
+                        "source_uuid": "u-chat",
+                        "visible": true,
+                        "locked": false,
+                        "pos": { "x": 1500.0, "y": 50.0 },
+                        "scale": { "x": 1.0, "y": 1.0 },
+                        "rot": 0.0,
+                        "align": 5,
+                        "bounds_type": 0,
+                        "crop_left": 0,
+                        "crop_top": 0,
+                        "crop_right": 0,
+                        "crop_bottom": 0,
+                        "id": 7
+                    },
+                    {
+                        "name": "Tela",
+                        "source_uuid": "u-screen",
+                        "visible": true,
+                        "locked": false,
+                        "pos": { "x": 0.0, "y": 0.0 },
+                        "scale": { "x": 1.0, "y": 1.0 },
+                        "rot": 0.0,
+                        "align": 5,
+                        "bounds_type": 0,
+                        "crop_left": 0,
+                        "crop_top": 0,
+                        "crop_right": 0,
+                        "crop_bottom": 0,
+                        "id": 8
+                    }
+                ]
+            },
+            "volume": 1.0,
+            "muted": false,
+            "filters": []
+        },
+        {
+            "name": "Cena Secundária",
+            "uuid": "u-scene-2",
+            "id": "scene",
+            "settings": {
+                "items": [
+                    {
+                        "name": "Fundo",
+                        "source_uuid": "u-color",
+                        "visible": true,
+                        "locked": false,
+                        "pos": { "x": 0.0, "y": 0.0 },
+                        "scale": { "x": 1.0, "y": 1.0 },
+                        "rot": 0.0,
+                        "align": 5,
+                        "bounds_type": 2,
+                        "bounds_align": 0,
+                        "bounds": { "x": 960.0, "y": 540.0 },
+                        "crop_left": 0,
+                        "crop_top": 0,
+                        "crop_right": 0,
+                        "crop_bottom": 0,
+                        "id": 9
+                    }
+                ]
+            }
+        },
+        {
+            "name": "Webcam",
+            "uuid": "u-cam",
+            "id": "dshow_input",
+            "versioned_id": "dshow_input",
+            "settings": { "video_device_id": "cam-usb-1", "resolution": "1920x1080" },
+            "volume": 1.0,
+            "muted": false,
+            "sync": 0,
+            "flags": 0,
+            "mixers": 0,
+            "monitoring_type": 0,
+            "filters": [
+                {
+                    "name": "Chroma",
+                    "id": "chroma_key_filter_v2",
+                    "enabled": true,
+                    "settings": { "key_color_type": "green", "similarity": 400, "smoothness": 80, "spill": 100 }
+                },
+                {
+                    "name": "Cor",
+                    "id": "color_filter_v2",
+                    "enabled": true,
+                    "settings": { "gamma": 0.0, "contrast": 0.5, "brightness": 0.0, "saturation": 1.2, "hue_shift": 10.0, "opacity": 100.0 }
+                },
+                {
+                    "name": "Efeito HDR",
+                    "id": "hdr_filter",
+                    "enabled": true,
+                    "settings": {}
+                }
+            ]
+        },
+        {
+            "name": "Moldura",
+            "uuid": "u-img",
+            "id": "image_source",
+            "settings": { "file": "/imgs/moldura.png", "unload": false },
+            "filters": [
+                {
+                    "name": "LUT",
+                    "id": "clut_filter",
+                    "enabled": true,
+                    "settings": { "image_path": "/luts/teal.cube", "clut_amount": 0.8 }
+                }
+            ]
+        },
+        {
+            "name": "Titulo",
+            "uuid": "u-text",
+            "id": "text_gdiplus_v3",
+            "settings": {
+                "text": "Texto antigo",
+                "read_from_file": true,
+                "file": "/textos/titulo.txt",
+                "font": { "face": "Arial", "size": 72, "style": "" },
+                "color1": 4294967295,
+                "color2": 4294967295,
+                "outline": true,
+                "outline_size": 4,
+                "outline_color": 4278190080,
+                "align": "center"
+            }
+        },
+        {
+            "name": "Intro",
+            "uuid": "u-media",
+            "id": "ffmpeg_source",
+            "settings": {
+                "is_local_file": true,
+                "local_file": "/videos/intro.mp4",
+                "looping": true,
+                "restart_on_activate": true,
+                "close_when_inactive": true
+            },
+            "volume": 0.8,
+            "muted": false,
+            "sync": 0,
+            "balance": 0.5,
+            "flags": 0,
+            "mixers": 1,
+            "monitoring_type": 0
+        },
+        {
+            "name": "Painel",
+            "uuid": "u-group",
+            "id": "group",
+            "settings": {
+                "items": [
+                    {
+                        "name": "Fundo",
+                        "source_uuid": "u-color",
+                        "visible": true,
+                        "locked": false,
+                        "pos": { "x": 0.0, "y": 0.0 },
+                        "scale": { "x": 1.0, "y": 1.0 },
+                        "rot": 0.0,
+                        "align": 5,
+                        "bounds_type": 0,
+                        "crop_left": 0,
+                        "crop_top": 0,
+                        "crop_right": 0,
+                        "crop_bottom": 0,
+                        "id": 10
+                    }
+                ]
+            }
+        },
+        {
+            "name": "Fundo",
+            "uuid": "u-color",
+            "id": "color_source_v3",
+            "settings": { "color": 4281545523, "width": 1280, "height": 720 }
+        },
+        {
+            "name": "Chat",
+            "uuid": "u-chat",
+            "id": "browser_source",
+            "settings": { "url": "https://chat.exemplo.com/overlay", "width": 400, "height": 800, "fps": 30, "css": "" }
+        },
+        {
+            "name": "Tela",
+            "uuid": "u-screen",
+            "id": "monitor_capture",
+            "settings": { "monitor": 0 }
+        },
+        {
+            "name": "Mic/Aux",
+            "uuid": "u-mic",
+            "id": "wasapi_input_capture",
+            "settings": { "device_id": "{0.0.1.00000000}.{abc-123}" },
+            "volume": 0.5,
+            "muted": false,
+            "sync": 150000000,
+            "balance": 0.25,
+            "flags": 1,
+            "mixers": 3,
+            "monitoring_type": 2,
+            "filters": [
+                {
+                    "name": "Ganho",
+                    "id": "gain_filter",
+                    "enabled": true,
+                    "settings": { "db": 3.0 }
+                },
+                {
+                    "name": "Supressão",
+                    "id": "noise_suppress_filter",
+                    "enabled": true,
+                    "settings": {}
+                }
+            ]
+        },
+        {
+            "name": "Desktop Audio",
+            "uuid": "u-desk",
+            "id": "wasapi_output_capture",
+            "settings": { "device_id": "default" },
+            "volume": 1.0,
+            "muted": false,
+            "sync": 0,
+            "balance": 0.5,
+            "flags": 0,
+            "mixers": 1,
+            "monitoring_type": 0
+        }
+    ]
+}

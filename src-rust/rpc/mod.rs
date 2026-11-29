@@ -13,7 +13,7 @@
 //!   - `0x03` = chunk WebM (`recorder`)
 //!   - `0x10` = PCM f32le externo `[0x10][u16_be id_len][id_utf8][pcm_bytes...]`
 
-use crate::audio_mixer::AudioMixerEngine;
+use crate::audio_mixer::{AudioMixerEngine, AUDIO_TRACKS};
 use crate::audio_runtime::AudioRuntime;
 use crate::auth_twitch::{validate_stream_key, TokenVault, TwitchApi, TwitchDeviceLoginManager};
 use crate::capture::{self, CaptureManager, DirtyRect};
@@ -21,10 +21,13 @@ use crate::compositor::Compositor;
 use crate::discovery::{AnnounceState, DiscoveryEngine};
 use crate::firewall;
 use crate::gpu_capture::GpuCaptureEngine;
-use crate::hotkeys::{detect_conflicts, HotkeyManager};
+use crate::hotkey_dispatch::HotkeyRuntime;
+use crate::hotkeys::{detect_conflicts, HotkeyEvent, HotkeyManager};
 use crate::kit;
 use crate::multichat::MultiChatHub;
 use crate::multistream::MultistreamEngine;
+use crate::native_capture::NativePreviewHub;
+use crate::native_recorder::{NativeRecorder, NativeRecorderConfig};
 use crate::net;
 use crate::obs_ws::{
     audio_channel_kind_to_obs_input_kind, obs_name_to_transition_type,
@@ -37,11 +40,11 @@ use crate::obs_ws::{
 use crate::protocol::{
     AppSettings, AudioChannel, CanvasOrientation, Destination, ExternalControlStatus,
     GpuPipelineStatus, HostToViewer, HotkeyAction, HotkeyBindings, KitConfig, LiveInfo,
-    MultiChatEvent, PlatformId, Scene, SourceKind, TelemetryStats, TransitionType,
-    TwitchLoginState, UpdateState, ViewerToHost, MAX_DB, MAX_VIEWERS, MIN_DB, RUST_RPC_PORT,
-    SIGNALING_PORT,
+    MultiChatEvent, PlatformId, RecorderNotice, Scene, SourceKind, TelemetryStats, TransitionType,
+    TwitchLoginState, UpdateState, VideoSettings, ViewerToHost, MAX_DB, MAX_VIEWERS, MIN_DB,
+    RUST_RPC_PORT, SIGNALING_PORT,
 };
-use crate::recorder::{remux_to_mp4, RecorderEngine};
+use crate::recorder::{remux_recording, RecorderEngine};
 use crate::rtc_host::{apply_codec_preference, prefer_opus_stereo, RtcHostState};
 use crate::signaling::{
     HostSessionConfig, SignalingClient, SignalingServer, ViewerClosedReason, ViewerConnectOutcome,
@@ -57,7 +60,23 @@ use rand::{Rng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// Ponte do import `call` dos plugins WASM para `handle_command` (sempre em thread de bloqueio
+/// ou de plugin, nunca dentro de uma tarefa assíncrona).
+struct EngineBridge {
+    engine: std::sync::Weak<AppEngine>,
+    handle: Option<tokio::runtime::Handle>,
+}
+
+impl crate::plugins::CommandBridge for EngineBridge {
+    fn call(&self, method: &str, params: Value) -> Value {
+        let (Some(engine), Some(handle)) = (self.engine.upgrade(), self.handle.clone()) else {
+            return json!({ "ok": false, "error": "motor indisponível" });
+        };
+        handle.block_on(engine.handle_command(method, params))
+    }
+}
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
@@ -80,6 +99,22 @@ pub const BIN_TAG_AUDIO_PCM: u8 = 0x10;
 
 const MAX_RPC_WS_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 const WS_WRITE_QUEUE_CAP: usize = 256;
+
+/// Caminho do runtime NDI: o informado no comando (`runtimePath`) ou o das configurações.
+fn ndi_runtime_override(params: &Value, settings_path: Option<&str>) -> Option<String> {
+    params
+        .get("runtimePath")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            settings_path
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -154,6 +189,181 @@ impl TokenVault for StoreTokenVault {
     }
 }
 
+/// Ponte dos scripts Rhai para o motor: lê o estado e executa ações pelo `handle_command`.
+struct EngineScriptBackend {
+    engine: std::sync::Weak<AppEngine>,
+    store: Arc<crate::store::SettingsStore>,
+    handle: tokio::runtime::Handle,
+    live: Arc<AtomicBool>,
+    recording: Arc<AtomicBool>,
+}
+
+impl crate::scripts::ScriptBackend for EngineScriptBackend {
+    fn snapshot(&self) -> crate::scripts::ScriptSnapshot {
+        use crate::scripts::{ChannelInfo, ItemInfo, SceneInfo, ScriptSnapshot};
+        let s = self.store.snapshot();
+        ScriptSnapshot {
+            scenes: s
+                .scenes
+                .scenes
+                .iter()
+                .map(|sc| SceneInfo {
+                    id: sc.id.clone(),
+                    name: sc.name.clone(),
+                    items: sc
+                        .items
+                        .iter()
+                        .map(|i| ItemInfo {
+                            id: i.id.clone(),
+                            name: i.name.clone(),
+                            is_text: i.source_type == crate::protocol::SourceType::TextSource,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            active_scene_id: s.scenes.active_scene_id.clone(),
+            channels: s
+                .audio_mixer
+                .channels
+                .iter()
+                .map(|c| ChannelInfo {
+                    id: c.id.clone(),
+                    name: c.name.clone(),
+                })
+                .collect(),
+            live: self.live.load(Ordering::Relaxed),
+            recording: self.recording.load(Ordering::Relaxed),
+        }
+    }
+
+    fn execute(&self, action: crate::scripts::ScriptAction) {
+        use crate::scripts::ScriptAction as A;
+        let Some(engine) = self.engine.upgrade() else {
+            return;
+        };
+        let store = self.store.clone();
+        self.handle.spawn(async move {
+            let res = match action {
+                A::SetItemText {
+                    scene_id,
+                    item_id,
+                    text,
+                } => {
+                    // Texto de fonte: o motor não tem comando dedicado, então grava as cenas.
+                    let mut scenes = store.snapshot().scenes.scenes;
+                    let item = scenes
+                        .iter_mut()
+                        .find(|s| s.id == scene_id)
+                        .and_then(|s| s.items.iter_mut().find(|i| i.id == item_id));
+                    if let Some(item) = item {
+                        item.settings.text = Some(text);
+                    }
+                    engine
+                        .handle_command(
+                            "settings.set",
+                            json!({ "patch": { "scenes": { "scenes": scenes } } }),
+                        )
+                        .await
+                }
+                other => {
+                    let (method, params) = match other {
+                        A::SetActiveScene { scene_id } => {
+                            ("studio.setScenes", json!({ "activeSceneId": scene_id }))
+                        }
+                        A::SetPreviewScene { scene_id } => {
+                            ("studio.setScenes", json!({ "previewSceneId": scene_id }))
+                        }
+                        A::Transition => ("studio.triggerTransition", json!({})),
+                        A::SetItemVisible {
+                            scene_id,
+                            item_id,
+                            visible,
+                        } => (
+                            "studio.setSceneItemEnabled",
+                            json!({ "sceneId": scene_id, "itemId": item_id, "enabled": visible }),
+                        ),
+                        A::SetChannelMute { channel_id, muted } => (
+                            "audio.setChannelMute",
+                            json!({ "channelId": channel_id, "muted": muted }),
+                        ),
+                        A::SetChannelVolume {
+                            channel_id,
+                            volume_db,
+                        } => (
+                            "audio.setChannelVolume",
+                            json!({ "channelId": channel_id, "volumeDb": volume_db }),
+                        ),
+                        A::StartStream => ("multistream.start", json!({})),
+                        A::StopStream => ("multistream.stop", json!({})),
+                        A::StartRecording => ("recorder.start", json!({})),
+                        A::StopRecording => ("recorder.stop", json!({})),
+                        A::SaveReplay => ("recorder.saveReplay", json!({})),
+                        A::SetItemText { .. } => unreachable!("tratado acima"),
+                    };
+                    engine.handle_command(method, params).await
+                }
+            };
+            if res.get("ok") == Some(&Value::Bool(false)) {
+                let error = res.get("error").and_then(Value::as_str).unwrap_or("falha");
+                log::warn!("script: ação recusada pelo motor: {error}");
+            }
+        });
+    }
+
+    fn script_disabled(&self, script_id: &str, message: &str) {
+        log::warn!("script {script_id} desativado: {message}");
+        let Some(engine) = self.engine.upgrade() else {
+            return;
+        };
+        let id = script_id.to_string();
+        self.handle.spawn(async move {
+            let mut list = engine.store.snapshot().scripts.scripts;
+            for entry in list.iter_mut().filter(|e| e.id == id) {
+                entry.enabled = false;
+            }
+            engine
+                .apply_settings_patch_internal(json!({ "scripts": { "scripts": list } }))
+                .await;
+        });
+    }
+}
+
+/// Tarefa que entrega uma faixa do AudioRuntime ao gravador nativo e, quando ela é a faixa da
+/// transmissão, ao encoder nativo. Para quando o token é cancelado ou o runtime fecha.
+fn spawn_track_feed(
+    track: u8,
+    mut rx: broadcast::Receiver<Arc<Vec<f32>>>,
+    cancel: CancellationToken,
+    recorder: Arc<AsyncMutex<NativeRecorder>>,
+    multistream: Arc<AsyncMutex<MultistreamEngine>>,
+    stream_track: Arc<AtomicU8>,
+) {
+    tokio::spawn(async move {
+        loop {
+            let pkt = tokio::select! {
+                _ = cancel.cancelled() => break,
+                res = rx.recv() => res,
+            };
+            match pkt {
+                Ok(pcm) => {
+                    if let Ok(nr) = recorder.try_lock() {
+                        nr.push_track_pcm(track, &pcm);
+                    }
+                    if stream_track.load(Ordering::Relaxed) == track {
+                        if let Ok(mut ms) = multistream.try_lock() {
+                            if ms.is_native_mode() {
+                                ms.push_native_audio_pcm(&pcm);
+                            }
+                        }
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
 /// Estado autoritativo único do PrismCast Studio em Rust.
 pub struct AppEngine {
     pub store: Arc<SettingsStore>,
@@ -162,12 +372,21 @@ pub struct AppEngine {
     pub multichat: Arc<MultiChatHub>,
     pub multistream: Arc<AsyncMutex<MultistreamEngine>>,
     pub recorder: Arc<Mutex<RecorderEngine>>,
+    /// Gravador nativo (FFmpeg direto no arquivo final) alimentado pelo compositor.
+    pub native_recorder: Arc<AsyncMutex<NativeRecorder>>,
     pub audio_mixer: Arc<Mutex<AudioMixerEngine>>,
     pub audio_runtime: Arc<AudioRuntime>,
+    /// Uma tarefa de encaminhamento por faixa de áudio em uso (gravação ou transmissão).
+    /// `Some(token)` = tarefa ativa; cancelar o token a encerra e solta a assinatura da faixa.
+    audio_feeds: Mutex<Vec<Option<CancellationToken>>>,
+    /// Faixa (1–6) que a transmissão nativa envia, lida pelas tarefas de encaminhamento.
+    stream_audio_track: Arc<AtomicU8>,
     pub capture: Arc<Mutex<CaptureManager>>,
     pub gpu_capture: Arc<Mutex<GpuCaptureEngine>>,
     pub compositor: Arc<Mutex<Compositor>>,
     pub virtual_cam: Arc<Mutex<VirtualCameraEngine>>,
+    /// Saídas NDI do programa e da prévia (threads próprias; runtime carregado sob demanda).
+    pub ndi_outputs: Arc<Mutex<crate::ndi::NdiOutputs>>,
     pub obs_ws: Arc<AsyncMutex<Option<ObsWsServerHandle>>>,
     pub rpc_clients: Arc<AtomicUsize>,
     pub rtc_host: Arc<Mutex<RtcHostState>>,
@@ -176,10 +395,20 @@ pub struct AppEngine {
     pub viewer_client: Arc<AsyncMutex<SignalingClient>>,
     pub updater: Arc<UpdateManager>,
     hotkeys: Mutex<Option<HotkeyManager>>,
+    /// Entrada dos atalhos: o listener do SO e o OBS enviam `(id, pressionado)` por aqui.
+    pub(crate) hotkey_tx: mpsc::UnboundedSender<HotkeyEvent>,
+    /// Estado dos atalhos "pressionar para falar" entre o pressionar e o soltar.
+    pub(crate) hotkey_runtime: Mutex<HotkeyRuntime>,
+    /// Prévia do pump nativo (fonte do PNG de captura), anexada pela interface.
+    pub(crate) preview_hub: Mutex<Option<Arc<NativePreviewHub>>>,
+    /// Acorda a interface após uma ação de atalho executada no engine.
+    pub(crate) repaint_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     evt_tx: broadcast::Sender<RpcEvent>,
     obs_event_tx: broadcast::Sender<ObsEvent>,
     bg_cancel: CancellationToken,
     gpu_pipeline_inited: AtomicBool,
+    /// Thread de scripts Rhai (iniciada em `start_scripts`).
+    scripts: std::sync::OnceLock<crate::scripts::ScriptHost>,
 }
 
 impl AppEngine {
@@ -221,11 +450,20 @@ impl AppEngine {
 
         let mut multistream = MultistreamEngine::new();
         multistream.set_ffmpeg_path(initial.ffmpeg_path.clone());
+        multistream.set_encoder_settings(initial.stream_encoder.clone());
+        multistream.set_audio_output(initial.audio_output.clone());
         multistream.set_dynamic_bitrate(initial.dynamic_bitrate.clone());
+        multistream.set_network_settings(initial.network.clone());
+        let (canvas_h, canvas_v) = canvas_sizes(&initial.video);
+        multistream.set_canvas_dimensions(canvas_h, canvas_v);
 
         let audio_mixer = Arc::new(Mutex::new(AudioMixerEngine::new(
             initial.audio_mixer.clone(),
         )));
+        audio_mixer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_peak_meter(initial.audio_output.peak_meter);
         let audio_runtime = Arc::new(AudioRuntime::new(audio_mixer.clone()));
         let capture = CaptureManager::new(initial.studio.fps);
         let gpu_capture = if init_gpu_eagerly {
@@ -234,6 +472,7 @@ impl AppEngine {
             GpuCaptureEngine::new_deferred(initial.gpu_pipeline.clone())
         };
         let mut compositor = Compositor::new(initial.studio.clone());
+        compositor.resize_canvas(canvas_h, canvas_v);
         if init_gpu_eagerly
             && initial.gpu_pipeline.prefer_wgpu
             && initial.gpu_pipeline.zero_copy_enabled
@@ -254,6 +493,7 @@ impl AppEngine {
             .iter()
             .find(|s| s.id == initial.scenes.preview_scene_id)
             .cloned();
+        compositor.set_scene_library(&initial.scenes.scenes);
         compositor.set_scenes_with_config(
             prog_scene,
             prev_scene,
@@ -262,7 +502,8 @@ impl AppEngine {
             Some(initial.scenes.custom_transition.clone()),
             now_ms(),
         );
-        let virtual_cam = VirtualCameraEngine::new(initial.virtual_camera.clone());
+        let mut virtual_cam = VirtualCameraEngine::new(initial.virtual_camera.clone());
+        virtual_cam.set_canvas_sizes(canvas_h, canvas_v);
         let rtc_host = RtcHostState::new(
             initial.quality.clone(),
             initial.audio_mixer.party_voice_enabled,
@@ -274,6 +515,7 @@ impl AppEngine {
         let (obs_event_tx, _) = broadcast::channel::<ObsEvent>(512);
         let bg_cancel = CancellationToken::new();
 
+        let (hotkey_tx, mut hotkey_rx) = mpsc::unbounded_channel::<HotkeyEvent>();
         let engine = Arc::new(Self {
             store,
             twitch_login,
@@ -281,12 +523,16 @@ impl AppEngine {
             multichat,
             multistream: Arc::new(AsyncMutex::new(multistream)),
             recorder: Arc::new(Mutex::new(recorder)),
+            native_recorder: Arc::new(AsyncMutex::new(NativeRecorder::new())),
             audio_mixer,
             audio_runtime,
+            audio_feeds: Mutex::new(vec![None; AUDIO_TRACKS]),
+            stream_audio_track: Arc::new(AtomicU8::new(1)),
             capture: Arc::new(Mutex::new(capture)),
             gpu_capture: Arc::new(Mutex::new(gpu_capture)),
             compositor: Arc::new(Mutex::new(compositor)),
             virtual_cam: Arc::new(Mutex::new(virtual_cam)),
+            ndi_outputs: Arc::new(Mutex::new(crate::ndi::NdiOutputs::new())),
             obs_ws: Arc::new(AsyncMutex::new(None)),
             rpc_clients: Arc::new(AtomicUsize::new(0)),
             rtc_host: Arc::new(Mutex::new(rtc_host)),
@@ -295,10 +541,15 @@ impl AppEngine {
             viewer_client: Arc::new(AsyncMutex::new(SignalingClient::new())),
             updater: Arc::new(UpdateManager::new()),
             hotkeys: Mutex::new(None),
+            hotkey_tx,
+            hotkey_runtime: Mutex::new(HotkeyRuntime::default()),
+            preview_hub: Mutex::new(None),
+            repaint_hook: Mutex::new(None),
             evt_tx,
             obs_event_tx,
             bg_cancel,
             gpu_pipeline_inited: AtomicBool::new(init_gpu_eagerly),
+            scripts: std::sync::OnceLock::new(),
         });
 
         // Encaminha mudanças de status de captura de áudio por aplicativo para a UI
@@ -309,40 +560,44 @@ impl AppEngine {
             }
         });
 
-        // Encaminha PCM mixado do Program Bus (48 kHz f32le) para o encoder nativo quando ativo
-        let mut pcm_rx = engine.audio_runtime.subscribe_program_pcm();
-        let eng_pcm = Arc::downgrade(&engine);
-        let cancel_pcm = engine.bg_cancel.clone();
+        // Mantém as faixas de áudio alinhadas ao que a gravação e a transmissão usam. Início e
+        // parada também chamam a reconciliação direto; este laço cobre trocas de configuração.
+        let eng_ndi = engine.clone();
+        tokio::spawn(async move {
+            eng_ndi.apply_ndi_settings();
+        });
+
+        let eng_feed = Arc::downgrade(&engine);
+        let cancel_feed = engine.bg_cancel.clone();
         tokio::spawn(async move {
             loop {
-                let pkt = tokio::select! {
-                    _ = cancel_pcm.cancelled() => break,
-                    res = pcm_rx.recv() => res,
-                };
-                match pkt {
-                    Ok(pcm) => {
-                        let Some(eng) = eng_pcm.upgrade() else {
-                            break;
-                        };
-                        if let Ok(mut ms) = eng.multistream.try_lock() {
-                            if ms.is_native_mode() {
-                                ms.push_native_audio_pcm(&pcm);
-                            }
-                        };
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => break,
+                tokio::select! {
+                    _ = cancel_feed.cancelled() => break,
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => {}
                 }
+                let Some(eng) = eng_feed.upgrade() else {
+                    break;
+                };
+                eng.reconcile_audio_feeds().await;
+            }
+        });
+
+        // Atalhos (listener do SO e OBS): cada evento executa no engine, em ordem, sem depender da
+        // janela. Ver `hotkey_dispatch`.
+        let eng_hotkeys = Arc::downgrade(&engine);
+        tokio::spawn(async move {
+            while let Some(ev) = hotkey_rx.recv().await {
+                let Some(eng) = eng_hotkeys.upgrade() else {
+                    break;
+                };
+                eng.handle_hotkey_event(&ev.id, ev.pressed).await;
             }
         });
 
         if spawn_os_daemons {
-            let evt_hk = engine.evt_tx.clone();
-            let hk = HotkeyManager::spawn(initial.hotkeys.clone(), move |action| {
-                let _ = evt_hk.send(RpcEvent {
-                    event: "hotkey:triggered".to_string(),
-                    payload: Value::String(action.as_str().to_string()),
-                });
+            let hk_tx = engine.hotkey_tx.clone();
+            let hk = HotkeyManager::spawn(initial.hotkeys.clone(), move |ev| {
+                let _ = hk_tx.send(ev);
             });
             *engine.hotkeys.lock().unwrap_or_else(|e| e.into_inner()) = Some(hk);
 
@@ -472,11 +727,7 @@ impl AppEngine {
                     if let Some(st) = live_status {
                         eng.emit_serializable("multistream:status", &st);
                     }
-                    let rec = eng
-                        .recorder
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .status();
+                    let rec = eng.recorder_status_snapshot().await;
                     if rec.recording || rec.replayBufferActive {
                         eng.emit_serializable("recorder:status", &rec);
                     }
@@ -484,7 +735,179 @@ impl AppEngine {
             }
         });
 
+        Self::start_scripts(&engine);
+        // Plugins WASM: ponte de comandos (import `call`) e carga dos plugins ativados.
+        if spawn_os_daemons {
+            let host = Arc::clone(crate::plugins::host());
+            host.set_bridge(Arc::new(EngineBridge {
+                engine: Arc::downgrade(&engine),
+                handle: tokio::runtime::Handle::try_current().ok(),
+            }));
+            let cfg = engine.store.snapshot().plugins.plugins;
+            let _ = std::thread::Builder::new()
+                .name("plugins-carga".into())
+                .spawn(move || host.restore(&cfg));
+        }
+
         engine
+    }
+
+    /// Inicia a thread de scripts e a ponte que encaminha eventos do barramento para eles.
+    fn start_scripts(engine: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let live = Arc::new(AtomicBool::new(false));
+        let recording = Arc::new(AtomicBool::new(false));
+        let backend = Arc::new(EngineScriptBackend {
+            engine: Arc::downgrade(engine),
+            store: engine.store.clone(),
+            handle,
+            live: live.clone(),
+            recording: recording.clone(),
+        });
+        let data_dir = engine
+            .store
+            .path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("script-data");
+        let host = crate::scripts::ScriptHost::spawn(backend, data_dir);
+        host.sync(engine.store.snapshot().scripts.scripts);
+        let _ = engine.scripts.set(host);
+
+        let mut rx = engine.subscribe();
+        let weak = Arc::downgrade(engine);
+        let cancel = engine.bg_cancel.clone();
+        tokio::spawn(async move {
+            let mut mapper = crate::scripts::ScriptEventMapper::default();
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    item = rx.recv() => match item {
+                        Ok(ev) => {
+                            match ev.event.as_str() {
+                                "multistream:status" => live.store(
+                                    ev.payload.get("active").and_then(Value::as_bool).unwrap_or(false),
+                                    Ordering::Relaxed,
+                                ),
+                                "recorder:status" => recording.store(
+                                    ev.payload.get("recording").and_then(Value::as_bool).unwrap_or(false),
+                                    Ordering::Relaxed,
+                                ),
+                                _ => {}
+                            }
+                            let events = mapper.map(&ev.event, &ev.payload);
+                            if events.is_empty() {
+                                continue;
+                            }
+                            let Some(eng) = weak.upgrade() else { break };
+                            if let Some(host) = eng.scripts.get() {
+                                for event in events {
+                                    host.send_event(event);
+                                }
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        });
+    }
+
+    /// Estado dos scripts para a interface (lido direto da thread de scripts).
+    pub fn scripts_status(&self) -> Vec<crate::scripts::ScriptStatus> {
+        self.scripts.get().map(|h| h.statuses()).unwrap_or_default()
+    }
+
+    /// Linhas de log recentes de um script.
+    pub fn scripts_log(&self, script_id: &str) -> Vec<String> {
+        self.scripts
+            .get()
+            .map(|h| h.log_lines(script_id))
+            .unwrap_or_default()
+    }
+
+    /// Comandos `scripts.*`: registro (lista persistida em `settings.scripts`) e recarga.
+    async fn scripts_command(&self, method: &str, params: Value) -> Value {
+        fn error(message: &str) -> Value {
+            json!({ "ok": false, "error": message })
+        }
+        let id = params
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut list = self.store.snapshot().scripts.scripts;
+        let Some(host) = self.scripts.get() else {
+            return error("O motor de scripts não está disponível.");
+        };
+        match method {
+            "scripts.list" => json!({ "ok": true, "scripts": self.scripts_status() }),
+            "scripts.log" => json!({ "ok": true, "lines": self.scripts_log(&id) }),
+            "scripts.add" => {
+                let path = params
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let file = std::path::Path::new(&path);
+                if path.is_empty() || !file.is_file() {
+                    return error("Arquivo não encontrado.");
+                }
+                if file.extension().and_then(|e| e.to_str()) != Some("rhai") {
+                    return error("O arquivo precisa ter a extensão .rhai.");
+                }
+                if list.iter().any(|e| e.path == path) {
+                    return error("Este script já está na lista.");
+                }
+                let new_id = uuid::Uuid::new_v4().to_string();
+                list.push(crate::protocol::ScriptEntry {
+                    id: new_id.clone(),
+                    path,
+                    enabled: true,
+                });
+                self.save_scripts(list).await;
+                json!({ "ok": true, "id": new_id })
+            }
+            "scripts.remove" => {
+                let before = list.len();
+                list.retain(|e| e.id != id);
+                if list.len() == before {
+                    return error("Script não encontrado.");
+                }
+                self.save_scripts(list).await;
+                json!({ "ok": true })
+            }
+            "scripts.enable" | "scripts.disable" => {
+                let enabled = method == "scripts.enable";
+                let Some(entry) = list.iter_mut().find(|e| e.id == id) else {
+                    return error("Script não encontrado.");
+                };
+                entry.enabled = enabled;
+                self.save_scripts(list).await;
+                json!({ "ok": true })
+            }
+            "scripts.reload" => {
+                if !list.iter().any(|e| e.id == id) {
+                    return error("Script não encontrado.");
+                }
+                host.reload(&id);
+                json!({ "ok": true })
+            }
+            _ => error("Método de script desconhecido."),
+        }
+    }
+
+    /// Grava a lista de scripts nas configurações e a envia à thread de scripts.
+    async fn save_scripts(&self, list: Vec<crate::protocol::ScriptEntry>) {
+        self.apply_settings_patch_internal(json!({ "scripts": { "scripts": list.clone() } }))
+            .await;
+        if let Some(host) = self.scripts.get() {
+            host.sync(list);
+        }
     }
 
     /// Inicializa o pipeline GPU (DXGI Desktop Duplication + compositor `wgpu`) em uma thread
@@ -542,6 +965,8 @@ impl AppEngine {
             event: event.to_string(),
             payload: payload.clone(),
         });
+        // Plugins WASM com permissão `events` (não bloqueante; sem plugins, custo zero).
+        crate::plugins::forward_event(event, &payload);
         for obs_ev in translate_rpc_event(event, &payload) {
             let _ = self.obs_event_tx.send(obs_ev);
         }
@@ -611,6 +1036,151 @@ impl AppEngine {
             .status(&backend, &adapter, &driver)
     }
 
+    /// Status do gravador para a UI: o Replay Buffer (`RecorderEngine`) com a gravação nativa
+    /// sobreposta quando ela está ativa.
+    pub async fn recorder_status_snapshot(&self) -> crate::protocol::RecorderStatus {
+        let mut st = self
+            .recorder
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .status();
+        let native = self.native_recorder.lock().await.status();
+        if native.recording {
+            st.recording = true;
+            st.paused = native.paused;
+            st.recordingPath = native.path.map(|p| p.to_string_lossy().into_owned());
+            st.recordingDurationSec = native.elapsed_sec;
+        }
+        st
+    }
+
+    /// Liga e desliga as tarefas de encaminhamento de áudio conforme a gravação e a transmissão
+    /// precisam de cada faixa. Faixa sem uso não é mais mixada (sem custo de CPU).
+    pub async fn reconcile_audio_feeds(&self) {
+        let rec_mask = self.native_recorder.lock().await.audio_track_mask();
+        let (stream_mask, stream_track) = {
+            let ms = self.multistream.lock().await;
+            if ms.is_native_mode() && ms.engine_status().active {
+                let track = self
+                    .store
+                    .snapshot()
+                    .stream_encoder
+                    .audio_track
+                    .clamp(1, AUDIO_TRACKS as u8);
+                (1u8 << (track - 1), track)
+            } else {
+                (0, 1)
+            }
+        };
+        self.stream_audio_track
+            .store(stream_track, Ordering::Relaxed);
+
+        let wanted = rec_mask | stream_mask;
+        let mut feeds = self.audio_feeds.lock().unwrap_or_else(|e| e.into_inner());
+        for (slot, feed) in feeds.iter_mut().enumerate() {
+            let track = slot as u8 + 1;
+            let needed = wanted & (1 << slot) != 0;
+            match (needed, feed.is_some()) {
+                (true, false) => {
+                    let cancel = CancellationToken::new();
+                    spawn_track_feed(
+                        track,
+                        self.audio_runtime.subscribe_track_pcm(track),
+                        cancel.clone(),
+                        self.native_recorder.clone(),
+                        self.multistream.clone(),
+                        self.stream_audio_track.clone(),
+                    );
+                    *feed = Some(cancel);
+                }
+                (false, true) => {
+                    if let Some(cancel) = feed.take() {
+                        cancel.cancel();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Liga, desliga ou reinicia as saídas NDI conforme `AppSettings.ndi`.
+    pub fn apply_ndi_settings(&self) {
+        let cfg = self.store.snapshot().ndi.clone();
+        self.ndi_outputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .apply(&cfg, &self.audio_runtime);
+    }
+
+    /// Encerra todas as tarefas de encaminhamento de áudio (desligamento do aplicativo).
+    fn stop_audio_feeds(&self) {
+        let mut feeds = self.audio_feeds.lock().unwrap_or_else(|e| e.into_inner());
+        for feed in feeds.iter_mut() {
+            if let Some(cancel) = feed.take() {
+                cancel.cancel();
+            }
+        }
+    }
+
+    /// Dimensões e fps atuais para uma nova gravação nativa, com o encoder já detectado.
+    async fn native_recording_config(&self) -> Result<NativeRecorderConfig, String> {
+        let snap = self.store.snapshot();
+        let (width, height) = {
+            let comp = self.compositor.lock().unwrap_or_else(|e| e.into_inner());
+            (comp.program.width, comp.program.height)
+        };
+        let detected = {
+            let mut ms = self.multistream.lock().await;
+            if ms.detected_encoder().is_empty() {
+                ms.refresh_probe().await;
+            }
+            ms.detected_encoder().to_string()
+        };
+        let encoder = if snap.recording.use_stream_encoder {
+            snap.stream_encoder.clone()
+        } else {
+            snap.recording.encoder.clone()
+        };
+        let output_dir = self
+            .recorder
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .recording_dir()
+            .to_path_buf();
+        // Limite mínimo de 10 MB: uma divisão menor abriria arquivo novo a cada poucos segundos.
+        let split_mb = snap.recording.split_mb;
+        let split_bytes = if split_mb == 0 {
+            0
+        } else {
+            u64::from(split_mb.max(10)) * 1024 * 1024
+        };
+        Ok(NativeRecorderConfig {
+            output_dir,
+            format: snap.recording.format,
+            encoder,
+            detected_encoder: detected,
+            ffmpeg_path: snap.ffmpeg_path.clone(),
+            width,
+            height,
+            video: snap.video.clone(),
+            filename_pattern: snap.recording.filename_pattern.clone(),
+            split_secs: u64::from(snap.recording.split_minutes) * 60,
+            split_bytes,
+            audio_tracks: snap.recording.audio_tracks,
+            audio_output: snap.audio_output.clone(),
+        })
+    }
+
+    /// Resolução base travada: transmissão, gravação ou câmera virtual em uso.
+    pub fn canvas_locked(&self) -> bool {
+        let vcam_active = self
+            .virtual_cam
+            .lock()
+            .map(|v| v.status().active)
+            .unwrap_or(false);
+        self.is_busy() || vcam_active
+    }
+
     pub fn is_busy(&self) -> bool {
         let rec_active = self
             .recorder
@@ -618,12 +1188,17 @@ impl AppEngine {
             .unwrap_or_else(|e| e.into_inner())
             .status()
             .recording;
+        let native_rec_active = self
+            .native_recorder
+            .try_lock()
+            .map(|r| r.is_active())
+            .unwrap_or(false);
         let ms_active = self
             .multistream
             .try_lock()
             .map(|m| m.engine_status().active)
             .unwrap_or(false);
-        rec_active || ms_active
+        rec_active || native_rec_active || ms_active
     }
 
     pub async fn collect_telemetry(&self) -> TelemetryStats {
@@ -644,11 +1219,7 @@ impl AppEngine {
             .unwrap_or_else(|e| e.into_inner())
             .telemetry();
         let gpu_st = self.gpu_pipeline_status();
-        let rec_status = self
-            .recorder
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .status();
+        let rec_status = self.recorder_status_snapshot().await;
         let muted_speaking = self
             .audio_mixer
             .lock()
@@ -702,10 +1273,62 @@ impl AppEngine {
             .cloned()
     }
 
+    /// Importação do OBS: `preview` só calcula o plano; `apply` grava cenas, áudio e perfil
+    /// pelo mesmo caminho de `settings.set` (com `settings:changed`).
+    async fn obs_import_run(&self, params: &Value, apply: bool) -> Value {
+        let req = match crate::obs_import::ImportRequest::from_json(params) {
+            Ok(r) => r,
+            Err(e) => return json!({ "ok": false, "error": e }),
+        };
+        let prev = self.store.snapshot();
+        let base = (prev.video.base_width, prev.video.base_height);
+        let mut plan = match crate::obs_import::build_plan(&req, base) {
+            Ok(p) => p,
+            Err(e) => return json!({ "ok": false, "error": e }),
+        };
+        if !apply {
+            return json!({ "ok": true, "summary": plan.summary, "warnings": plan.warnings });
+        }
+        // Com transmissão/gravação ativas, o canvas base não pode mudar: o restante entra.
+        if self.canvas_locked() {
+            if let Some(video) = plan.patch.get_mut("video").and_then(Value::as_object_mut) {
+                if video.remove("baseWidth").is_some() | video.remove("baseHeight").is_some() {
+                    plan.warnings.push(
+                        "resolução base do perfil não aplicada: pare a transmissão e a gravação para trocá-la."
+                            .into(),
+                    );
+                }
+            }
+        }
+        if let Some(dest) = plan.destination.as_ref() {
+            let mut list = prev.destinations.clone();
+            let mut dest = dest.clone();
+            dest.has_key = plan.stream_key.is_some();
+            dest.enabled = dest.has_key;
+            list.retain(|d| d.server != dest.server);
+            list.push(dest);
+            plan.patch["destinations"] = serde_json::to_value(&list).unwrap_or(Value::Null);
+        }
+        // A chave vai ao cofre antes do patch: se o cofre falhar, nada é aplicado pela metade.
+        if let (Some(dest), Some(key)) = (plan.destination.as_ref(), plan.stream_key.as_deref()) {
+            if let Err(e) = self.store.set_secret(
+                &stream_key_secret(&self.store.active_profile_id(), &dest.id),
+                Some(key),
+            ) {
+                return json!({ "ok": false, "error": e });
+            }
+        }
+        let _ = self.apply_settings_patch_internal(plan.patch.clone()).await;
+        json!({ "ok": true, "summary": plan.summary, "warnings": plan.warnings })
+    }
+
     /// Aplica um patch parcial nas configurações, propaga mudanças para todos os
     /// subsistemas nativos (áudio, compositor/transições, GPU zero-copy, ABR, câmera virtual,
     /// hotkeys, multichat) e emite `settings:changed` + diffs `ObsEvent`.
-    async fn apply_settings_patch_internal(&self, patch: Value) -> (AppSettings, AppSettings) {
+    pub(crate) async fn apply_settings_patch_internal(
+        &self,
+        patch: Value,
+    ) -> (AppSettings, AppSettings) {
         let prev = self.store.snapshot();
         let next = self.store.apply_patch(patch);
 
@@ -726,6 +1349,24 @@ impl AppEngine {
                 .lock()
                 .await
                 .set_ffmpeg_path(next.ffmpeg_path.clone());
+        }
+        if next.stream_encoder != prev.stream_encoder {
+            self.multistream
+                .lock()
+                .await
+                .set_encoder_settings(next.stream_encoder.clone());
+        }
+        if next.audio_output.peak_meter != prev.audio_output.peak_meter {
+            self.audio_mixer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_peak_meter(next.audio_output.peak_meter);
+        }
+        if next.audio_output != prev.audio_output {
+            self.multistream
+                .lock()
+                .await
+                .set_audio_output(next.audio_output.clone());
         }
         if serde_json::to_string(&next.audio_mixer).ok()
             != serde_json::to_string(&prev.audio_mixer).ok()
@@ -758,6 +1399,21 @@ impl AppEngine {
                 .unwrap_or_else(|e| e.into_inner())
                 .apply_settings(next.studio.clone());
         }
+        if next.video.base_width != prev.video.base_width
+            || next.video.base_height != prev.video.base_height
+        {
+            // Só chega aqui com o estúdio parado (ver `settings.set`): redimensiona os canvas.
+            let (h, v) = canvas_sizes(&next.video);
+            self.compositor
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .resize_canvas(h, v);
+            self.multistream.lock().await.set_canvas_dimensions(h, v);
+            self.virtual_cam
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_canvas_sizes(h, v);
+        }
         if serde_json::to_string(&next.scenes).ok() != serde_json::to_string(&prev.scenes).ok() {
             let prog_scene = next
                 .scenes
@@ -771,17 +1427,16 @@ impl AppEngine {
                 .iter()
                 .find(|s| s.id == next.scenes.preview_scene_id)
                 .cloned();
-            self.compositor
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .set_scenes_with_config(
-                    prog_scene,
-                    prev_scene,
-                    next.scenes.transition_type,
-                    next.scenes.transition_duration_ms,
-                    Some(next.scenes.custom_transition.clone()),
-                    now_ms(),
-                );
+            let mut comp = self.compositor.lock().unwrap_or_else(|e| e.into_inner());
+            comp.set_scene_library(&next.scenes.scenes);
+            comp.set_scenes_with_config(
+                prog_scene,
+                prev_scene,
+                next.scenes.transition_type,
+                next.scenes.transition_duration_ms,
+                Some(next.scenes.custom_transition.clone()),
+                now_ms(),
+            );
         }
         if serde_json::to_string(&next.gpu_pipeline).ok()
             != serde_json::to_string(&prev.gpu_pipeline).ok()
@@ -813,6 +1468,12 @@ impl AppEngine {
                 .await
                 .set_dynamic_bitrate(next.dynamic_bitrate.clone());
         }
+        if next.network != prev.network {
+            self.multistream
+                .lock()
+                .await
+                .set_network_settings(next.network.clone());
+        }
         if serde_json::to_string(&next.virtual_camera).ok()
             != serde_json::to_string(&prev.virtual_camera).ok()
         {
@@ -822,6 +1483,9 @@ impl AppEngine {
                 vcam.status()
             };
             self.emit_serializable("virtual-cam:status", &vcam_st);
+        }
+        if next.ndi != prev.ndi {
+            self.apply_ndi_settings();
         }
         if serde_json::to_string(&next.hotkeys).ok() != serde_json::to_string(&prev.hotkeys).ok() {
             if let Some(hk) = self
@@ -931,6 +1595,68 @@ impl AppEngine {
         }
     }
 
+    fn plugin_entry(&self, id: &str) -> Option<crate::protocol::PluginEntry> {
+        self.store
+            .snapshot()
+            .plugins
+            .plugins
+            .into_iter()
+            .find(|p| p.id == id)
+    }
+
+    fn plugin_save_entry(&self, entry: crate::protocol::PluginEntry) {
+        let mut list = self.store.snapshot().plugins.plugins;
+        match list.iter_mut().find(|p| p.id == entry.id) {
+            Some(slot) => *slot = entry,
+            None => list.push(entry),
+        }
+        self.store
+            .apply_patch(json!({ "plugins": { "plugins": list } }));
+    }
+
+    /// Ativa (ou reinicia) um plugin em thread de bloqueio e grava a configuração resultante.
+    /// Reaplica aos canais do mixer os filtros de plugin resolvidos (após ativar, desativar,
+    /// remover ou recarregar plugins).
+    fn refresh_audio_plugin_filters(&self) {
+        self.audio_mixer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .refresh_plugin_filters();
+    }
+
+    async fn plugin_activate(
+        &self,
+        id: &str,
+        granted: Vec<String>,
+        settings: Value,
+        remember_enabled: bool,
+    ) -> Value {
+        let host = Arc::clone(crate::plugins::host());
+        let (i, g, s) = (id.to_string(), granted.clone(), settings.clone());
+        let res = tokio::task::spawn_blocking(move || host.enable(&i, &g, &s))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        self.refresh_audio_plugin_filters();
+        let mut entry = self.plugin_entry(id).unwrap_or_default();
+        entry.id = id.to_string();
+        entry.granted = granted;
+        entry.settings = settings;
+        match res {
+            Ok(()) => {
+                entry.enabled = true;
+                self.plugin_save_entry(entry);
+                json!({ "ok": true })
+            }
+            Err(error) => {
+                if remember_enabled {
+                    entry.enabled = false;
+                    self.plugin_save_entry(entry);
+                }
+                json!({ "ok": false, "error": error })
+            }
+        }
+    }
+
     pub async fn handle_command(self: &Arc<Self>, method: &str, params: Value) -> Value {
         match method {
             "app.info" | "app_info" => {
@@ -964,19 +1690,63 @@ impl AppEngine {
             "chat_is_popout_open" => Value::Bool(false),
 
             // ------------------------------------------------ Settings & Sistema
+            "profiles.list" | "profiles_list" | "profiles.create" | "profiles_create"
+            | "profiles.rename" | "profiles_rename" | "profiles.delete" | "profiles_delete"
+            | "profiles.switch" | "profiles_switch" | "profiles.export" | "profiles_export"
+            | "profiles.import" | "profiles_import" | "collections.list" | "collections_list"
+            | "collections.create" | "collections_create" | "collections.rename"
+            | "collections_rename" | "collections.delete" | "collections_delete"
+            | "collections.switch" | "collections_switch" | "collections.export"
+            | "collections_export" | "collections.import" | "collections_import" => {
+                self.profile_command(method, params).await
+            }
+            "scripts.list" | "scripts.add" | "scripts.remove" | "scripts.enable"
+            | "scripts.disable" | "scripts.reload" | "scripts.log" => {
+                self.scripts_command(method, params).await
+            }
             "settings.get" | "settings_get" => {
                 serde_json::to_value(self.store.snapshot()).unwrap_or(Value::Null)
             }
             "settings.set" | "settings_set" => {
                 let patch = params.get("patch").cloned().unwrap_or(params);
-                let (prev, next) = self.apply_settings_patch_internal(patch).await;
-                if serde_json::to_string(&next.external_control).ok()
-                    != serde_json::to_string(&prev.external_control).ok()
-                {
-                    let _ = self.reconcile_obs_ws().await;
+                if patch_changes_base_canvas(&patch) && self.canvas_locked() {
+                    json!({
+                        "ok": false,
+                        "error": "Não é possível mudar a resolução base durante a transmissão ou gravação."
+                    })
+                } else {
+                    let (prev, next) = self.apply_settings_patch_internal(patch).await;
+                    if serde_json::to_string(&next.external_control).ok()
+                        != serde_json::to_string(&prev.external_control).ok()
+                    {
+                        let _ = self.reconcile_obs_ws().await;
+                    }
+                    serde_json::to_value(&next).unwrap_or(Value::Null)
                 }
-                serde_json::to_value(&next).unwrap_or(Value::Null)
             }
+            "obs_import.scan" | "obs_import_scan" => {
+                let dir = params
+                    .get("dir")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let roots: Vec<std::path::PathBuf> = if dir.is_empty() {
+                    crate::obs_import::find_obs_config_dirs()
+                } else {
+                    vec![std::path::PathBuf::from(dir)]
+                };
+                let entries: Vec<Value> = roots
+                    .iter()
+                    .map(|r| {
+                        serde_json::to_value(crate::obs_import::scan_root(r)).unwrap_or(Value::Null)
+                    })
+                    .collect();
+                json!({ "ok": true, "roots": entries })
+            }
+            "obs_import.preview" | "obs_import_preview" => {
+                self.obs_import_run(&params, false).await
+            }
+            "obs_import.apply" | "obs_import_apply" => self.obs_import_run(&params, true).await,
             "hotkeys.conflicts" | "hotkeys_conflicts" => {
                 let bindings: HotkeyBindings = params
                     .get("bindings")
@@ -988,7 +1758,7 @@ impl AppEngine {
                     .map(|c| {
                         json!({
                             "accelerator": c.accelerator,
-                            "actions": c.actions.iter().map(|a| a.as_str()).collect::<Vec<_>>(),
+                            "ids": c.ids,
                         })
                     })
                     .collect();
@@ -1162,7 +1932,8 @@ impl AppEngine {
                 match validate_stream_key(dest.platform, raw_key) {
                     Err(e) => json!({ "ok": false, "error": e }),
                     Ok(None) => {
-                        let _ = self.store.set_secret(&stream_key_secret(id), None);
+                        let pid = self.store.active_profile_id();
+                        let _ = self.store.set_secret(&stream_key_secret(&pid, id), None);
                         let next = self.store.update_destination(id, |d| {
                             d.has_key = false;
                             d.enabled = false;
@@ -1171,9 +1942,10 @@ impl AppEngine {
                         json!({ "ok": true })
                     }
                     Ok(Some(clean_key)) => {
+                        let pid = self.store.active_profile_id();
                         if let Err(e) = self
                             .store
-                            .set_secret(&stream_key_secret(id), Some(&clean_key))
+                            .set_secret(&stream_key_secret(&pid, id), Some(&clean_key))
                         {
                             return json!({ "ok": false, "error": e });
                         }
@@ -1188,7 +1960,8 @@ impl AppEngine {
             }
             "destinations.unlink" | "dest_unlink" => {
                 let id = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                let _ = self.store.set_secret(&stream_key_secret(id), None);
+                let pid = self.store.active_profile_id();
+                let _ = self.store.set_secret(&stream_key_secret(&pid, id), None);
                 let _ = self.store.set_secret(&twitch_refresh_secret(id), None);
                 self.twitch_api.clear_cached_token().await;
                 let next = self.store.update_destination(id, |d| {
@@ -1206,6 +1979,8 @@ impl AppEngine {
                     .unwrap_or("twitch-main")
                     .to_string();
                 let custom_cid = self.store.snapshot().twitch_client_id;
+                // A chave pertence ao perfil ativo no momento em que o login começou.
+                let pid = self.store.active_profile_id();
                 let eng = self.clone();
                 tokio::spawn(async move {
                     let res = eng
@@ -1217,7 +1992,7 @@ impl AppEngine {
                     if let Ok(outcome) = res {
                         let _ = eng
                             .store
-                            .set_secret(&stream_key_secret(&id), Some(&outcome.stream_key));
+                            .set_secret(&stream_key_secret(&pid, &id), Some(&outcome.stream_key));
                         if let Some(ref rt) = outcome.refresh_token {
                             let _ = eng.store.set_secret(&twitch_refresh_secret(&id), Some(rt));
                         }
@@ -1480,6 +2255,143 @@ impl AppEngine {
                 }
             }
 
+            // ------------------------------------------------ Plugins WASM (Fase 5)
+            "plugins.list" => {
+                let host = crate::plugins::host();
+                host.rescan();
+                let cfg = self.store.snapshot().plugins.plugins;
+                json!({ "ok": true, "plugins": host.views(&cfg), "dir": host.base_dir() })
+            }
+            "plugins.install" => {
+                let path = params
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if path.is_empty() {
+                    return json!({ "ok": false, "error": "Caminho do plugin não informado." });
+                }
+                let host = Arc::clone(crate::plugins::host());
+                let res =
+                    tokio::task::spawn_blocking(move || host.install(std::path::Path::new(&path)))
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()));
+                match res {
+                    Ok(m) => json!({ "ok": true, "id": m.id }),
+                    Err(error) => json!({ "ok": false, "error": error }),
+                }
+            }
+            "plugins.enable" => {
+                let id = params
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let granted: Vec<String> = params
+                    .get("granted")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let settings = params
+                    .get("settings")
+                    .cloned()
+                    .or_else(|| self.plugin_entry(&id).map(|p| p.settings))
+                    .unwrap_or_else(|| json!({}));
+                self.plugin_activate(&id, granted, settings, true).await
+            }
+            "plugins.disable" => {
+                let id = params
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                crate::plugins::host().disable(&id);
+                self.refresh_audio_plugin_filters();
+                let mut entry = self.plugin_entry(&id).unwrap_or_default();
+                entry.id = id.clone();
+                entry.enabled = false;
+                self.plugin_save_entry(entry);
+                json!({ "ok": true })
+            }
+            "plugins.remove" => {
+                let id = params
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                match crate::plugins::host().remove(&id) {
+                    Ok(()) => {
+                        self.refresh_audio_plugin_filters();
+                        let mut list = self.store.snapshot().plugins.plugins;
+                        list.retain(|p| p.id != id);
+                        self.store
+                            .apply_patch(json!({ "plugins": { "plugins": list } }));
+                        json!({ "ok": true })
+                    }
+                    Err(error) => json!({ "ok": false, "error": error }),
+                }
+            }
+            "plugins.reload" => {
+                let host = Arc::clone(crate::plugins::host());
+                let cfg = self.store.snapshot().plugins.plugins;
+                let id = params.get("id").and_then(|v| v.as_str()).map(String::from);
+                let res = tokio::task::spawn_blocking(move || {
+                    host.rescan();
+                    match id {
+                        Some(id) => match cfg.iter().find(|p| p.id == id) {
+                            Some(p) if p.enabled => host.enable(&p.id, &p.granted, &p.settings),
+                            _ => Ok(()),
+                        },
+                        None => {
+                            host.restore(&cfg);
+                            Ok(())
+                        }
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                self.refresh_audio_plugin_filters();
+                match res {
+                    Ok(()) => json!({ "ok": true }),
+                    Err(error) => json!({ "ok": false, "error": error }),
+                }
+            }
+            "plugins.setSettings" => {
+                let id = params
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let settings = params.get("settings").cloned().unwrap_or_else(|| json!({}));
+                let host = crate::plugins::host();
+                let schema = host
+                    .views(&[])
+                    .into_iter()
+                    .find(|v| v.id == id)
+                    .and_then(|v| v.settings_schema);
+                if let Err(error) = crate::plugins::validate_settings(schema.as_ref(), &settings) {
+                    return json!({ "ok": false, "error": error });
+                }
+                let mut entry = self.plugin_entry(&id).unwrap_or_default();
+                entry.id = id.clone();
+                entry.settings = settings.clone();
+                let running = host
+                    .views(&self.store.snapshot().plugins.plugins)
+                    .iter()
+                    .any(|v| v.id == id && v.status == "ativo");
+                if running {
+                    // Reinicia o plugin com os novos ajustes (o `pc_init` recebe `settings`).
+                    let granted = entry.granted.clone();
+                    return self.plugin_activate(&id, granted, settings, false).await;
+                }
+                self.plugin_save_entry(entry);
+                json!({ "ok": true })
+            }
+
             // ------------------------------------------------ Plugins VST3 / CLAP
             "plugins.scan" | "plugins_scan" => {
                 let list = tokio::task::spawn_blocking(vst_host::scan_plugins)
@@ -1580,6 +2492,48 @@ impl AppEngine {
                 };
                 self.emit_serializable("virtual-cam:status", &st);
                 serde_json::to_value(st).unwrap_or(Value::Null)
+            }
+            // ------------------------------------------------ NDI (runtime carregado sob demanda)
+            "ndi.status" | "ndi_status" => {
+                let cfg = self.store.snapshot().ndi.clone();
+                let custom = ndi_runtime_override(&params, cfg.runtime_path.as_deref());
+                let rt = tokio::task::spawn_blocking(move || {
+                    crate::ndi::runtime_status(custom.as_deref())
+                })
+                .await
+                .unwrap_or_default();
+                let outs = self
+                    .ndi_outputs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .status();
+                json!({
+                    "ok": true,
+                    "found": rt.found,
+                    "version": rt.version,
+                    "path": rt.path,
+                    "error": rt.error,
+                    "installUrl": crate::ndi::INSTALL_URL,
+                    "outputs": outs,
+                })
+            }
+            "ndi.sources" | "ndi_sources" => {
+                let cfg = self.store.snapshot().ndi.clone();
+                let custom = ndi_runtime_override(&params, cfg.runtime_path.as_deref());
+                let wait_ms = params
+                    .get("waitMs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1500)
+                    .clamp(100, 10_000) as u32;
+                let res = tokio::task::spawn_blocking(move || {
+                    crate::ndi::find_sources_blocking(custom.as_deref(), wait_ms)
+                })
+                .await;
+                match res {
+                    Ok(Ok(list)) => json!({ "ok": true, "sources": list }),
+                    Ok(Err(error)) => json!({ "ok": false, "error": error, "sources": [] }),
+                    Err(error) => json!({ "ok": false, "error": error.to_string(), "sources": [] }),
+                }
             }
             "virtualCam.pushFrame" | "virtual_cam_push_frame" => {
                 let width = params.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
@@ -1944,21 +2898,66 @@ impl AppEngine {
                 let settings = self.store.snapshot();
                 let mut ms = self.multistream.lock().await;
                 ms.set_ffmpeg_path(settings.ffmpeg_path.clone());
+                ms.set_encoder_settings(settings.stream_encoder.clone());
+                ms.set_audio_output(settings.audio_output.clone());
                 let res = ms.refresh_probe().await;
                 json!({ "ffmpegFound": res.ffmpeg_found, "encoder": res.encoder })
             }
+            "autoconfig.start" | "autoconfig_start" => self.autoconfig_start(params).await,
+            "autoconfig.cancel" | "autoconfig_cancel" => {
+                crate::autoconfig::global_runner().cancel();
+                json!({ "ok": true })
+            }
+            "autoconfig.status" | "autoconfig_status" => {
+                crate::autoconfig::global_runner().snapshot()
+            }
+            "autoconfig.apply" | "autoconfig_apply" => {
+                // Trocar resolução/encoder no meio de uma live ou gravação derrubaria a saída.
+                if self.is_busy() {
+                    json!({
+                        "ok": false,
+                        "error": "Encerre a transmissão e a gravação antes de aplicar a nova configuração."
+                    })
+                } else {
+                    self.autoconfig_apply().await
+                }
+            }
+            "encoder.list" | "encoder_list" => {
+                // A detecção roda fora do lock do multistream: pode levar segundos e não
+                // deve travar a transmissão nem outros comandos.
+                let (cached, bin) = {
+                    let ms = self.multistream.lock().await;
+                    (ms.cached_encoders(), ms.ffmpeg_bin())
+                };
+                let encoders = match cached {
+                    Some(list) => list,
+                    None => {
+                        let found = crate::encoder::probe_available_encoders(&bin).await;
+                        self.multistream
+                            .lock()
+                            .await
+                            .store_available_encoders(&bin, found.clone());
+                        found
+                    }
+                };
+                let detected = self.multistream.lock().await.detected_encoder().to_string();
+                json!({ "ok": true, "encoders": encoders, "detected": detected })
+            }
             "multistream.start" | "multistream_start" => {
                 let settings = self.store.snapshot();
-                let fps = params
-                    .get("fps")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(settings.studio.fps as u64) as u32;
+                let mut video = settings.video.clone();
+                if let Some(fps) = params.get("fps").and_then(|v| v.as_u64()) {
+                    // Compatibilidade: `fps` avulso substitui a taxa inteira da saída.
+                    video.fps_num = fps as u32;
+                    video.fps_den = 1;
+                    video.normalize();
+                }
 
                 let dests_with_keys: Vec<(Destination, Option<String>)> = settings
                     .destinations
                     .into_iter()
                     .map(|d| {
-                        let key = self.store.get_secret(&stream_key_secret(&d.id));
+                        let key = self.store.destination_stream_key(&d.id);
                         (d, key)
                     })
                     .collect();
@@ -1967,10 +2966,11 @@ impl AppEngine {
                     .multistream
                     .lock()
                     .await
-                    .start_destinations(&dests_with_keys, fps, settings.ffmpeg_path)
+                    .start_destinations(&dests_with_keys, video, settings.ffmpeg_path)
                     .await;
                 match res {
                     Ok(status) => {
+                        self.reconcile_audio_feeds().await;
                         self.emit_serializable("multistream:status", &status);
                         json!({ "ok": true, "status": status })
                     }
@@ -2007,49 +3007,120 @@ impl AppEngine {
 
             // ------------------------------------------------ Recorder & Replay Buffer (sem deadlock!)
             "recorder.status" | "recorder_status" => {
-                let st = self
-                    .recorder
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .status();
+                let st = self.recorder_status_snapshot().await;
                 serde_json::to_value(st).unwrap_or(Value::Null)
             }
             "recorder.start" | "recorder_start" => {
-                let res = self
-                    .recorder
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .start_recording();
+                let cfg = match self.native_recording_config().await {
+                    Ok(cfg) => cfg,
+                    Err(error) => {
+                        self.emit_serializable(
+                            "recorder:notice",
+                            &RecorderNotice {
+                                message: error.clone(),
+                                is_error: true,
+                                path: String::new(),
+                            },
+                        );
+                        return json!({ "ok": false, "error": error });
+                    }
+                };
+                let res = self.native_recorder.lock().await.start(cfg).await;
                 match res {
-                    Ok(status) => {
+                    Ok(_) => {
+                        self.reconcile_audio_feeds().await;
+                        let status = self.recorder_status_snapshot().await;
                         self.emit_serializable("recorder:status", &status);
                         json!({ "ok": true, "status": status })
                     }
-                    Err(error) => json!({ "ok": false, "error": error }),
+                    Err(error) => {
+                        self.emit_serializable(
+                            "recorder:notice",
+                            &RecorderNotice {
+                                message: error.clone(),
+                                is_error: true,
+                                path: String::new(),
+                            },
+                        );
+                        json!({ "ok": false, "error": error })
+                    }
                 }
             }
             "recorder.stop" | "recorder_stop" => {
-                let (status, finished_path) = self
-                    .recorder
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .stop_recording_with_path();
+                // O lock é solto antes de esperar o FFmpeg finalizar (até 15 s).
+                let session = self.native_recorder.lock().await.take_session();
+                let Some(session) = session else {
+                    let status = self.recorder_status_snapshot().await;
+                    return serde_json::to_value(status).unwrap_or(Value::Null);
+                };
+                let path = session.path().to_path_buf();
+                let status = self.recorder_status_snapshot().await;
                 self.emit_serializable("recorder:status", &status);
-                if let Some(webm) = finished_path {
-                    let ffmpeg = self.store.snapshot().ffmpeg_path;
-                    let rec_ref = self.recorder.clone();
-                    let eng = self.clone();
-                    tokio::spawn(async move {
-                        let final_path = remux_to_mp4(webm, ffmpeg).await;
-                        let st = {
-                            let mut g = rec_ref.lock().unwrap_or_else(|e| e.into_inner());
-                            g.mark_saved_replay_path(final_path);
-                            g.status()
+                match session.finish().await {
+                    Ok(files) => {
+                        let final_path = files.last().cloned().unwrap_or_else(|| path.clone());
+                        let name = final_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let message = if files.len() > 1 {
+                            format!("Gravação salva em {name} ({} arquivos)", files.len())
+                        } else {
+                            format!("Gravação salva em {name}")
                         };
-                        eng.emit_serializable("recorder:status", &st);
-                    });
+                        self.emit_serializable(
+                            "recorder:notice",
+                            &RecorderNotice {
+                                message,
+                                is_error: false,
+                                path: final_path.to_string_lossy().into_owned(),
+                            },
+                        );
+                        let status = self.recorder_status_snapshot().await;
+                        self.emit_serializable("recorder:status", &status);
+                        serde_json::to_value(status).unwrap_or(Value::Null)
+                    }
+                    Err(message) => {
+                        self.emit_serializable(
+                            "recorder:notice",
+                            &RecorderNotice {
+                                message: message.clone(),
+                                is_error: true,
+                                path: path.to_string_lossy().into_owned(),
+                            },
+                        );
+                        json!({ "ok": false, "error": message })
+                    }
                 }
-                serde_json::to_value(status).unwrap_or(Value::Null)
+            }
+            "recorder.pause" | "recorder_pause" | "recorder.resume" | "recorder_resume" => {
+                let pausing = matches!(method, "recorder.pause" | "recorder_pause");
+                let res = {
+                    let rec = self.native_recorder.lock().await;
+                    if pausing {
+                        rec.pause().await
+                    } else {
+                        rec.resume().await
+                    }
+                };
+                match res {
+                    Ok(()) => {
+                        let status = self.recorder_status_snapshot().await;
+                        self.emit_serializable("recorder:status", &status);
+                        json!({ "ok": true, "status": status })
+                    }
+                    Err(error) => {
+                        self.emit_serializable(
+                            "recorder:notice",
+                            &RecorderNotice {
+                                message: error.clone(),
+                                is_error: true,
+                                path: String::new(),
+                            },
+                        );
+                        json!({ "ok": false, "error": error })
+                    }
+                }
             }
             "recorder.setReplayBuffer" | "recorder_set_replay" => {
                 let enabled = params
@@ -2091,8 +3162,22 @@ impl AppEngine {
                 };
                 match save_res {
                     Ok((webm_path, _)) => {
-                        let ffmpeg = self.store.snapshot().ffmpeg_path;
-                        let final_path = remux_to_mp4(webm_path, ffmpeg).await;
+                        let snap = self.store.snapshot();
+                        let (ffmpeg, format) = (snap.ffmpeg_path, snap.recording.format);
+                        let final_path = match remux_recording(webm_path, format, ffmpeg).await {
+                            Ok(p) => p,
+                            Err((p, message)) => {
+                                self.emit_serializable(
+                                    "recorder:notice",
+                                    &RecorderNotice {
+                                        message,
+                                        is_error: true,
+                                        path: p.to_string_lossy().into_owned(),
+                                    },
+                                );
+                                p
+                            }
+                        };
                         let status = {
                             let mut guard = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
                             guard.mark_saved_replay_path(final_path.clone());
@@ -2204,17 +3289,16 @@ impl AppEngine {
                     .iter()
                     .find(|s| s.id == prev_id)
                     .cloned();
-                self.compositor
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .set_scenes_with_config(
-                        prog,
-                        prev,
-                        transition,
-                        duration_ms,
-                        Some(settings.scenes.custom_transition.clone()),
-                        now_ms(),
-                    );
+                let mut comp = self.compositor.lock().unwrap_or_else(|e| e.into_inner());
+                comp.set_scene_library(&settings.scenes.scenes);
+                comp.set_scenes_with_config(
+                    prog,
+                    prev,
+                    transition,
+                    duration_ms,
+                    Some(settings.scenes.custom_transition.clone()),
+                    now_ms(),
+                );
                 json!({ "ok": true })
             }
             "studio.setSceneItemEnabled" | "studio_set_scene_item_enabled" => {
@@ -2338,6 +3422,11 @@ impl AppEngine {
     /// Desligamento gracioso completo sem vazar processos filhos (FFmpeg/sockets/hotkeys/câmera virtual/áudio).
     pub async fn shutdown(&self) {
         self.bg_cancel.cancel();
+        self.stop_audio_feeds();
+        self.ndi_outputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stop_all();
         self.audio_runtime.stop();
         {
             let mut vcam = self.virtual_cam.lock().unwrap_or_else(|e| e.into_inner());
@@ -2353,8 +3442,10 @@ impl AppEngine {
             let _ = ms.stop_async().await;
         }
         {
-            let mut rec = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = rec.stop_recording_with_path();
+            let session = self.native_recorder.lock().await.take_session();
+            if let Some(session) = session {
+                let _ = session.finish().await;
+            }
         }
         self.viewer_client.lock().await.disconnect();
         self.signaling.lock().await.stop().await;
@@ -2381,6 +3472,19 @@ pub use server::{
 fn _keep_unused_imports_happy() {
     let _: Option<PathBuf> = None;
     let _: Option<MultiChatEvent> = None;
+}
+
+/// `true` quando o patch altera a resolução base (mudança que exige compositor parado).
+pub fn patch_changes_base_canvas(patch: &Value) -> bool {
+    let video = patch.get("video");
+    video.is_some_and(|v| v.get("baseWidth").is_some() || v.get("baseHeight").is_some())
+}
+
+/// Tamanhos dos canvas (horizontal, vertical) para uma base `video`. O vertical é o horizontal
+/// girado (9:16 para 16:9), como sempre foi.
+pub fn canvas_sizes(video: &VideoSettings) -> ((u32, u32), (u32, u32)) {
+    let horiz = (video.base_width, video.base_height);
+    (horiz, (video.base_height, video.base_width))
 }
 
 #[cfg(test)]
@@ -2439,6 +3543,95 @@ mod tests {
                 .0,
             http::StatusCode::FORBIDDEN
         );
+    }
+
+    /// Importação do OBS de ponta a ponta: o preview não grava nada; o apply grava cenas,
+    /// áudio, perfil e a chave no cofre (só porque foi pedida).
+    #[tokio::test]
+    async fn obs_import_preview_nao_grava_apply_grava() {
+        let (engine, dir) = test_engine("obs-import");
+        let basic = dir.join("obs").join("basic");
+        let profile = basic.join("profiles").join("Stream Principal");
+        std::fs::create_dir_all(basic.join("scenes")).unwrap();
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(
+            basic.join("scenes").join("Stream Principal.json"),
+            include_str!("../../tests/fixtures/obs/collection.json"),
+        )
+        .unwrap();
+        std::fs::write(
+            profile.join("basic.ini"),
+            include_str!("../../tests/fixtures/obs/profile/basic.ini"),
+        )
+        .unwrap();
+        std::fs::write(
+            profile.join("streamEncoder.json"),
+            include_str!("../../tests/fixtures/obs/profile/streamEncoder.json"),
+        )
+        .unwrap();
+        std::fs::write(
+            profile.join("recordEncoder.json"),
+            include_str!("../../tests/fixtures/obs/profile/recordEncoder.json"),
+        )
+        .unwrap();
+        std::fs::write(
+            profile.join("service.json"),
+            include_str!("../../tests/fixtures/obs/profile/service.json"),
+        )
+        .unwrap();
+
+        let scan = engine
+            .handle_command(
+                "obs_import.scan",
+                json!({ "dir": dir.join("obs").to_string_lossy() }),
+            )
+            .await;
+        assert_eq!(scan["ok"], json!(true));
+        assert_eq!(scan["roots"][0]["profiles"], json!(["Stream Principal"]));
+
+        let params = json!({
+            "root": dir.join("obs").to_string_lossy(),
+            "collection": "Stream Principal",
+            "profile": "Stream Principal",
+            "importStreamKey": true,
+        });
+        let before_scenes = engine.store.snapshot().scenes.scenes.len();
+
+        let preview = engine
+            .handle_command("obs_import.preview", params.clone())
+            .await;
+        assert_eq!(preview["ok"], json!(true));
+        assert_eq!(preview["summary"]["scenes"], json!(2));
+        assert_eq!(engine.store.snapshot().scenes.scenes.len(), before_scenes);
+        assert!(!engine
+            .store
+            .snapshot()
+            .destinations
+            .iter()
+            .any(|d| d.server == "rtmp://ingest.exemplo.com/live"));
+
+        let applied = engine.handle_command("obs_import.apply", params).await;
+        assert_eq!(applied["ok"], json!(true), "{applied}");
+        let snap = engine.store.snapshot();
+        assert_eq!(snap.scenes.scenes.len(), 2);
+        assert_eq!(snap.audio_mixer.channels.len(), 3);
+        assert_eq!(snap.video.output_width, 1280);
+        assert_eq!(
+            snap.recording_dir.as_deref(),
+            Some("/home/user/Videos/PrismCast")
+        );
+        let dest = snap
+            .destinations
+            .iter()
+            .find(|d| d.server == "rtmp://ingest.exemplo.com/live")
+            .expect("destino importado");
+        assert!(dest.has_key && dest.enabled);
+        assert_eq!(
+            engine.store.destination_stream_key(&dest.id).as_deref(),
+            Some("live_123456_abcdef")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

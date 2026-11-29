@@ -1,23 +1,37 @@
-# PrismCast Studio v3.3.1 — Correção crítica de inicialização no Windows & resiliência GPU (Windows & Linux)
+# PrismCast Studio v4.0.0 — Paridade com o OBS, com UX própria (Windows & Linux)
 
-### Correções críticas de inicialização no Windows
-- **Fim das falhas silenciosas ao abrir (`startup.log` + alerta nativo):**
-  - Instala `panic` hook global e grava o passo a passo da inicialização em `%LOCALAPPDATA%\PrismCast\startup.log` (Linux: `~/.local/share/PrismCast/startup.log`).
-  - Se a interface não conseguir iniciar em algum driver ou máquina, exibe uma janela nativa (`MessageBoxW`) com o erro exato e o caminho do log em vez de fechar sem aviso.
-- **Inicialização `wgpu 30` segura para Windows 10/11:**
-  - Remove o backend `GL/WGL` do padrão no Windows, eliminando crashes silenciosos (`0xC0000005`) causados pelo driver OpenGL `atio6axx.dll` em GPUs AMD e notebooks híbridos (APU AMD + NVIDIA).
-  - Força `Dx12Compiler::Fxc` por padrão quando `WGPU_DX12_COMPILER` não está definido, corrigindo o erro fatal do `wgpu 30` quando existe `dxcompiler.dll` no sistema sem `dxil.dll` pareado.
-  - Adiciona fallback automático em cascata na abertura da janela: **DirectX 12 (GPU → WARP software)** → **Vulkan** → **OpenGL (`glow`)**, com limites de dispositivo adaptados ao hardware real.
-- **Proteção contra panics de shader/GPU e desfoque real resiliente:**
-  - Registra `device.on_uncaptured_error` na interface e no compositor, além de `push_error_scope` (Validation + Internal) ao compilar shaders WGSL.
-  - O desfoque real em GPU (`egui-prismglass` `blur-wgpu`) agora é desativado automaticamente em adaptadores software/GL (ou via `PRISMCAST_NO_REAL_BLUR=1`) e degrada de forma segura para o vidro Layered caso o driver reporte erro.
-- **Abertura imediata da janela sem disputa na thread principal:**
-  - A inicialização de DXGI Desktop Duplication e do compositor `wgpu` agora ocorre em background (`spawn_blocking` com `catch_unwind`) após a janela principal nascer.
-  - Instala o `CryptoProvider` padrão do `rustls` no início do processo.
-- **Manifesto Windows (`RT_MANIFEST`) restaurado:**
-  - Embute manifesto oficial de compatibilidade Windows 10/11, `PerMonitorV2` DPI awareness, `asInvoker` e `longPathAware` no executável via `build.rs`.
+A maior versão do PrismCast até aqui: todo ajuste que o OBS oferece, mais o que só o PrismCast tem (saída dupla 16:9 + 9:16, multistream e multichat nativos), com acabamento e UX pensados para quem está ao vivo.
 
-### Diagnóstico e variáveis de ambiente opcionais
-- `PRISMCAST_RENDERER=glow` — força a interface em OpenGL nativo (`egui_glow`).
-- `WGPU_BACKEND=vulkan` ou `WGPU_BACKEND=dx12` — escolhe explicitamente o backend `wgpu`.
-- `PRISMCAST_NO_REAL_BLUR=1` — inicia com o modo de vidro fallback (sem shader Dual-Kawase).
+### Correções do relato de usuários
+- **Gravação que não abria:** no app nativo nenhum quadro chegava ao gravador. O novo gravador grava direto em **MP4/MOV (fragmentado, resiste a queda), MKV ou WebM**.
+- **Login da Twitch** voltou a funcionar e **Ctrl+V** cola em todos os campos (chave de transmissão inclusive).
+- **Pasta de gravação, resolução e FPS** agora ficam em Ajustes → Saída & Gravação e Vídeo.
+
+### Saída e codificação
+- Encoders **x264, x265, SVT-AV1, NVENC, QSV, AMF, VAAPI e VideoToolbox**; **H.264, HEVC e AV1**; **CBR, VBR e CQP**, preset, perfil, keyframe e B-frames, com detecção do que existe no seu PC.
+- Gravação com encoder próprio, **divisão por tempo/tamanho**, **pausa**, padrão de nome e **até 6 faixas de áudio**.
+- Destinos **SRT, RIST, WHIP e HLS**, **reconexão automática** e **atraso de transmissão**.
+
+### Vídeo, fontes e filtros
+- Resolução base e de saída, filtro de redimensionamento, **FPS fracionário (29,97/59,94)**, Rec.601/709 e HDR na saída (Rec.2100, 10 bits).
+- Novas fontes: **arquivo de mídia** (loop, playlist), **slideshow**, **texto** (agora desenhado de verdade, com contorno e sombra), **cena como fonte** e **grupos**.
+- **Rotação, espelhamento e 7 modos de mesclagem**; alinhamento, ajustar/esticar à tela.
+- **8 filtros por fonte**: chroma key, color key, correção de cor, LUT (.cube/PNG), máscara, nitidez, rolagem e atraso.
+- **Projetores** (programa, prévia, vertical, qualquer cena), **Multiview** com miniaturas e janela de **Estatísticas**.
+
+### Áudio
+- **Balanço, mono e sincronia de −950 ms a +20 s** por canal; medidores com **pico verdadeiro**; janela de **propriedades avançadas**.
+- **44,1/48 kHz** e layouts de **mono a 7.1** na gravação.
+
+### Fluxo de trabalho
+- **Atalhos para qualquer ação**, inclusive com a janela minimizada, e **push-to-talk/push-to-mute**.
+- **Perfis e coleções de cenas**; **importar do OBS** em um assistente; **assistente de configuração** com teste de banda.
+- **Desfazer/refazer** (Ctrl+Z / Ctrl+Shift+Z), **painéis reorganizáveis**, **Modo Ao Vivo**, erros em linguagem simples e logs sem segredos.
+
+### Ecossistema
+- **Plugins WASM** isolados e com permissões (`docs/plugins.md`), **scripts de automação em Rhai** (`docs/scripts.md`) e **NDI** de entrada e saída (requer o NDI Runtime instalado).
+
+### Observações
+- O FFmpeg do sistema continua sendo usado (ainda não vai junto no instalador).
+- As chaves de transmissão foram migradas automaticamente para o perfil "Padrão".
+- Recursos que dependem de hardware ou serviços externos (encoders de GPU, NDI, RIST, WHIP) foram testados só por unidade; relate qualquer problema.

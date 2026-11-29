@@ -153,6 +153,9 @@ pub const AVAILABLE_REQUESTS: &[&str] = &[
     "StartRecord",
     "StopRecord",
     "ToggleRecord",
+    "PauseRecord",
+    "ResumeRecord",
+    "ToggleRecordPause",
     "GetReplayBufferStatus",
     "StartReplayBuffer",
     "StopReplayBuffer",
@@ -344,6 +347,11 @@ pub fn source_type_to_obs_input_kind(st: SourceType) -> &'static str {
         SourceType::TextSource => "text_gdiplus_v3",
         SourceType::AudioInput => "wasapi_input_capture",
         SourceType::AudioOutput => "wasapi_output_capture",
+        SourceType::MediaSource => "ffmpeg_source",
+        SourceType::ImageSlideshow => "slideshow_v2",
+        SourceType::SceneSource => "scene",
+        SourceType::NdiSource => "ndi_source",
+        SourceType::PluginSource => "prismcast_plugin_source",
     }
 }
 
@@ -359,6 +367,7 @@ pub fn audio_channel_kind_to_obs_input_kind(
             "wasapi_process_output_capture",
         ),
         AudioChannelKind::PartyVoice => ("wasapi_input_capture", "wasapi_input_capture"),
+        AudioChannelKind::Media => ("ffmpeg_source", "ffmpeg_source"),
     }
 }
 
@@ -947,6 +956,11 @@ pub fn translate_rpc_event(event_name: &str, payload: &Value) -> Vec<ObsEvent> {
 
 /// Backend control contract implemented by `AppEngine` (in `rpc.rs`) or test mocks.
 pub trait ObsControlHost: Send + Sync + 'static {
+    /// Ajustes de vídeo atuais (`GetVideoSettings`). Padrão: 1920×1080 a 30 fps.
+    fn video_settings(&self) -> crate::protocol::VideoSettings {
+        crate::protocol::VideoSettings::default()
+    }
+
     // -- General
     fn get_stats(&self) -> ObsFuture<'_, ObsResult<ObsStats>>;
     fn get_hotkey_list(&self) -> ObsFuture<'_, ObsResult<Vec<String>>>;
@@ -1034,6 +1048,8 @@ pub trait ObsControlHost: Send + Sync + 'static {
     fn get_record_status(&self) -> ObsFuture<'_, ObsResult<ObsRecordStatus>>;
     fn start_record(&self) -> ObsFuture<'_, ObsResult<()>>;
     fn stop_record(&self) -> ObsFuture<'_, ObsResult<Option<String>>>;
+    fn pause_record(&self) -> ObsFuture<'_, ObsResult<()>>;
+    fn resume_record(&self) -> ObsFuture<'_, ObsResult<()>>;
 
     fn get_replay_buffer_status(&self) -> ObsFuture<'_, ObsResult<ObsReplayBufferStatus>>;
     fn start_replay_buffer(&self) -> ObsFuture<'_, ObsResult<()>>;
@@ -1232,14 +1248,17 @@ async fn dispatch_obs_request(
             "currentSceneCollectionName": "PrismCast Studio",
             "sceneCollections": ["PrismCast Studio"],
         }))),
-        "GetVideoSettings" => Ok(Some(json!({
-            "fpsNumerator": 60,
-            "fpsDenominator": 1,
-            "baseWidth": 1920,
-            "baseHeight": 1080,
-            "outputWidth": 1920,
-            "outputHeight": 1080,
-        }))),
+        "GetVideoSettings" => {
+            let v = host.video_settings();
+            Ok(Some(json!({
+                "fpsNumerator": v.fps_num,
+                "fpsDenominator": v.fps_den,
+                "baseWidth": v.base_width,
+                "baseHeight": v.base_height,
+                "outputWidth": v.output_width,
+                "outputHeight": v.output_height,
+            })))
+        }
 
         // ------------------------------------------------ Scenes & Studio Mode
         "GetSceneList" => {
@@ -1568,6 +1587,23 @@ async fn dispatch_obs_request(
                 host.start_record().await?;
                 Ok(Some(json!({ "outputActive": true })))
             }
+        }
+        "PauseRecord" => {
+            host.pause_record().await?;
+            Ok(None)
+        }
+        "ResumeRecord" => {
+            host.resume_record().await?;
+            Ok(None)
+        }
+        "ToggleRecordPause" => {
+            let st = host.get_record_status().await?;
+            if st.output_paused {
+                host.resume_record().await?;
+            } else {
+                host.pause_record().await?;
+            }
+            Ok(None)
         }
         "GetReplayBufferStatus" => {
             let st = host.get_replay_buffer_status().await?;
@@ -2743,6 +2779,14 @@ mod tests {
                 self.state.lock().unwrap().recording = false;
                 Ok(Some("/tmp/prismcast-rec.mp4".to_string()))
             })
+        }
+
+        fn pause_record(&self) -> ObsFuture<'_, ObsResult<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn resume_record(&self) -> ObsFuture<'_, ObsResult<()>> {
+            Box::pin(async { Ok(()) })
         }
 
         fn get_replay_buffer_status(&self) -> ObsFuture<'_, ObsResult<ObsReplayBufferStatus>> {

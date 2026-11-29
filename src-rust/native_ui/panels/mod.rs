@@ -12,13 +12,29 @@
 //!
 //! Organização: `chrome` (moldura), `studio` (workspace), `docks`, `inspector` e `screens`.
 
+mod audio_advanced;
+mod autoconfig;
 mod chrome;
 mod docks;
 mod inspector;
+mod log_viewer;
+mod obs_import;
 mod onboarding;
+pub(crate) mod profiles_menu;
+pub(crate) mod projectors;
 mod screens;
+mod settings_audio;
+pub(crate) mod settings_hotkeys;
+mod settings_ndi;
+mod settings_network;
+mod settings_output;
+pub(crate) mod settings_plugins;
+mod settings_scripts;
+mod settings_video;
 mod studio;
 
+pub(crate) use audio_advanced::show_audio_advanced_window;
+pub(crate) use autoconfig::{show_autoconfig_wizard, AutoconfigUi};
 pub(crate) use chrome::{
     show_confirm_quit_modal, show_nav_rail, show_status_bar, show_toast_overlay, show_top_bar,
 };
@@ -26,7 +42,11 @@ pub(crate) use chrome::{
 use docks::*;
 #[allow(unused_imports)]
 use inspector::*;
+pub(crate) use log_viewer::{show_log_viewer, LogViewerState};
+pub(crate) use obs_import::{show_obs_import_card, show_obs_import_window, ObsImportState};
 pub(crate) use onboarding::show_onboarding;
+pub(crate) use profiles_menu::show_profile_windows;
+pub(crate) use projectors::show_projectors;
 pub(crate) use screens::{
     show_destinations_screen, show_lan_screen, show_settings_screen, show_widgets_screen,
 };
@@ -110,6 +130,11 @@ pub(crate) fn source_icon(t: SourceType) -> Icon {
         SourceType::CameraInput => Icon::Camera,
         SourceType::AudioInput => Icon::Mic,
         SourceType::AudioOutput => Icon::Volume,
+        SourceType::MediaSource => Icon::Replay,
+        SourceType::ImageSlideshow => Icon::Columns,
+        SourceType::SceneSource => Icon::Layers,
+        SourceType::NdiSource => Icon::Network,
+        SourceType::PluginSource => Icon::Bolt,
     }
 }
 

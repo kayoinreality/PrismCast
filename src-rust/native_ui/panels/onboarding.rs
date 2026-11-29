@@ -142,6 +142,25 @@ fn step_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 .open(PickerPurpose::AddNewSource, SourceKind::Window, None);
         }
     });
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if theme::button(
+            ui,
+            tr("Importar do OBS"),
+            BtnOpts::new(Btn::Ghost).icon(Icon::Download).small(),
+        )
+        .clicked()
+        {
+            app.obs_import_open = true;
+        }
+        ui.label(theme::text(
+            ui,
+            tr("Já usa o OBS? Traga suas cenas e o perfil."),
+            12.0,
+            FontWeight::Regular,
+            prism.palette.text_muted,
+        ));
+    });
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         theme::status_dot(
@@ -404,6 +423,7 @@ pub(crate) fn show_onboarding(app: &mut PrismCastNativeApp, ctx: &Context) {
     let mut next = false;
     let mut back = false;
     let mut skip = false;
+    let mut open_wizard = false;
     egui::Window::new("onboarding_modal")
         .title_bar(false)
         .collapsible(false)
@@ -464,6 +484,11 @@ pub(crate) fn show_onboarding(app: &mut PrismCastNativeApp, ctx: &Context) {
                 {
                     skip = true;
                 }
+                if theme::button(ui, tr("Auto-configurar…"), BtnOpts::new(Btn::Ghost).small())
+                    .clicked()
+                {
+                    open_wizard = true;
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let last = step + 1 == STEPS.len();
                     if theme::button(
@@ -506,6 +531,9 @@ pub(crate) fn show_onboarding(app: &mut PrismCastNativeApp, ctx: &Context) {
             );
         });
 
+    if open_wizard {
+        app.autoconfig_ui.open_wizard();
+    }
     if skip {
         finish(app, true);
     } else if next {

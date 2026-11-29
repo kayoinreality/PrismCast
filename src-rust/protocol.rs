@@ -226,6 +226,10 @@ pub struct DestinationStatus {
     pub bytes_sent: u64,
     pub bitrate_kbps: u32,
     pub error: Option<String>,
+    /// Tentativa de reconexão em curso (0 = nenhuma).
+    pub reconnect_attempt: u32,
+    /// Máximo de tentativas de reconexão (0 = sem limite).
+    pub reconnect_max_retries: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -264,6 +268,10 @@ pub struct MultistreamTargetStatus {
     pub uptimeSec: u64,
     pub bytesSent: u64,
     pub lastError: Option<String>,
+    /// Tentativa de reconexão em curso (0 = nenhuma).
+    pub reconnectAttempt: u32,
+    /// Máximo de tentativas de reconexão (0 = sem limite).
+    pub reconnectMaxRetries: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -328,6 +336,16 @@ pub enum SourceType {
     TextSource,
     AudioInput,
     AudioOutput,
+    /// Arquivo de vídeo/áudio local (loop, playlist), decodificado pelo FFmpeg.
+    MediaSource,
+    /// Sequência de imagens de uma pasta com tempo por imagem.
+    ImageSlideshow,
+    /// Outra cena usada como fonte (cena dentro de cena).
+    SceneSource,
+    /// Fonte NDI da rede (nome da fonte em `settings.extra["ndiName"]`).
+    NdiSource,
+    /// Fonte fornecida por um plugin WASM (`settings.extra["pluginId"]`, `["sourceKind"]`).
+    PluginSource,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -349,6 +367,8 @@ pub struct SourceSettings {
     pub rounded: Option<bool>,
     pub restart_on_show: Option<bool>,
     pub audio_channel_id: Option<String>,
+    /// Id da cena referenciada por `SourceType::SceneSource` (serializado como `sceneId`).
+    pub scene_id: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -367,6 +387,10 @@ pub struct SourceTransform {
     pub crop_right: Option<f32>,
     pub flip_x: bool,
     pub opacity: f32,
+    /// Rotação em graus, no sentido horário, em torno do centro do item.
+    pub rotation_deg: f32,
+    pub flip_y: bool,
+    pub blend_mode: BlendMode,
 }
 
 impl Default for SourceTransform {
@@ -383,8 +407,25 @@ impl Default for SourceTransform {
             crop_right: None,
             flip_x: false,
             opacity: 1.0,
+            rotation_deg: 0.0,
+            flip_y: false,
+            blend_mode: BlendMode::Normal,
         }
     }
+}
+
+/// Modo de mesclagem do item com o que está abaixo dele.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Additive,
+    Subtract,
+    Screen,
+    Multiply,
+    Lighten,
+    Darken,
 }
 
 impl SourceTransform {
@@ -394,6 +435,11 @@ impl SourceTransform {
         self.x = self.x.clamp(-2.0, 2.0);
         self.y = self.y.clamp(-2.0, 2.0);
         self.opacity = self.opacity.clamp(0.0, 1.0);
+        self.rotation_deg = if self.rotation_deg.is_finite() {
+            self.rotation_deg.rem_euclid(360.0)
+        } else {
+            0.0
+        };
         self.crop_top = self.crop_top.map(|v| v.clamp(0.0, 0.9));
         self.crop_bottom = self.crop_bottom.map(|v| v.clamp(0.0, 0.9));
         self.crop_left = self.crop_left.map(|v| v.clamp(0.0, 0.9));
@@ -544,6 +590,135 @@ pub struct SceneItem {
     pub show_on_horizontal: bool,
     pub show_on_vertical: bool,
     pub settings: SourceSettings,
+    /// Filtros de vídeo aplicados, em ordem, aos quadros desta fonte antes da composição.
+    pub video_filters: Vec<VideoFilter>,
+    /// Grupo ao qual o item pertence (`Scene.groups`), se houver.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    /// Filtros fornecidos por plugins WASM, aplicados após os filtros embutidos (`plugins.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_filters: Vec<PluginFilterRef>,
+}
+
+/// Referência a um filtro fornecido por um plugin instalado (vídeo em `SceneItem`, áudio em `AudioChannel`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PluginFilterRef {
+    /// Id do plugin (`plugin.json` → `id`).
+    pub plugin_id: String,
+    /// Tipo do filtro declarado em `provides.videoFilters` / `provides.audioFilters`.
+    pub kind: String,
+    /// Parâmetros, no formato do esquema declarado pelo filtro.
+    pub params: serde_json::Value,
+    pub enabled: bool,
+}
+
+impl Default for PluginFilterRef {
+    fn default() -> Self {
+        Self {
+            plugin_id: String::new(),
+            kind: String::new(),
+            params: serde_json::Value::Null,
+            enabled: true,
+        }
+    }
+}
+
+/// Um filtro de vídeo da cadeia de uma fonte (equivalente aos Filtros de efeito do OBS).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VideoFilter {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub kind: VideoFilterKind,
+}
+
+impl Default for VideoFilter {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            enabled: true,
+            kind: VideoFilterKind::ColorCorrection {
+                gamma: 0.0,
+                contrast: 0.0,
+                brightness: 0.0,
+                saturation: 0.0,
+                hue_shift: 0.0,
+                opacity: 1.0,
+            },
+        }
+    }
+}
+
+/// Tipo e parâmetros de cada filtro. Cores em `#RRGGBB`; frações em `0..1` salvo indicação.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum VideoFilterKind {
+    /// Remove um fundo de cor (verde/azul) com bordas suaves e supressão de vazamento.
+    ChromaKey {
+        key_color: String,
+        similarity: f32,
+        smoothness: f32,
+        spill: f32,
+    },
+    /// Torna transparente uma cor exata (com tolerância), sem supressão de vazamento.
+    ColorKey {
+        key_color: String,
+        similarity: f32,
+        smoothness: f32,
+    },
+    /// Gama, contraste, brilho e saturação em `-1..1`; matiz em graus `-180..180`; opacidade `0..1`.
+    ColorCorrection {
+        gamma: f32,
+        contrast: f32,
+        brightness: f32,
+        saturation: f32,
+        hue_shift: f32,
+        opacity: f32,
+    },
+    /// Tabela de cores `.cube` (3D) ou PNG (OBS), com intensidade `0..1`.
+    Lut { path: String, amount: f32 },
+    /// Máscara por imagem: alfa (canal alfa da imagem) ou luminância.
+    ImageMask {
+        path: String,
+        use_luma: bool,
+        invert: bool,
+    },
+    /// Nitidez (unsharp mask), `0..1`.
+    Sharpen { amount: f32 },
+    /// Rolagem contínua em pixels por segundo, com repetição.
+    Scroll { speed_x: f32, speed_y: f32 },
+    /// Atraso dos quadros desta fonte, em milissegundos (útil para sincronizar câmera e áudio).
+    RenderDelay { delay_ms: u32 },
+}
+
+/// Grupo de itens dentro de uma cena (organização, visibilidade e trava em conjunto).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SceneGroup {
+    pub id: String,
+    pub name: String,
+    pub visible: bool,
+    pub locked: bool,
+    pub collapsed: bool,
+}
+
+impl Default for SceneGroup {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            visible: true,
+            locked: false,
+            collapsed: false,
+        }
+    }
 }
 
 impl SceneItem {
@@ -562,6 +737,9 @@ pub struct Scene {
     pub created_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transition_override: Option<SceneTransitionOverride>,
+    /// Grupos de itens desta cena (itens apontam para eles via `SceneItem.group_id`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<SceneGroup>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -601,6 +779,8 @@ impl StudioScenesState {
             for item in &mut scene.items {
                 item.normalize();
             }
+            // Referências a grupos removidos viram "sem grupo".
+            crate::scene_groups::clean_dangling(scene);
         }
     }
 }
@@ -976,6 +1156,8 @@ pub enum AudioChannelKind {
     Mic,
     App,
     PartyVoice,
+    /// Áudio decodificado de uma fonte de arquivo de mídia (`MediaSource`).
+    Media,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -987,7 +1169,7 @@ pub enum AudioMonitorMode {
     MonitorOnly,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AudioChannel {
     pub id: String,
@@ -1000,12 +1182,55 @@ pub struct AudioChannel {
     pub monitor: AudioMonitorMode,
     pub sync_offset_ms: i32,
     pub filters: AudioFilters,
+    /// Faixas de áudio (1–6) em que este canal entra, como máscara de bits (bit 0 = faixa 1).
+    /// Padrão: só a faixa 1, que é a mixagem principal.
+    #[serde(default = "default_audio_tracks")]
+    pub tracks: u8,
+    /// Balanço estéreo: -1 = só esquerda, 0 = centro, 1 = só direita (lei de potência constante).
+    pub balance: f32,
+    /// Mistura os dois canais em mono antes do balanço (útil para microfones gravando só de um lado).
+    pub mono: bool,
+    /// Filtros de áudio fornecidos por plugins WASM, aplicados após a cadeia embutida do canal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_filters: Vec<PluginFilterRef>,
 }
+
+pub fn default_audio_tracks() -> u8 {
+    0b0000_0001
+}
+
+impl Default for AudioChannel {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            kind: AudioChannelKind::default(),
+            name: String::new(),
+            device_id: None,
+            app_exe: None,
+            volume_db: 0.0,
+            muted: false,
+            monitor: AudioMonitorMode::default(),
+            sync_offset_ms: 0,
+            filters: AudioFilters::default(),
+            tracks: default_audio_tracks(),
+            balance: 0.0,
+            mono: false,
+            plugin_filters: Vec::new(),
+        }
+    }
+}
+
+/// Menor atraso de sincronia de um canal, em ms (avanço). Igual ao OBS: -950 ms.
+pub const SYNC_OFFSET_MIN_MS: i32 = -950;
+/// Maior atraso de sincronia de um canal, em ms (+20 s, igual ao OBS).
+pub const SYNC_OFFSET_MAX_MS: i32 = 20_000;
 
 impl AudioChannel {
     pub fn normalize(&mut self) {
         self.volume_db = self.volume_db.clamp(MIN_DB, MAX_DB);
-        self.sync_offset_ms = self.sync_offset_ms.clamp(-2000, 2000);
+        self.sync_offset_ms = self
+            .sync_offset_ms
+            .clamp(SYNC_OFFSET_MIN_MS, SYNC_OFFSET_MAX_MS);
         self.filters.normalize();
     }
 }
@@ -1122,30 +1347,232 @@ impl StudioCompositorSettings {
     }
 }
 
+/// Escopo de um atalho: `Global` funciona com o app em segundo plano (quando a plataforma
+/// permite); `App` só dispara com a janela focada e sem campo de texto em foco.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum HotkeyScope {
+    #[default]
+    Global,
+    App,
+}
+
+/// O que um atalho faz. Paridade com os atalhos de cena, fonte, áudio e transmissão do OBS.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum HotkeyTarget {
+    StartStream,
+    StopStream,
+    ToggleStream,
+    StartRecording,
+    StopRecording,
+    ToggleRecording,
+    TogglePauseRecording,
+    SaveReplay,
+    /// Salva um PNG do frame do programa na pasta de gravação.
+    Screenshot,
+    /// Troca a cena do programa (no Modo Estúdio, troca direto sem transição).
+    SwitchScene {
+        scene_id: String,
+    },
+    /// Define a cena de prévia (Modo Estúdio).
+    SetPreviewScene {
+        scene_id: String,
+    },
+    /// Leva a prévia ao programa (corte/transição).
+    Transition,
+    ToggleStudioMode,
+    ToggleSourceVisibility {
+        scene_id: String,
+        item_id: String,
+    },
+    ShowSource {
+        scene_id: String,
+        item_id: String,
+    },
+    HideSource {
+        scene_id: String,
+        item_id: String,
+    },
+    MuteChannel {
+        channel_id: String,
+    },
+    UnmuteChannel {
+        channel_id: String,
+    },
+    ToggleMuteChannel {
+        channel_id: String,
+    },
+    /// Enquanto a tecla está pressionada o canal fica ativo; ao soltar, volta ao mudo (200 ms).
+    PushToTalk {
+        channel_id: String,
+    },
+    /// Inverso do pressionar para falar: mudo enquanto a tecla está pressionada.
+    PushToMute {
+        channel_id: String,
+    },
+    ToggleVirtualCamera,
+    /// Liga/desliga a câmera do estúdio (ação legada `toggle-camera`).
+    ToggleCamera,
+    /// Liga/desliga o escudo de privacidade (ação legada `toggle-privacy-shield`).
+    TogglePrivacyShield,
+    /// Alterna a prévia vertical no modo Dual Output (ação legada `toggle-vertical-preview`).
+    ToggleVerticalPreview,
+}
+
+impl HotkeyTarget {
+    /// Ações de manter pressionado: precisam de evento de soltar a tecla.
+    pub fn is_hold(&self) -> bool {
+        matches!(
+            self,
+            HotkeyTarget::PushToTalk { .. } | HotkeyTarget::PushToMute { .. }
+        )
+    }
+}
+
+/// Um atalho configurado pelo usuário.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyBinding {
+    pub id: String,
+    pub action: HotkeyTarget,
+    /// Formato Electron (`CommandOrControl+Shift+M`) ou `e.code` do DOM. Vazio = sem atalho.
+    #[serde(default)]
+    pub accelerator: String,
+    #[serde(default)]
+    pub scope: HotkeyScope,
+}
+
+/// Atalhos do app. Os campos `toggle_*` são o formato antigo (fixo em 7 ações), mantidos para
+/// ler configurações salvas; `normalize` move-os para `custom` e zera os campos antigos.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct HotkeyBindings {
+    #[serde(default)]
     pub toggle_mic_mute: String,
+    #[serde(default)]
     pub toggle_system_mute: String,
+    #[serde(default)]
     pub toggle_privacy_shield: String,
+    #[serde(default)]
     pub save_replay_clip: String,
+    #[serde(default)]
     pub toggle_vertical_preview: String,
+    #[serde(default)]
     pub toggle_camera: String,
+    /// Vazio = sem atalho (o padrão de pausa da gravação não é atribuído).
+    #[serde(default)]
+    pub toggle_pause_recording: String,
+    /// Lista geral de atalhos (todas as ações).
+    #[serde(default)]
+    pub custom: Vec<HotkeyBinding>,
 }
 
 impl Default for HotkeyBindings {
     fn default() -> Self {
         Self {
-            toggle_mic_mute: "CommandOrControl+Shift+M".to_string(),
-            toggle_system_mute: "CommandOrControl+Shift+D".to_string(),
-            toggle_privacy_shield: "CommandOrControl+Shift+P".to_string(),
-            save_replay_clip: "CommandOrControl+Shift+S".to_string(),
-            toggle_vertical_preview: "CommandOrControl+Shift+V".to_string(),
-            toggle_camera: "CommandOrControl+Shift+C".to_string(),
+            toggle_mic_mute: String::new(),
+            toggle_system_mute: String::new(),
+            toggle_privacy_shield: String::new(),
+            save_replay_clip: String::new(),
+            toggle_vertical_preview: String::new(),
+            toggle_camera: String::new(),
+            toggle_pause_recording: String::new(),
+            custom: Self::default_custom(),
         }
     }
 }
 
+impl HotkeyBindings {
+    /// Atalhos padrão de um app novo (os mesmos de antes da lista geral).
+    pub fn default_custom() -> Vec<HotkeyBinding> {
+        HotkeyAction::ALL
+            .iter()
+            .filter_map(|action| {
+                let accelerator = action.default_accelerator();
+                (!accelerator.is_empty()).then(|| HotkeyBinding {
+                    id: action.as_str().to_string(),
+                    action: action.to_target(),
+                    accelerator: accelerator.to_string(),
+                    scope: HotkeyScope::Global,
+                })
+            })
+            .collect()
+    }
+
+    /// Converte os campos antigos em entradas de `custom` (ids iguais ao nome legado).
+    fn legacy_entries(&self) -> Vec<HotkeyBinding> {
+        HotkeyAction::ALL
+            .iter()
+            .filter_map(|action| {
+                let accelerator = self.legacy_accelerator(*action);
+                (!accelerator.trim().is_empty()).then(|| HotkeyBinding {
+                    id: action.as_str().to_string(),
+                    action: action.to_target(),
+                    accelerator: accelerator.to_string(),
+                    scope: HotkeyScope::Global,
+                })
+            })
+            .collect()
+    }
+
+    fn legacy_accelerator(&self, action: HotkeyAction) -> &str {
+        match action {
+            HotkeyAction::ToggleMicMute => &self.toggle_mic_mute,
+            HotkeyAction::ToggleSystemMute => &self.toggle_system_mute,
+            HotkeyAction::TogglePrivacyShield => &self.toggle_privacy_shield,
+            HotkeyAction::SaveReplayClip => &self.save_replay_clip,
+            HotkeyAction::ToggleVerticalPreview => &self.toggle_vertical_preview,
+            HotkeyAction::ToggleCamera => &self.toggle_camera,
+            HotkeyAction::TogglePauseRecording => &self.toggle_pause_recording,
+        }
+    }
+
+    /// Todas as entradas efetivas: a lista geral mais os campos antigos que ainda têm valor.
+    pub fn entries(&self) -> Vec<HotkeyBinding> {
+        let mut out = self.legacy_entries();
+        out.extend(self.custom.iter().cloned());
+        out
+    }
+
+    /// Migra os campos antigos para `custom` e zera-os. Idempotente: um campo antigo preenchido
+    /// (de uma configuração antiga ou de um patch no formato antigo) atualiza a entrada de mesmo
+    /// id. Também garante ids únicos e não vazios.
+    pub fn normalize(&mut self) {
+        for entry in self.legacy_entries() {
+            match self.custom.iter_mut().find(|c| c.id == entry.id) {
+                Some(existing) => existing.accelerator = entry.accelerator,
+                None => self.custom.push(entry),
+            }
+        }
+        self.toggle_mic_mute.clear();
+        self.toggle_system_mute.clear();
+        self.toggle_privacy_shield.clear();
+        self.save_replay_clip.clear();
+        self.toggle_vertical_preview.clear();
+        self.toggle_camera.clear();
+        self.toggle_pause_recording.clear();
+        let mut seen = std::collections::HashSet::new();
+        for entry in &mut self.custom {
+            if entry.id.trim().is_empty() || !seen.insert(entry.id.clone()) {
+                entry.id = uuid::Uuid::new_v4().to_string();
+                seen.insert(entry.id.clone());
+            }
+        }
+    }
+
+    /// Volta à configuração padrão (a lista geral passa a ser só os atalhos padrão).
+    pub fn reset_to_defaults(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Ações legadas (7) usadas pelo obs-websocket e pelos atalhos antigos. Cada uma é um
+/// [`HotkeyTarget`] equivalente, então os nomes continuam válidos.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HotkeyAction {
@@ -1155,9 +1582,20 @@ pub enum HotkeyAction {
     SaveReplayClip,
     ToggleVerticalPreview,
     ToggleCamera,
+    TogglePauseRecording,
 }
 
 impl HotkeyAction {
+    pub const ALL: [HotkeyAction; 7] = [
+        HotkeyAction::ToggleMicMute,
+        HotkeyAction::ToggleSystemMute,
+        HotkeyAction::TogglePrivacyShield,
+        HotkeyAction::SaveReplayClip,
+        HotkeyAction::ToggleVerticalPreview,
+        HotkeyAction::ToggleCamera,
+        HotkeyAction::TogglePauseRecording,
+    ];
+
     pub fn as_str(&self) -> &'static str {
         match self {
             HotkeyAction::ToggleMicMute => "toggle-mic-mute",
@@ -1166,6 +1604,37 @@ impl HotkeyAction {
             HotkeyAction::SaveReplayClip => "save-replay-clip",
             HotkeyAction::ToggleVerticalPreview => "toggle-vertical-preview",
             HotkeyAction::ToggleCamera => "toggle-camera",
+            HotkeyAction::TogglePauseRecording => "toggle-pause-recording",
+        }
+    }
+
+    /// Acelerador padrão de cada ação legada (vazio = sem atalho).
+    pub fn default_accelerator(&self) -> &'static str {
+        match self {
+            HotkeyAction::ToggleMicMute => "CommandOrControl+Shift+M",
+            HotkeyAction::ToggleSystemMute => "CommandOrControl+Shift+D",
+            HotkeyAction::TogglePrivacyShield => "CommandOrControl+Shift+P",
+            HotkeyAction::SaveReplayClip => "CommandOrControl+Shift+S",
+            HotkeyAction::ToggleVerticalPreview => "CommandOrControl+Shift+V",
+            HotkeyAction::ToggleCamera => "CommandOrControl+Shift+C",
+            HotkeyAction::TogglePauseRecording => "",
+        }
+    }
+
+    /// Ação equivalente no modelo geral. Mute do microfone e do sistema usam os canais padrão.
+    pub fn to_target(self) -> HotkeyTarget {
+        match self {
+            HotkeyAction::ToggleMicMute => HotkeyTarget::ToggleMuteChannel {
+                channel_id: "mic".to_string(),
+            },
+            HotkeyAction::ToggleSystemMute => HotkeyTarget::ToggleMuteChannel {
+                channel_id: "desktop".to_string(),
+            },
+            HotkeyAction::TogglePrivacyShield => HotkeyTarget::TogglePrivacyShield,
+            HotkeyAction::SaveReplayClip => HotkeyTarget::SaveReplay,
+            HotkeyAction::ToggleVerticalPreview => HotkeyTarget::ToggleVerticalPreview,
+            HotkeyAction::ToggleCamera => HotkeyTarget::ToggleCamera,
+            HotkeyAction::TogglePauseRecording => HotkeyTarget::TogglePauseRecording,
         }
     }
 }
@@ -1382,11 +1851,23 @@ pub struct TelemetryStats {
 #[serde(default, rename_all = "camelCase")]
 pub struct RecorderStatus {
     pub recording: bool,
+    /// Gravação pausada (o arquivo atual está fechado até a retomada).
+    #[serde(default)]
+    pub paused: bool,
     pub recordingPath: Option<String>,
     pub recordingDurationSec: u64,
     pub replayBufferActive: bool,
     pub replayBufferedSeconds: f32,
     pub replaySavedPath: Option<String>,
+}
+
+/// Aviso do gravador emitido como `recorder:notice` (ex.: falha ao converter para o formato escolhido).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecorderNotice {
+    pub message: String,
+    pub is_error: bool,
+    pub path: String,
 }
 
 // ------------------------------------------------------------------ Chat & Multichat (Twitch, YouTube, Kick)
@@ -1785,6 +2266,117 @@ impl UiAccent {
     }
 }
 
+/// Docks do workspace do Estúdio que podem ser reorganizados (estilo "Docks" do OBS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DockId {
+    Scenes,
+    Sources,
+    Mixer,
+    Properties,
+    Chat,
+}
+
+/// Todos os docks, na ordem em que aparecem no menu "Painéis".
+pub const ALL_DOCKS: [DockId; 5] = [
+    DockId::Scenes,
+    DockId::Sources,
+    DockId::Mixer,
+    DockId::Properties,
+    DockId::Chat,
+];
+
+/// Layout dos docks: faixa inferior (horizontal), barra lateral direita (abas) e ocultos.
+///
+/// Cada dock aparece exatamente uma vez entre as três listas após [`DockLayout::normalize`].
+/// `column_widths` são pesos relativos das colunas da faixa inferior, na ordem de `bottom`;
+/// vazio significa "tamanho automático" (o padrão do app).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DockLayout {
+    #[serde(deserialize_with = "de_dock_list")]
+    pub bottom: Vec<DockId>,
+    #[serde(deserialize_with = "de_dock_list")]
+    pub right: Vec<DockId>,
+    #[serde(deserialize_with = "de_dock_list")]
+    pub hidden: Vec<DockId>,
+    pub bottom_height: f32,
+    pub right_width: f32,
+    pub column_widths: Vec<f32>,
+}
+
+impl Default for DockLayout {
+    fn default() -> Self {
+        Self {
+            bottom: vec![DockId::Scenes, DockId::Sources, DockId::Mixer],
+            right: vec![DockId::Properties, DockId::Chat],
+            hidden: Vec::new(),
+            bottom_height: 262.0,
+            right_width: 320.0,
+            column_widths: Vec::new(),
+        }
+    }
+}
+
+/// Lê uma lista de docks ignorando ids desconhecidos (layouts de versões futuras não quebram).
+fn de_dock_list<'de, D>(deserializer: D) -> Result<Vec<DockId>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<DockId>(v).ok())
+        .collect())
+}
+
+/// Área padrão de cada dock (usada ao restaurar ou ao mostrar um dock oculto).
+pub fn default_dock_area_is_bottom(id: DockId) -> bool {
+    matches!(id, DockId::Scenes | DockId::Sources | DockId::Mixer)
+}
+
+impl DockLayout {
+    /// Garante a invariante do layout: docks únicos, todos presentes, tamanhos dentro dos limites.
+    pub fn normalize(&mut self) {
+        let mut seen: Vec<DockId> = Vec::new();
+        let dedupe = |list: &mut Vec<DockId>, seen: &mut Vec<DockId>| {
+            list.retain(|id| {
+                if seen.contains(id) {
+                    false
+                } else {
+                    seen.push(*id);
+                    true
+                }
+            });
+        };
+        dedupe(&mut self.bottom, &mut seen);
+        dedupe(&mut self.right, &mut seen);
+        dedupe(&mut self.hidden, &mut seen);
+        for id in ALL_DOCKS {
+            if !seen.contains(&id) {
+                if default_dock_area_is_bottom(id) {
+                    self.bottom.push(id);
+                } else {
+                    self.right.push(id);
+                }
+            }
+        }
+        if !self.bottom_height.is_finite() {
+            self.bottom_height = 262.0;
+        }
+        if !self.right_width.is_finite() {
+            self.right_width = 320.0;
+        }
+        self.bottom_height = self.bottom_height.clamp(160.0, 560.0);
+        self.right_width = self.right_width.clamp(200.0, 600.0);
+        let weights_ok = self.column_widths.len() == self.bottom.len()
+            && self.column_widths.iter().all(|w| w.is_finite() && *w > 0.0);
+        if !weights_ok {
+            self.column_widths.clear();
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiAppearanceSettings {
@@ -1801,6 +2393,8 @@ pub struct UiAppearanceSettings {
     pub show_status_bar: bool,
     /// Desfoque real na GPU (Dual-Kawase do `egui-prismglass`) nas superfícies de vidro.
     pub real_blur: bool,
+    /// Disposição dos docks do Estúdio (faixa inferior, barra lateral, ocultos).
+    pub dock_layout: DockLayout,
 }
 
 impl Default for UiAppearanceSettings {
@@ -1817,6 +2411,7 @@ impl Default for UiAppearanceSettings {
             sidebar_collapsed: false,
             show_status_bar: true,
             real_blur: true,
+            dock_layout: DockLayout::default(),
         }
     }
 }
@@ -1827,6 +2422,437 @@ impl UiAppearanceSettings {
         self.specular_intensity = self.specular_intensity.clamp(0.0, 1.8);
         self.radius_scale = self.radius_scale.clamp(0.5, 1.4);
         self.backdrop_intensity = self.backdrop_intensity.clamp(0.0, 1.4);
+        self.dock_layout.normalize();
+    }
+}
+
+// ------------------------------------------------------------------ Gravação & Modo Ao Vivo
+
+/// Contêiner final da gravação local (o motor grava WebM e remuxa com o FFmpeg empacotado).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum RecordingFormat {
+    #[default]
+    Mp4,
+    Mkv,
+    Mov,
+    Webm,
+}
+
+/// Encoder de vídeo escolhido pelo usuário (`Auto` = melhor disponível detectado no FFmpeg).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum EncoderKind {
+    #[default]
+    Auto,
+    X264,
+    OpenH264,
+    Nvenc,
+    Qsv,
+    Amf,
+    Vaapi,
+    VideoToolbox,
+}
+
+/// Codec de vídeo da saída.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum EncoderCodec {
+    #[default]
+    H264,
+    Hevc,
+    Av1,
+}
+
+/// Controle de taxa: bitrate constante, variável (com pico) ou qualidade constante.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum RateControl {
+    #[default]
+    Cbr,
+    Vbr,
+    Cqp,
+}
+
+/// Compromisso velocidade × qualidade, mapeado para o preset de cada encoder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum EncoderPreset {
+    Quality,
+    #[default]
+    Balanced,
+    Performance,
+}
+
+/// Perfil H.264/HEVC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum EncoderProfile {
+    Baseline,
+    Main,
+    #[default]
+    High,
+}
+
+/// Ajustes completos de um encoder (equivalente ao modo Avançado de Saída do OBS).
+/// Na transmissão o bitrate efetivo vem do grupo/ABR; `bitrate_kbps` vale para a gravação.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EncoderSettings {
+    pub kind: EncoderKind,
+    pub codec: EncoderCodec,
+    pub rate_control: RateControl,
+    pub bitrate_kbps: u32,
+    /// Pico do VBR.
+    pub max_bitrate_kbps: u32,
+    /// Qualidade do CQP/CRF (menor = melhor).
+    pub cq: u32,
+    pub keyint_sec: u32,
+    pub preset: EncoderPreset,
+    pub profile: EncoderProfile,
+    pub bframes: u32,
+    pub audio_bitrate_kbps: u32,
+    /// Faixa de áudio (1–6) enviada na transmissão. Padrão: faixa 1.
+    #[serde(default = "default_stream_audio_track")]
+    pub audio_track: u8,
+}
+
+pub fn default_stream_audio_track() -> u8 {
+    1
+}
+
+impl Default for EncoderSettings {
+    fn default() -> Self {
+        Self {
+            kind: EncoderKind::Auto,
+            codec: EncoderCodec::H264,
+            rate_control: RateControl::Cbr,
+            bitrate_kbps: 6000,
+            max_bitrate_kbps: 9000,
+            cq: 20,
+            keyint_sec: 2,
+            preset: EncoderPreset::Balanced,
+            profile: EncoderProfile::High,
+            bframes: 2,
+            audio_bitrate_kbps: 160,
+            audio_track: 1,
+        }
+    }
+}
+
+impl EncoderSettings {
+    /// Padrão de gravação: qualidade constante, sem limite de bitrate de rede.
+    pub fn recording_default() -> Self {
+        Self {
+            rate_control: RateControl::Cqp,
+            cq: 20,
+            bitrate_kbps: 40_000,
+            max_bitrate_kbps: 60_000,
+            preset: EncoderPreset::Quality,
+            audio_bitrate_kbps: 192,
+            ..Self::default()
+        }
+    }
+
+    pub fn normalize(&mut self) {
+        self.bitrate_kbps = self.bitrate_kbps.clamp(500, 150_000);
+        self.max_bitrate_kbps = self.max_bitrate_kbps.clamp(self.bitrate_kbps, 200_000);
+        self.cq = self.cq.clamp(0, 51);
+        self.keyint_sec = self.keyint_sec.clamp(1, 10);
+        self.bframes = self.bframes.min(4);
+        self.audio_bitrate_kbps = self.audio_bitrate_kbps.clamp(64, 320);
+        self.audio_track = self.audio_track.clamp(1, 6);
+    }
+}
+
+/// Ajustes de gravação local (Fase 0/1 do plano de paridade com o OBS).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RecordingSettings {
+    pub format: RecordingFormat,
+    /// `true` = grava com o mesmo encoder da transmissão (como o modo Simples do OBS).
+    pub use_stream_encoder: bool,
+    pub encoder: EncoderSettings,
+    /// Padrão do nome do arquivo (strftime: `%Y`, `%m`, `%d`, `%H`, `%M`, `%S`), sem extensão.
+    pub filename_pattern: String,
+    /// Divide a gravação a cada N minutos (0 = não divide).
+    pub split_minutes: u32,
+    /// Divide a gravação a cada N MB (0 = não divide).
+    pub split_mb: u32,
+    /// Faixas de áudio gravadas no arquivo, como máscara de bits (bit 0 = faixa 1). Padrão: faixa 1.
+    pub audio_tracks: u8,
+}
+
+impl Default for RecordingSettings {
+    fn default() -> Self {
+        Self {
+            format: RecordingFormat::Mp4,
+            use_stream_encoder: false,
+            encoder: EncoderSettings::recording_default(),
+            filename_pattern: "PrismCast_%Y-%m-%d_%H-%M-%S".to_string(),
+            split_minutes: 0,
+            split_mb: 0,
+            audio_tracks: default_audio_tracks(),
+        }
+    }
+}
+
+/// Rede da transmissão: reconexão automática e atraso (equivalente a Avançado → Rede/Atraso do OBS).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NetworkSettings {
+    pub reconnect_enabled: bool,
+    /// Espera entre tentativas, em segundos.
+    pub reconnect_delay_sec: u32,
+    /// Máximo de tentativas antes de desistir (0 = sem limite).
+    pub reconnect_max_retries: u32,
+    /// Atraso proposital da transmissão, em segundos (0 = ao vivo de verdade).
+    pub stream_delay_sec: u32,
+}
+
+impl Default for NetworkSettings {
+    fn default() -> Self {
+        Self {
+            reconnect_enabled: true,
+            reconnect_delay_sec: 10,
+            reconnect_max_retries: 20,
+            stream_delay_sec: 0,
+        }
+    }
+}
+
+impl NetworkSettings {
+    pub fn normalize(&mut self) {
+        self.reconnect_delay_sec = self.reconnect_delay_sec.clamp(1, 120);
+        self.reconnect_max_retries = self.reconnect_max_retries.min(1000);
+        self.stream_delay_sec = self.stream_delay_sec.min(1800);
+    }
+}
+
+/// Filtro de redimensionamento da saída (canvas → resolução de saída).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScaleFilter {
+    Bilinear,
+    Area,
+    #[default]
+    Bicubic,
+    Lanczos,
+}
+
+/// Espaço de cor da saída.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColorSpace {
+    Rec601,
+    #[default]
+    Rec709,
+    /// HDR PQ (Rec.2100).
+    Rec2100Pq,
+    /// HDR HLG (Rec.2100).
+    Rec2100Hlg,
+}
+
+/// Faixa de cor: limitada (TV, padrão das plataformas) ou completa (PC).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColorRange {
+    #[default]
+    Limited,
+    Full,
+}
+
+/// Vídeo (equivalente a Ajustes → Vídeo e Avançado → Vídeo do OBS).
+/// `base_*` = canvas onde a cena é montada; `output_*` = resolução enviada/gravada.
+/// FPS como fração (`fps_num / fps_den`): 30/1, 60/1, 30000/1001 (29,97), 60000/1001 (59,94).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VideoSettings {
+    pub base_width: u32,
+    pub base_height: u32,
+    pub output_width: u32,
+    pub output_height: u32,
+    pub scale_filter: ScaleFilter,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    pub color_space: ColorSpace,
+    pub color_range: ColorRange,
+}
+
+impl Default for VideoSettings {
+    fn default() -> Self {
+        Self {
+            base_width: 1920,
+            base_height: 1080,
+            output_width: 1920,
+            output_height: 1080,
+            scale_filter: ScaleFilter::Bicubic,
+            fps_num: 30,
+            fps_den: 1,
+            color_space: ColorSpace::Rec709,
+            color_range: ColorRange::Limited,
+        }
+    }
+}
+
+impl VideoSettings {
+    pub fn normalize(&mut self) {
+        self.base_width = self.base_width.clamp(320, 7680) & !1;
+        self.base_height = self.base_height.clamp(240, 4320) & !1;
+        self.output_width = self.output_width.clamp(320, 7680) & !1;
+        self.output_height = self.output_height.clamp(240, 4320) & !1;
+        self.fps_den = self.fps_den.clamp(1, 1001);
+        self.fps_num = self.fps_num.clamp(self.fps_den, 240 * self.fps_den);
+    }
+
+    /// FPS como número real (29,97 para 30000/1001).
+    pub fn fps(&self) -> f64 {
+        f64::from(self.fps_num) / f64::from(self.fps_den.max(1))
+    }
+}
+
+/// Layout de canais da saída de áudio (transmissão e gravação).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChannelLayout {
+    Mono,
+    #[default]
+    Stereo,
+    #[serde(rename = "2.1")]
+    TwoPointOne,
+    #[serde(rename = "4.0")]
+    Quad,
+    #[serde(rename = "4.1")]
+    FourPointOne,
+    #[serde(rename = "5.1")]
+    FivePointOne,
+    #[serde(rename = "7.1")]
+    SevenPointOne,
+}
+
+/// Velocidade de queda dos medidores de áudio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum MeterDecay {
+    #[default]
+    Fast,
+    Medium,
+    Slow,
+}
+
+/// Tipo de pico mostrado nos medidores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum PeakMeter {
+    #[default]
+    Sample,
+    /// Pico verdadeiro (inter-amostra, sobreamostragem 4×), como recomendado por EBU R128.
+    TruePeak,
+}
+
+/// Áudio global (Ajustes → Áudio do OBS). O mixer interno continua em 48 kHz estéreo;
+/// taxa e layout são aplicados na saída (transmissão e gravação).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AudioOutputSettings {
+    /// 44100 ou 48000.
+    pub sample_rate: u32,
+    pub channel_layout: ChannelLayout,
+    pub meter_decay: MeterDecay,
+    pub peak_meter: PeakMeter,
+}
+
+impl Default for AudioOutputSettings {
+    fn default() -> Self {
+        Self {
+            sample_rate: 48_000,
+            channel_layout: ChannelLayout::Stereo,
+            meter_decay: MeterDecay::Fast,
+            peak_meter: PeakMeter::Sample,
+        }
+    }
+}
+
+impl AudioOutputSettings {
+    pub fn normalize(&mut self) {
+        if self.sample_rate != 44_100 {
+            self.sample_rate = 48_000;
+        }
+    }
+}
+
+/// Plugin WASM instalado (pasta com `plugin.json` + `plugin.wasm`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PluginEntry {
+    pub id: String,
+    pub enabled: bool,
+    /// Permissões concedidas pelo usuário (ex.: "frames", "audio", "commands", "network").
+    pub granted: Vec<String>,
+    /// Ajustes do plugin, no formato do esquema que ele declara.
+    pub settings: serde_json::Value,
+}
+
+/// Plugins WASM (Fase 5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PluginSettings {
+    pub plugins: Vec<PluginEntry>,
+}
+
+/// Script de automação (Rhai).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScriptEntry {
+    pub id: String,
+    pub path: String,
+    pub enabled: bool,
+}
+
+/// Scripts de automação (Fase 5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScriptSettings {
+    pub scripts: Vec<ScriptEntry>,
+}
+
+/// NDI: saída do programa/prévia e caminho opcional do runtime instalado.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NdiSettings {
+    pub program_output_enabled: bool,
+    pub program_output_name: String,
+    pub preview_output_enabled: bool,
+    pub preview_output_name: String,
+    /// Caminho manual da biblioteca do NDI Runtime (vazio = procurar nos locais padrão).
+    pub runtime_path: Option<String>,
+}
+
+impl Default for NdiSettings {
+    fn default() -> Self {
+        Self {
+            program_output_enabled: false,
+            program_output_name: "PrismCast Programa".to_string(),
+            preview_output_enabled: false,
+            preview_output_name: "PrismCast Prévia".to_string(),
+            runtime_path: None,
+        }
+    }
+}
+
+/// Modo Ao Vivo: foco em troca de cena + chat enquanto a live está no ar.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LiveModeSettings {
+    /// Oculta os painéis de ajuste enquanto alguma transmissão estiver no ar.
+    pub hide_settings_when_live: bool,
+}
+
+impl Default for LiveModeSettings {
+    fn default() -> Self {
+        Self {
+            hide_settings_when_live: true,
+        }
     }
 }
 
@@ -1865,6 +2891,16 @@ pub struct AppSettings {
     pub ui_appearance: UiAppearanceSettings,
     /// Assistente de primeiro uso (tela → microfone → destino) já concluído ou pulado.
     pub onboarding_completed: bool,
+    pub recording: RecordingSettings,
+    pub live_mode: LiveModeSettings,
+    /// Encoder da transmissão (codec, controle de taxa, preset, keyframe, perfil, B-frames).
+    pub stream_encoder: EncoderSettings,
+    pub network: NetworkSettings,
+    pub video: VideoSettings,
+    pub audio_output: AudioOutputSettings,
+    pub plugins: PluginSettings,
+    pub scripts: ScriptSettings,
+    pub ndi: NdiSettings,
 }
 
 impl Default for AppSettings {
@@ -1902,6 +2938,15 @@ impl Default for AppSettings {
             updater: UpdaterSettings::default(),
             ui_appearance: UiAppearanceSettings::default(),
             onboarding_completed: false,
+            recording: RecordingSettings::default(),
+            live_mode: LiveModeSettings::default(),
+            stream_encoder: EncoderSettings::default(),
+            network: NetworkSettings::default(),
+            video: VideoSettings::default(),
+            audio_output: AudioOutputSettings::default(),
+            plugins: PluginSettings::default(),
+            scripts: ScriptSettings::default(),
+            ndi: NdiSettings::default(),
         }
     }
 }
@@ -1923,6 +2968,11 @@ impl AppSettings {
         self.virtual_camera.normalize();
         self.external_control.normalize();
         self.ui_appearance.normalize();
+        self.stream_encoder.normalize();
+        self.recording.encoder.normalize();
+        self.network.normalize();
+        self.video.normalize();
+        self.audio_output.normalize();
         for dest in &mut self.destinations {
             dest.normalize();
         }
@@ -2263,5 +3313,75 @@ mod tests {
             p = p.next();
         }
         assert_eq!(p, UiThemePreset::PrismCarbon);
+    }
+}
+
+#[cfg(test)]
+mod audio_track_defaults_tests {
+    use super::*;
+
+    #[test]
+    fn audio_channel_defaults_to_track_one_in_code_and_json() {
+        assert_eq!(AudioChannel::default().tracks, 1);
+        let ch: AudioChannel = serde_json::from_str(r#"{"id":"mic"}"#).unwrap();
+        assert_eq!(ch.tracks, 1);
+        assert_eq!(RecordingSettings::default().audio_tracks, 1);
+        assert_eq!(EncoderSettings::default().audio_track, 1);
+    }
+}
+
+#[cfg(test)]
+mod video_filter_serde_tests {
+    use super::*;
+
+    #[test]
+    fn video_filter_round_trips_with_tagged_kind() {
+        let f = VideoFilter {
+            id: "f1".into(),
+            name: "Chroma".into(),
+            enabled: true,
+            kind: VideoFilterKind::ChromaKey {
+                key_color: "#00ff00".into(),
+                similarity: 0.4,
+                smoothness: 0.08,
+                spill: 0.1,
+            },
+        };
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!(v["kind"]["type"], "chroma-key");
+        assert_eq!(v["kind"]["keyColor"], "#00ff00");
+        let back: VideoFilter = serde_json::from_value(v).unwrap();
+        assert_eq!(back, f);
+        // Itens antigos, sem filtros nem grupo, continuam carregando.
+        let item: SceneItem = serde_json::from_str(r#"{"id":"a","type":"color_source"}"#).unwrap();
+        assert!(item.video_filters.is_empty() && item.group_id.is_none());
+    }
+}
+
+#[cfg(test)]
+mod audio_output_serde_tests {
+    use super::*;
+
+    #[test]
+    fn channel_layout_uses_obs_style_names() {
+        assert_eq!(
+            serde_json::to_value(ChannelLayout::FivePointOne).unwrap(),
+            "5.1"
+        );
+        assert_eq!(
+            serde_json::to_value(ChannelLayout::SevenPointOne).unwrap(),
+            "7.1"
+        );
+        assert_eq!(
+            serde_json::to_value(ChannelLayout::Stereo).unwrap(),
+            "stereo"
+        );
+        let mut a = AudioOutputSettings {
+            sample_rate: 32_000,
+            ..Default::default()
+        };
+        a.normalize();
+        assert_eq!(a.sample_rate, 48_000);
+        assert_eq!(AudioChannel::default().balance, 0.0);
     }
 }

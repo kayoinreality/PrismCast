@@ -6,13 +6,17 @@
 //! - Visual inspirado diretamente na landing page GitHub Pages (carbono fosco, vermilion tally,
 //!   feixes espectrais do prisma e painéis translúcidos glassmorphism).
 
+pub mod errors;
 pub mod i18n;
 pub mod icons;
+pub mod layout;
+pub mod motion;
 pub mod palette;
 pub mod panels;
 pub mod picker;
 pub mod stage;
 pub mod theme;
+pub mod undo;
 
 use crate::capture::CaptureStatus;
 use crate::compositor::capture_key_for_item;
@@ -22,13 +26,14 @@ use crate::native_ui::picker::{PickerPurpose, PickerSelection, SourcePickerModal
 use crate::native_ui::stage::{StageAction, StageInteraction};
 use crate::protocol::{
     AppSettings, AudioChannel, AudioChannelKind, AudioFilters, AudioLevelSample, CanvasOrientation,
-    Destination, DiscoveredHost, ExternalControlStatus, GpuPipelineStatus, KitInfo, MultiChatEvent,
-    MultiChatMessage, MultistreamEngineStatus, PlatformId, RecorderStatus, Scene, SceneItem,
-    SourceKind, SourceSettings, SourceTransform, SourceType, StudioScenesState, TelemetryStats,
-    TransitionType, TwitchCapabilities, TwitchLoginState, UiAppearanceSettings, UpdateStatus,
-    VirtualCameraStatus,
+    Destination, DiscoveredHost, ExternalControlStatus, GpuPipelineStatus, HotkeyScope,
+    HotkeyTarget, KitInfo, MultiChatEvent, MultiChatMessage, MultistreamEngineStatus, PlatformId,
+    RecorderStatus, Scene, SceneItem, SourceKind, SourceSettings, SourceTransform, SourceType,
+    TelemetryStats, TransitionType, TwitchCapabilities, TwitchLoginState, UiAppearanceSettings,
+    UpdateStatus, VirtualCameraStatus,
 };
 use crate::rpc::{AppEngine, RpcEvent};
+use crate::scene_groups;
 use egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2, ViewportCommand};
 use egui_prismglass::{PrismContextExt, PrismTheme};
 use serde_json::{json, Value};
@@ -59,13 +64,28 @@ pub enum NavTab {
 pub enum RightTab {
     Properties,
     Chat,
+    Scenes,
+    Sources,
+    Mixer,
 }
 
 #[derive(Debug, Clone)]
 pub struct ToastNotice {
     pub message: String,
+    /// Linha de detalhe (texto menor) abaixo do título, quando houver.
+    pub detail: Option<String>,
     pub is_error: bool,
     pub expires_at: Instant,
+    /// Rótulo e ação do botão opcional do toast.
+    pub action_label: Option<String>,
+    pub action: Option<errors::FriendlyAction>,
+}
+
+/// Encoders de vídeo que o FFmpeg deste PC oferece (nomes do FFmpeg, ex.: `h264_nvenc`).
+#[derive(Debug, Clone)]
+pub struct EncoderProbe {
+    pub encoders: Vec<String>,
+    pub detected: String,
 }
 
 #[derive(Debug)]
@@ -74,6 +94,7 @@ pub enum BgUiMsg {
         message: String,
         is_error: bool,
     },
+    Error(errors::FriendlyError),
     SettingsRefreshed(AppSettings),
     MultistreamStatus(MultistreamEngineStatus),
     RecorderStatus(RecorderStatus),
@@ -91,7 +112,23 @@ pub enum BgUiMsg {
     LanHostStopped,
     DiscoveredHosts(Vec<DiscoveredHost>),
     FirewallChecked(bool),
+    EncoderList(Option<EncoderProbe>),
+    /// Resposta de um comando `obs_import.*` (`op` é o nome do comando).
+    ObsImport {
+        op: &'static str,
+        value: Value,
+    },
     ExitRequested,
+}
+
+/// Atalho "manter pressionado" em andamento: ao soltar, o canal volta ao estado normal após 200 ms.
+#[derive(Debug, Clone)]
+pub struct HoldState {
+    pub channel_id: String,
+    /// `true` = pressionar para falar (mudo ao soltar); `false` = pressionar para silenciar.
+    pub talk: bool,
+    pub held: bool,
+    pub release_at: Option<Instant>,
 }
 
 pub struct PrismCastNativeApp {
@@ -104,13 +141,19 @@ pub struct PrismCastNativeApp {
     applied_appearance: Option<UiAppearanceSettings>,
     wgpu_blur_failed: Arc<AtomicBool>,
     blur_disabled_runtime: bool,
-    pub undo_stack: Vec<StudioScenesState>,
+    pub undo_history: undo::UndoHistory,
 
     pub active_tab: NavTab,
     pub right_tab: RightTab,
     pub edit_vertical: bool,
     pub selected_item_id: Option<String>,
+    /// Itens selecionados na Fontes (Ctrl/Shift+clique ou clique em grupo). Vazio = só `selected_item_id`.
+    pub selection_ids: Vec<String>,
     pub filter_channel_id: Option<String>,
+    /// Janela "Propriedades avançadas de áudio" (mixer → engrenagem ou paleta de comandos).
+    pub audio_advanced_open: bool,
+    /// Diálogos e janela de troca de Perfil / Coleção de cenas.
+    pub profiles_ui: panels::profiles_menu::ProfilesUi,
 
     pub picker: SourcePickerModal,
     pub palette: palette::CommandPalette,
@@ -153,6 +196,9 @@ pub struct PrismCastNativeApp {
     pub lan_pin: Option<String>,
     pub lan_hosts: Vec<DiscoveredHost>,
     pub firewall_ok: Option<bool>,
+    /// `None` = ainda não consultado (ou o motor não respondeu com a lista).
+    pub encoder_probe: Option<EncoderProbe>,
+    pub encoder_probe_requested: bool,
 
     // Campos de edição temporários (chaves/senhas nunca exibidas em texto puro)
     pub dest_key_inputs: HashMap<String, String>,
@@ -161,19 +207,40 @@ pub struct PrismCastNativeApp {
     pub adding_scene: bool,
     /// Cena em renomeação inline (id, texto em edição) — duplo clique na lista de cenas.
     pub renaming_scene: Option<(String, String)>,
+    /// Grupo em renomeação inline (id, texto em edição).
+    pub renaming_group: Option<(String, String)>,
+    /// Grupo aguardando a escolha entre remover os membros ou só desagrupar.
+    pub pending_group_delete: Option<String>,
     pub new_dest_name: String,
     pub new_dest_server: String,
 
     // Modal de saída segura durante live/gravação
     pub confirm_quit_open: bool,
+    /// Assistente "Importar do OBS" (aberto pelo onboarding, Ajustes ou Ctrl+K).
+    pub obs_import_open: bool,
+    pub(crate) obs_import: panels::ObsImportState,
     pub force_close: bool,
 
     pub toast: Option<ToastNotice>,
+    /// Janelas de projetor abertas (somente nesta sessão).
+    pub projectors: Vec<panels::projectors::ProjectorState>,
+    /// Janela de estatísticas visível.
+    pub stats_open: bool,
+    /// Assistente de auto-configuração (modal) e seu estado.
+    pub autoconfig_ui: panels::AutoconfigUi,
+    /// Visualizador de logs e aviso de falha da sessão anterior.
+    pub log_viewer: panels::LogViewerState,
+    /// Animações de início/fim de live e gravação, sparkline e modo ao vivo.
+    pub motion: motion::MotionState,
     pub start_instant: Instant,
     last_status_poll: Instant,
 
     rpc_rx: tokio::sync::broadcast::Receiver<RpcEvent>,
     pub bg_tx: Sender<BgUiMsg>,
+    /// Estado do editor de atalhos (Ajustes › Atalhos).
+    pub hotkey_ui: panels::settings_hotkeys::HotkeyEditorState,
+    /// Atalhos "manter pressionado" em andamento, por id do atalho.
+    pub hold_states: HashMap<String, HoldState>,
     bg_rx: Receiver<BgUiMsg>,
 }
 
@@ -258,6 +325,13 @@ impl PrismCastNativeApp {
         sync_compositor_with_settings(&engine, &settings);
 
         let pump = NativeStudioPump::start(engine.clone());
+        // Atalhos globais executam no engine, que precisa da prévia do pump (PNG de captura) e de
+        // um jeito de acordar esta janela quando ela estiver minimizada ou oculta.
+        engine.attach_preview_hub(pump.previews.clone());
+        {
+            let ctx = cc.egui_ctx.clone();
+            engine.set_repaint_hook(move || ctx.request_repaint());
+        }
         let rpc_rx = engine.subscribe();
         let (bg_tx, bg_rx) = mpsc::channel();
 
@@ -269,7 +343,7 @@ impl PrismCastNativeApp {
             .and_then(|s| s.items.first())
             .map(|i| i.id.clone());
 
-        let app = Self {
+        let mut app = Self {
             engine: engine.clone(),
             rt: rt.clone(),
             pump,
@@ -278,12 +352,14 @@ impl PrismCastNativeApp {
             applied_appearance,
             wgpu_blur_failed,
             blur_disabled_runtime,
-            undo_stack: Vec::new(),
+            undo_history: Default::default(),
             active_tab: start_tab_from_env(),
             right_tab: RightTab::Properties,
             edit_vertical: false,
             selected_item_id,
             filter_channel_id: None,
+            audio_advanced_open: false,
+            profiles_ui: Default::default(),
             picker: SourcePickerModal::default(),
             palette: palette::CommandPalette::default(),
             stage_interaction: StageInteraction::default(),
@@ -296,6 +372,8 @@ impl PrismCastNativeApp {
             multistream: MultistreamEngineStatus::default(),
             recorder: RecorderStatus::default(),
             virtual_cam: VirtualCameraStatus::default(),
+            hotkey_ui: Default::default(),
+            hold_states: HashMap::new(),
             external_ctrl: ExternalControlStatus::default(),
             updater: UpdateStatus::default(),
             audio_levels: HashMap::new(),
@@ -316,16 +394,28 @@ impl PrismCastNativeApp {
             lan_pin: None,
             lan_hosts: Vec::new(),
             firewall_ok: None,
+            encoder_probe: None,
+            encoder_probe_requested: false,
             dest_key_inputs: HashMap::new(),
             obs_password_input: String::new(),
             new_scene_name: String::new(),
             adding_scene: false,
             renaming_scene: None,
+            renaming_group: None,
+            pending_group_delete: None,
+            selection_ids: Vec::new(),
             new_dest_name: String::new(),
             new_dest_server: "rtmp://".to_string(),
             confirm_quit_open: false,
             force_close: false,
             toast: None,
+            projectors: Vec::new(),
+            stats_open: false,
+            autoconfig_ui: panels::AutoconfigUi::default(),
+            log_viewer: panels::LogViewerState::default(),
+            obs_import_open: false,
+            obs_import: panels::ObsImportState::default(),
+            motion: motion::MotionState::default(),
             start_instant: Instant::now(),
             last_status_poll: Instant::now() - Duration::from_secs(5),
             rpc_rx,
@@ -334,6 +424,14 @@ impl PrismCastNativeApp {
         };
 
         app.refresh_async_statuses();
+        // Falha da sessão anterior: avisa uma vez (o relatório fica marcado como visto ao agir).
+        if let Some(report) = panels::LogViewerState::check_crash_on_start() {
+            app.log_viewer.crash_notice = Some(report);
+            app.notify(
+                tr("O PrismCast fechou inesperadamente da última vez").to_string(),
+                true,
+            );
+        }
         if let Some(ref kp) = app.settings.kit_path.clone() {
             if !kp.trim().is_empty() {
                 app.load_kit_async(kp.clone());
@@ -345,23 +443,125 @@ impl PrismCastNativeApp {
     pub fn notify(&mut self, msg: impl Into<String>, is_error: bool) {
         self.toast = Some(ToastNotice {
             message: msg.into(),
+            detail: None,
             is_error,
             expires_at: Instant::now() + Duration::from_secs(4),
+            action_label: None,
+            action: None,
         });
     }
 
-    pub fn push_undo(&mut self) {
-        self.undo_stack.push(self.settings.scenes.clone());
-        if self.undo_stack.len() > 40 {
-            self.undo_stack.remove(0);
+    /// Mostra um erro traduzido, com detalhe e ação quando houver.
+    pub fn notify_friendly(&mut self, err: errors::FriendlyError) {
+        let has_action = err.action.is_some();
+        self.toast = Some(ToastNotice {
+            message: err.title,
+            detail: (!err.detail.is_empty()).then_some(err.detail),
+            is_error: true,
+            expires_at: Instant::now() + Duration::from_secs(if has_action { 8 } else { 5 }),
+            action_label: err.action.as_ref().map(|a| a.label().to_string()),
+            action: err.action,
+        });
+    }
+
+    /// Executa um comando do motor em segundo plano. Sucesso mostra `success` (se houver);
+    /// falha vira um toast de erro traduzido em vez de ser ignorada.
+    pub fn run_command(&self, method: &'static str, params: Value, success: Option<String>) {
+        let engine = self.engine.clone();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            let res = engine.handle_command(method, params).await;
+            match errors::check_response(&res) {
+                Some(err) => {
+                    let _ = tx.send(BgUiMsg::Error(err));
+                }
+                None => {
+                    if let Some(message) = success {
+                        let _ = tx.send(BgUiMsg::Toast {
+                            message,
+                            is_error: false,
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    /// Executa a ação sugerida por um toast de erro.
+    fn perform_friendly_action(&mut self, action: errors::FriendlyAction) {
+        match action {
+            errors::FriendlyAction::OpenSettings => self.active_tab = NavTab::Settings,
+            errors::FriendlyAction::OpenDestinations => self.active_tab = NavTab::Destinations,
+            errors::FriendlyAction::OpenFolder(path) => {
+                if let Err(e) = open::that(&path) {
+                    self.notify(format!("Não foi possível abrir a pasta: {e}"), true);
+                }
+            }
+            errors::FriendlyAction::Retry => {}
         }
     }
 
+    /// Estado completo atual (cenas + canais de áudio) como passo de histórico.
+    fn current_undo_snapshot(&self, label: String) -> undo::Snapshot {
+        undo::Snapshot {
+            label,
+            scenes: self.settings.scenes.clone(),
+            audio_channels: self.settings.audio_mixer.channels.clone(),
+        }
+    }
+
+    /// Registra o estado antes de uma edição de cenas ou fontes (rótulo genérico).
+    pub fn push_undo(&mut self) {
+        let snap = self.current_undo_snapshot(tr("Alteração").to_string());
+        self.undo_history.push_discrete(snap);
+    }
+
+    /// Registra o estado antes de uma edição com rótulo próprio. Edições seguidas com o mesmo
+    /// rótulo em menos de 600 ms viram um único passo.
+    pub fn push_undo_labeled(&mut self, label: &str) {
+        let snap = self.current_undo_snapshot(label.to_string());
+        self.undo_history.push(label, snap);
+    }
+
+    /// Registra uma edição de áudio feita em um quadro de interface. `before` são os canais
+    /// antes do quadro; se algum canal mudou, o rótulo sai da alteração (volume, mudo etc.).
+    /// Mudanças estruturais (canal criado ou removido) têm passo próprio e são ignoradas aqui.
+    pub fn commit_audio_undo(&mut self, before: &[crate::protocol::AudioChannel]) {
+        let after = &self.settings.audio_mixer.channels;
+        let Some(label) = undo::audio_edit_label(before, after) else {
+            return;
+        };
+        let snap = undo::Snapshot {
+            label: label.clone(),
+            scenes: self.settings.scenes.clone(),
+            audio_channels: before.to_vec(),
+        };
+        self.undo_history.push(&label, snap);
+    }
+
+    /// Restaura um estado do histórico nas cenas e no áudio e reaplica no motor.
+    fn apply_undo_snapshot(&mut self, snap: undo::Snapshot) {
+        self.settings.scenes = snap.scenes;
+        self.settings.audio_mixer.channels = snap.audio_channels;
+        self.persist_scenes();
+        self.persist_audio();
+    }
+
     pub fn undo(&mut self) {
-        if let Some(prev) = self.undo_stack.pop() {
-            self.settings.scenes = prev;
-            self.persist_scenes();
-            self.notify(tr("Alteração desfeita (Ctrl+Z)"), false);
+        let current = self.current_undo_snapshot(String::new());
+        if let Some(prev) = self.undo_history.undo(current) {
+            let label = prev.label.clone();
+            self.apply_undo_snapshot(prev);
+            self.notify(format!("{}: {}", tr("Desfeito"), label), false);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        let current = self.current_undo_snapshot(String::new());
+        if let Some(next) = self.undo_history.redo(current) {
+            let label = next.label.clone();
+            self.apply_undo_snapshot(next);
+            self.notify(format!("{}: {}", tr("Refeito"), label), false);
         }
     }
 
@@ -438,11 +638,117 @@ impl PrismCastNativeApp {
             self.settings.scenes.active_scene_id = id.clone();
             self.settings.scenes.preview_scene_id = id;
         }
+        self.selection_ids.clear();
         self.selected_item_id = self
             .editing_scene()
             .and_then(|s| s.items.first())
             .map(|i| i.id.clone());
         self.persist_scenes();
+    }
+
+    /// Itens selecionados de fato: a seleção múltipla quando inclui o item principal; senão, só o principal.
+    pub fn effective_selection(&self) -> Vec<String> {
+        match self.selected_item_id.as_deref() {
+            Some(p) if self.selection_ids.iter().any(|i| i == p) => self.selection_ids.clone(),
+            Some(p) => vec![p.to_string()],
+            None => Vec::new(),
+        }
+    }
+
+    /// Define a seleção: `ids` são os itens selecionados e `primary` é o item de referência (propriedades).
+    pub fn set_selection(&mut self, ids: Vec<String>, primary: Option<String>) {
+        self.selection_ids = ids;
+        self.selected_item_id = primary;
+    }
+
+    /// Descarta da seleção os itens que não existem mais na cena em edição.
+    fn prune_selection(&mut self) {
+        let existing: Vec<String> = self
+            .editing_scene()
+            .map(|sc| sc.items.iter().map(|i| i.id.clone()).collect())
+            .unwrap_or_default();
+        self.selection_ids.retain(|i| existing.contains(i));
+        if self
+            .selected_item_id
+            .as_ref()
+            .is_some_and(|p| !existing.contains(p))
+        {
+            self.selected_item_id = None;
+        }
+    }
+
+    /// Aplica ações de grupo sobre a cena em edição. Toda alteração registra o desfazer antes.
+    pub fn apply_group_actions(&mut self, actions: Vec<GroupAction>) {
+        let mut dirty = false;
+        for act in actions {
+            match act {
+                GroupAction::SelectMembers(gid) => {
+                    let ids = self
+                        .editing_scene()
+                        .map(|sc| scene_groups::members(sc, &gid))
+                        .unwrap_or_default();
+                    let primary = ids.first().cloned();
+                    self.set_selection(ids, primary);
+                }
+                GroupAction::Create(ids) => {
+                    self.push_undo();
+                    let n = self.editing_scene().map_or(0, |sc| sc.groups.len()) + 1;
+                    let name =
+                        crate::native_ui::i18n::pick(format!("Grupo {n}"), format!("Group {n}"));
+                    let created = self
+                        .editing_scene_mut()
+                        .and_then(|sc| scene_groups::create_group(sc, &ids, &name));
+                    if let Some(gid) = created {
+                        let ids = self
+                            .editing_scene()
+                            .map(|sc| scene_groups::members(sc, &gid))
+                            .unwrap_or_default();
+                        let primary = ids.first().cloned();
+                        self.set_selection(ids, primary);
+                        dirty = true;
+                    }
+                }
+                other => {
+                    self.push_undo();
+                    if let Some(sc) = self.editing_scene_mut() {
+                        match other {
+                            GroupAction::Ungroup(gid) => scene_groups::ungroup(sc, &gid),
+                            GroupAction::Delete {
+                                group_id,
+                                delete_members,
+                            } => scene_groups::delete_group(sc, &group_id, delete_members),
+                            GroupAction::Rename { group_id, name } => {
+                                scene_groups::rename_group(sc, &group_id, &name);
+                            }
+                            GroupAction::ToggleVisible(gid) => {
+                                if let Some(g) = scene_groups::group_mut(sc, &gid) {
+                                    g.visible = !g.visible;
+                                }
+                            }
+                            GroupAction::ToggleLock(gid) => {
+                                if let Some(g) = scene_groups::group_mut(sc, &gid) {
+                                    g.locked = !g.locked;
+                                }
+                            }
+                            GroupAction::ToggleCollapsed(gid) => {
+                                if let Some(g) = scene_groups::group_mut(sc, &gid) {
+                                    g.collapsed = !g.collapsed;
+                                }
+                            }
+                            GroupAction::SetItemGroup { item_id, group_id } => {
+                                scene_groups::set_item_group(sc, &item_id, group_id.as_deref());
+                            }
+                            GroupAction::Create(_) | GroupAction::SelectMembers(_) => {}
+                        }
+                    }
+                    dirty = true;
+                }
+            }
+        }
+        self.prune_selection();
+        if dirty {
+            self.persist_scenes();
+        }
     }
 
     /// Leva a prévia para o programa (Modo Estúdio).
@@ -544,6 +850,27 @@ impl PrismCastNativeApp {
             A::AddSource(SourceType::TextSource),
         ));
         v.push(c(
+            tr("Cena").into(),
+            tr("Fontes"),
+            Icon::Layers,
+            None,
+            A::AddSource(SourceType::SceneSource),
+        ));
+        v.push(c(
+            tr("Adicionar arquivo de mídia").into(),
+            tr("Fontes"),
+            Icon::Replay,
+            None,
+            A::AddSource(SourceType::MediaSource),
+        ));
+        v.push(c(
+            tr("Adicionar slideshow de imagens").into(),
+            tr("Fontes"),
+            Icon::Columns,
+            None,
+            A::AddSource(SourceType::ImageSlideshow),
+        ));
+        v.push(c(
             tr("Adicionar cor sólida").into(),
             tr("Fontes"),
             Icon::Swatch,
@@ -601,13 +928,82 @@ impl PrismCastNativeApp {
             None,
             A::TogglePolarity,
         ));
+        for (kind, title) in panels::projectors::palette_entries() {
+            v.push(c(
+                title.into(),
+                tr("Visualização"),
+                Icon::Monitor,
+                None,
+                A::OpenProjector(kind),
+            ));
+        }
         v.push(c(
-            tr("Desfazer").into(),
-            tr("Edição"),
-            Icon::Undo,
-            Some("Ctrl Z"),
-            A::Undo,
+            tr("Estatísticas").into(),
+            tr("Visualização"),
+            Icon::Sliders,
+            None,
+            A::OpenStats,
         ));
+        v.push(c(
+            tr("Propriedades avançadas de áudio").into(),
+            tr("Áudio"),
+            Icon::Sliders,
+            None,
+            A::OpenAudioAdvanced,
+        ));
+        v.push(c(
+            tr("Trocar perfil…").into(),
+            tr("Perfil"),
+            Icon::Sliders,
+            None,
+            A::SwitchProfile,
+        ));
+        v.push(c(
+            tr("Trocar coleção de cenas…").into(),
+            tr("Perfil"),
+            Icon::Layers,
+            None,
+            A::SwitchCollection,
+        ));
+        v.push(c(
+            tr("Assistente de configuração").into(),
+            tr("Ferramentas"),
+            Icon::Sliders,
+            None,
+            A::OpenAutoconfig,
+        ));
+        v.push(c(
+            tr("Logs da sessão e relatórios").into(),
+            tr("Ferramentas"),
+            Icon::Sliders,
+            None,
+            A::OpenLogViewer,
+        ));
+        v.push(c(
+            tr("Importar do OBS").into(),
+            tr("Ajustes"),
+            Icon::Download,
+            None,
+            A::OpenObsImport,
+        ));
+        if let Some(label) = self.undo_history.undo_label() {
+            v.push(c(
+                format!("{}: {}", tr("Desfazer"), label),
+                tr("Edição"),
+                Icon::Undo,
+                Some("Ctrl Z"),
+                A::Undo,
+            ));
+        }
+        if let Some(label) = self.undo_history.redo_label() {
+            v.push(c(
+                format!("{}: {}", tr("Refazer"), label),
+                tr("Edição"),
+                Icon::Undo,
+                Some("Ctrl Shift Z"),
+                A::Redo,
+            ));
+        }
         for (tab, title, icon) in [
             (NavTab::Studio, tr("Ir para Estúdio"), Icon::Studio),
             (NavTab::Widgets, tr("Ir para Widgets"), Icon::Widgets),
@@ -675,6 +1071,19 @@ impl PrismCastNativeApp {
                 self.persist_appearance();
             }
             A::Undo => self.undo(),
+            A::Redo => self.redo(),
+            A::OpenProjector(kind) => self.open_projector(kind, None),
+            A::OpenStats => self.stats_open = true,
+            A::OpenAudioAdvanced => self.audio_advanced_open = true,
+            A::SwitchProfile => {
+                self.profiles_ui.switcher = Some(panels::profiles_menu::LibraryTarget::Profile)
+            }
+            A::SwitchCollection => {
+                self.profiles_ui.switcher = Some(panels::profiles_menu::LibraryTarget::Collection)
+            }
+            A::OpenAutoconfig => self.autoconfig_ui.open_wizard(),
+            A::OpenLogViewer => self.log_viewer.open = true,
+            A::OpenObsImport => self.obs_import_open = true,
         }
     }
 
@@ -764,83 +1173,95 @@ impl PrismCastNativeApp {
         });
     }
 
+    /// Pede ao motor a lista de encoders do FFmpeg (uma vez; a tela de ajustes mostra só o que existe).
+    pub fn request_encoder_list(&mut self) {
+        self.encoder_probe_requested = true;
+        let engine = self.engine.clone();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            let res = engine.handle_command("encoder_list", Value::Null).await;
+            let probe = if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                res.get("encoders")
+                    .and_then(Value::as_array)
+                    .map(|list| EncoderProbe {
+                        encoders: list
+                            .iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect(),
+                        detected: res
+                            .get("detected")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                    })
+            } else {
+                None
+            };
+            let _ = tx.send(BgUiMsg::EncoderList(probe));
+        });
+    }
+
     pub fn toggle_live(&mut self) {
         let engine = self.engine.clone();
         let tx = self.bg_tx.clone();
         let is_live = self.multistream.active;
-        let fps = self.settings.studio.fps;
+        if is_live {
+            self.run_command(
+                "multistream_stop",
+                Value::Null,
+                Some(tr("Transmissão encerrada.").to_string()),
+            );
+            return;
+        }
         self.rt.spawn(async move {
-            if is_live {
-                let res = engine.handle_command("multistream_stop", Value::Null).await;
-                if let Ok(st) = serde_json::from_value::<MultistreamEngineStatus>(res) {
+            {
+                let mut ms = engine.multistream.lock().await;
+                ms.set_native_mode(true);
+            }
+            let res = engine.handle_command("multistream_start", json!({})).await;
+            let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Some(st_val) = res.get("status") {
+                if let Ok(st) = serde_json::from_value::<MultistreamEngineStatus>(st_val.clone()) {
                     let _ = tx.send(BgUiMsg::MultistreamStatus(st));
                 }
+            }
+            if ok {
                 let _ = tx.send(BgUiMsg::Toast {
-                    message: tr("Transmissão encerrada.").to_string(),
+                    message: tr("Você está AO VIVO!").to_string(),
                     is_error: false,
                 });
             } else {
-                {
-                    let mut ms = engine.multistream.lock().await;
-                    ms.set_native_mode(true);
-                }
-                let res = engine
-                    .handle_command("multistream_start", json!({ "fps": fps }))
-                    .await;
-                let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                if let Some(st_val) = res.get("status") {
-                    if let Ok(st) =
-                        serde_json::from_value::<MultistreamEngineStatus>(st_val.clone())
-                    {
-                        let _ = tx.send(BgUiMsg::MultistreamStatus(st));
-                    }
-                }
-                if ok {
-                    let _ = tx.send(BgUiMsg::Toast {
-                        message: tr("Você está AO VIVO!").to_string(),
-                        is_error: false,
-                    });
-                } else {
-                    let err = res.get("error").and_then(|v| v.as_str()).unwrap_or(
-                        "Configure e habilite pelo menos um destino com chave de transmissão.",
-                    );
-                    let _ = tx.send(BgUiMsg::Toast {
-                        message: err.to_string(),
-                        is_error: true,
-                    });
-                }
+                let err = errors::check_response(&res)
+                    .unwrap_or_else(|| errors::humanize("Nenhum destino configurado"));
+                let _ = tx.send(BgUiMsg::Error(err));
             }
         });
     }
 
     pub fn toggle_recording(&mut self) {
-        let engine = self.engine.clone();
-        let tx = self.bg_tx.clone();
         let active = self.recorder.recording;
-        self.rt.spawn(async move {
-            let cmd = if active {
-                "recorder_stop"
-            } else {
-                "recorder_start"
-            };
-            let res = engine.handle_command(cmd, Value::Null).await;
-            if let Ok(st) = serde_json::from_value::<RecorderStatus>(res.clone()) {
-                let _ = tx.send(BgUiMsg::RecorderStatus(st));
-            } else if let Some(st_val) = res.get("status") {
-                if let Ok(st) = serde_json::from_value::<RecorderStatus>(st_val.clone()) {
-                    let _ = tx.send(BgUiMsg::RecorderStatus(st));
-                }
-            }
-            let msg = if active {
-                tr("Gravação salva.")
-            } else {
-                tr("Gravação iniciada.")
-            };
-            let _ = tx.send(BgUiMsg::Toast {
-                message: msg.to_string(),
-                is_error: false,
-            });
-        });
+        let cmd = if active {
+            "recorder_stop"
+        } else {
+            "recorder_start"
+        };
+        let msg = if active {
+            tr("Gravação salva.")
+        } else {
+            tr("Gravação iniciada.")
+        };
+        // O status atualizado do gravador chega pelo evento "recorder:status".
+        self.run_command(cmd, Value::Null, Some(msg.to_string()));
+    }
+
+    /// Pausa ou retoma a gravação conforme o estado atual exibido.
+    pub fn toggle_recording_pause(&mut self) {
+        let (cmd, msg) = if self.recorder.paused {
+            ("recorder_resume", tr("Gravação retomada."))
+        } else {
+            ("recorder_pause", tr("Gravação pausada."))
+        };
+        self.run_command(cmd, Value::Null, Some(msg.to_string()));
     }
 
     pub fn save_replay(&mut self) {
@@ -915,6 +1336,9 @@ impl PrismCastNativeApp {
                         capture_name: Some(sel.source_name.clone()),
                         ..Default::default()
                     },
+                    video_filters: Vec::new(),
+                    group_id: None,
+                    plugin_filters: Vec::new(),
                 };
                 if let Some(sc) = self.editing_scene_mut() {
                     sc.items.push(item);
@@ -1030,6 +1454,36 @@ impl PrismCastNativeApp {
                     ..Default::default()
                 },
             ),
+            SourceType::SceneSource => {
+                // Usa a primeira cena que não seja a que está sendo editada
+                let current = self.editing_scene().map(|sc| sc.id.clone());
+                let Some(target) = self
+                    .settings
+                    .scenes
+                    .scenes
+                    .iter()
+                    .find(|sc| Some(&sc.id) != current.as_ref())
+                    .cloned()
+                else {
+                    self.notify(tr("Crie outra cena antes de usá-la como fonte."), true);
+                    return;
+                };
+                (
+                    target.name.clone(),
+                    SourceSettings {
+                        scene_id: Some(target.id.clone()),
+                        ..Default::default()
+                    },
+                    SourceTransform {
+                        x: 0.1,
+                        y: 0.1,
+                        width: 0.35,
+                        height: 0.35,
+                        z_index: z,
+                        ..Default::default()
+                    },
+                )
+            }
             SourceType::ImageSource => {
                 let picked = rfd::FileDialog::new()
                     .add_filter(tr("Imagens"), &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
@@ -1058,8 +1512,102 @@ impl PrismCastNativeApp {
                     },
                 )
             }
+            SourceType::MediaSource => {
+                let picked = rfd::FileDialog::new()
+                    .add_filter(
+                        tr("Vídeo e áudio"),
+                        &[
+                            "mp4", "mkv", "mov", "webm", "avi", "m4v", "mp3", "wav", "flac", "ogg",
+                            "m4a", "aac",
+                        ],
+                    )
+                    .pick_file();
+                let Some(path) = picked else {
+                    return;
+                };
+                let fname = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Mídia")
+                    .to_string();
+                let path_str = path.to_string_lossy().to_string();
+                let ch_id = ensure_media_audio_channel(&mut self.settings, &fname);
+                (
+                    fname,
+                    SourceSettings {
+                        path: Some(path_str.clone()),
+                        audio_channel_id: Some(ch_id),
+                        extra: extra_settings(&[
+                            ("playlist", json!([path_str])),
+                            ("loop", json!(true)),
+                            ("closeWhenInactive", json!(false)),
+                        ]),
+                        ..Default::default()
+                    },
+                    SourceTransform {
+                        x: 0.25,
+                        y: 0.2,
+                        width: 0.5,
+                        height: 0.5,
+                        z_index: z,
+                        ..Default::default()
+                    },
+                )
+            }
+            SourceType::ImageSlideshow => {
+                let Some(folder) = rfd::FileDialog::new().pick_folder() else {
+                    return;
+                };
+                let fname = folder
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Slideshow")
+                    .to_string();
+                (
+                    fname,
+                    SourceSettings {
+                        path: Some(folder.to_string_lossy().to_string()),
+                        extra: extra_settings(&[
+                            ("slideDurationMs", json!(5000)),
+                            ("loop", json!(true)),
+                            ("random", json!(false)),
+                        ]),
+                        ..Default::default()
+                    },
+                    SourceTransform {
+                        x: 0.25,
+                        y: 0.2,
+                        width: 0.5,
+                        height: 0.5,
+                        z_index: z,
+                        ..Default::default()
+                    },
+                )
+            }
+            SourceType::NdiSource => {
+                let ch_id = ensure_media_audio_channel(&mut self.settings, "NDI");
+                (
+                    tr("Fonte NDI").to_string(),
+                    SourceSettings {
+                        audio_channel_id: Some(ch_id),
+                        extra: extra_settings(&[("ndiName", json!(""))]),
+                        ..Default::default()
+                    },
+                    SourceTransform {
+                        x: 0.25,
+                        y: 0.2,
+                        width: 0.5,
+                        height: 0.5,
+                        z_index: z,
+                        ..Default::default()
+                    },
+                )
+            }
             _ => return,
         };
+        if matches!(source_type, SourceType::MediaSource | SourceType::NdiSource) {
+            self.persist_audio();
+        }
 
         let item = SceneItem {
             id: new_id.clone(),
@@ -1073,6 +1621,9 @@ impl PrismCastNativeApp {
             show_on_horizontal: true,
             show_on_vertical: true,
             settings,
+            video_filters: Vec::new(),
+            group_id: None,
+            plugin_filters: Vec::new(),
         };
         if let Some(sc) = self.editing_scene_mut() {
             sc.items.push(item);
@@ -1086,7 +1637,7 @@ impl PrismCastNativeApp {
         for act in actions {
             match act {
                 StageAction::Select(id) => {
-                    self.selected_item_id = id;
+                    self.set_selection(id.iter().cloned().collect(), id);
                     if self.selected_item_id.is_some() {
                         self.right_tab = RightTab::Properties;
                     }
@@ -1179,9 +1730,14 @@ impl PrismCastNativeApp {
                         sc.items.retain(|i| i.id != id);
                         dirty = true;
                     }
+                    self.selection_ids.retain(|i| *i != id);
                     if self.selected_item_id.as_deref() == Some(id.as_str()) {
                         self.selected_item_id = None;
                     }
+                }
+                StageAction::OpenProjector(stage_id) => self.open_projector_for_stage(&stage_id),
+                StageAction::OpenSceneProjector(stage_id) => {
+                    self.open_scene_projector_for_stage(&stage_id)
                 }
                 StageAction::OpenPickerForNewScreen => {
                     self.picker
@@ -1214,9 +1770,379 @@ impl PrismCastNativeApp {
         }
     }
 
+    /// Executa um atalho que o engine repassou à interface (escopo App, ou ação só de visualização).
+    /// Atalhos globais que o engine executa nunca chegam aqui, então não rodam duas vezes.
+    pub fn dispatch_hotkey(&mut self, id: &str, pressed: bool) {
+        let Some(binding) = self
+            .settings
+            .hotkeys
+            .entries()
+            .into_iter()
+            .find(|b| b.id == id)
+        else {
+            return;
+        };
+        if crate::hotkeys::effective_scope(&binding) == HotkeyScope::Global
+            && !crate::hotkey_dispatch::runs_in_ui(&binding.action)
+        {
+            return;
+        }
+        self.run_hotkey_target(&binding.id, &binding.action, pressed);
+    }
+
+    /// Roteia uma ação de atalho para o mesmo código que os botões usam.
+    pub fn run_hotkey_target(&mut self, id: &str, target: &HotkeyTarget, pressed: bool) {
+        match target {
+            HotkeyTarget::PushToTalk { channel_id } => {
+                self.run_push_hold(id, channel_id, true, pressed);
+                return;
+            }
+            HotkeyTarget::PushToMute { channel_id } => {
+                self.run_push_hold(id, channel_id, false, pressed);
+                return;
+            }
+            _ => {}
+        }
+        // Ações de disparo único só reagem ao pressionar.
+        if !pressed {
+            return;
+        }
+        match target {
+            HotkeyTarget::StartStream => {
+                if !self.multistream.active {
+                    self.toggle_live();
+                }
+            }
+            HotkeyTarget::StopStream => {
+                if self.multistream.active {
+                    self.toggle_live();
+                }
+            }
+            HotkeyTarget::ToggleStream => self.toggle_live(),
+            HotkeyTarget::StartRecording => {
+                if !self.recorder.recording {
+                    self.toggle_recording();
+                }
+            }
+            HotkeyTarget::StopRecording => {
+                if self.recorder.recording {
+                    self.toggle_recording();
+                }
+            }
+            HotkeyTarget::ToggleRecording => self.toggle_recording(),
+            HotkeyTarget::TogglePauseRecording => {
+                if self.recorder.recording {
+                    self.toggle_recording_pause();
+                }
+            }
+            HotkeyTarget::SaveReplay => self.save_replay(),
+            HotkeyTarget::Screenshot => self.take_screenshot(),
+            HotkeyTarget::SwitchScene { scene_id } => self.switch_program_scene(scene_id),
+            HotkeyTarget::SetPreviewScene { scene_id } => {
+                let exists = self
+                    .settings
+                    .scenes
+                    .scenes
+                    .iter()
+                    .any(|s| &s.id == scene_id);
+                if exists && self.settings.scenes.studio_mode {
+                    self.settings.scenes.preview_scene_id = scene_id.clone();
+                    self.persist_scenes();
+                }
+            }
+            HotkeyTarget::Transition => self.transition_to_program(),
+            HotkeyTarget::ToggleStudioMode => {
+                self.apply_palette_action(palette::PaletteAction::ToggleStudioMode)
+            }
+            HotkeyTarget::ToggleSourceVisibility { scene_id, item_id } => {
+                self.set_scene_item_visible(scene_id, item_id, None)
+            }
+            HotkeyTarget::ShowSource { scene_id, item_id } => {
+                self.set_scene_item_visible(scene_id, item_id, Some(true))
+            }
+            HotkeyTarget::HideSource { scene_id, item_id } => {
+                self.set_scene_item_visible(scene_id, item_id, Some(false))
+            }
+            HotkeyTarget::MuteChannel { channel_id } => {
+                self.set_channel_muted(channel_id, Some(true))
+            }
+            HotkeyTarget::UnmuteChannel { channel_id } => {
+                self.set_channel_muted(channel_id, Some(false))
+            }
+            HotkeyTarget::ToggleMuteChannel { channel_id } => {
+                self.set_channel_muted(channel_id, None)
+            }
+            HotkeyTarget::ToggleVirtualCamera => self.toggle_virtual_camera(),
+            HotkeyTarget::ToggleCamera => {
+                self.settings.studio.camera_enabled = !self.settings.studio.camera_enabled;
+                self.persist_studio();
+            }
+            HotkeyTarget::TogglePrivacyShield => {
+                self.apply_palette_action(palette::PaletteAction::TogglePrivacy)
+            }
+            HotkeyTarget::ToggleVerticalPreview => {
+                if self.settings.studio.dual_output_enabled {
+                    self.edit_vertical = !self.edit_vertical;
+                }
+            }
+            HotkeyTarget::PushToTalk { .. } | HotkeyTarget::PushToMute { .. } => {}
+        }
+    }
+
+    /// Define o mudo de um canal (`None` alterna) e persiste só quando muda.
+    fn set_channel_muted(&mut self, channel_id: &str, muted: Option<bool>) {
+        let Some(ch) = self
+            .settings
+            .audio_mixer
+            .channels
+            .iter_mut()
+            .find(|c| c.id == channel_id)
+        else {
+            return;
+        };
+        let next = muted.unwrap_or(!ch.muted);
+        if ch.muted == next {
+            return;
+        }
+        ch.muted = next;
+        self.persist_audio();
+    }
+
+    /// Pressionar para falar (`talk`) ou para silenciar: muda o canal ao apertar e volta 200 ms
+    /// depois de soltar.
+    fn run_push_hold(&mut self, id: &str, channel_id: &str, talk: bool, pressed: bool) {
+        let st = self
+            .hold_states
+            .entry(id.to_string())
+            .or_insert_with(|| HoldState {
+                channel_id: channel_id.to_string(),
+                talk,
+                held: false,
+                release_at: None,
+            });
+        if pressed {
+            st.held = true;
+            st.release_at = None;
+            // Pressionar para falar desmuta; pressionar para silenciar muta.
+            self.set_channel_muted(channel_id, Some(!talk));
+        } else if st.held {
+            st.held = false;
+            st.release_at = Some(Instant::now() + Duration::from_millis(200));
+        }
+    }
+
+    /// Aplica os soltares pendentes (após 200 ms) e mantém o laço de repintura enquanto houver.
+    fn tick_hotkey_holds(&mut self, ctx: &Context) {
+        if self.hold_states.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let due: Vec<String> = self
+            .hold_states
+            .iter()
+            .filter(|(_, s)| !s.held && s.release_at.is_some_and(|t| now >= t))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in due {
+            if let Some(st) = self.hold_states.remove(&key) {
+                // Ao soltar, pressionar para falar volta ao mudo; pressionar para silenciar, ao ativo.
+                self.set_channel_muted(&st.channel_id, Some(st.talk));
+            }
+        }
+        if self.hold_states.values().any(|s| s.release_at.is_some()) {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
+    }
+
+    /// Atalhos de escopo App: só com a janela focada (o `handle_global_shortcuts` já saiu se
+    /// houver campo de texto ou paleta abertos). Escopo Global sem suporte do SO também cai aqui.
+    fn handle_app_hotkeys(&mut self, ctx: &Context) {
+        if self.hotkey_ui.capturing.is_some() {
+            return;
+        }
+        let app_bindings: Vec<(String, crate::hotkeys::ParsedAccelerator)> = self
+            .settings
+            .hotkeys
+            .entries()
+            .into_iter()
+            .filter(|b| {
+                !b.accelerator.trim().is_empty()
+                    && crate::hotkeys::effective_scope(b) == HotkeyScope::App
+            })
+            .filter_map(|b| {
+                let parsed = crate::hotkeys::parse_accelerator(&b.accelerator).ok()?;
+                Some((b.id, parsed))
+            })
+            .collect();
+        for (id, parsed) in app_bindings {
+            let Some(token) = parsed.canonical.rsplit('+').next() else {
+                continue;
+            };
+            let Some(key) = panels::settings_hotkeys::token_to_key(token) else {
+                continue;
+            };
+            let (pressed, released) = ctx.input(|i| {
+                let m = i.modifiers;
+                let mods_ok = m.command == parsed.ctrl
+                    && m.alt == parsed.alt
+                    && m.shift == parsed.shift
+                    && (!parsed.meta || m.mac_cmd);
+                (mods_ok && i.key_pressed(key), i.key_released(key))
+            });
+            if pressed {
+                self.dispatch_hotkey(&id, true);
+            }
+            if released {
+                self.dispatch_hotkey(&id, false);
+            }
+        }
+    }
+
+    fn switch_program_scene(&mut self, scene_id: &str) {
+        if !self.settings.scenes.scenes.iter().any(|s| s.id == scene_id) {
+            return;
+        }
+        self.settings.scenes.active_scene_id = scene_id.to_string();
+        if !self.settings.scenes.studio_mode {
+            self.settings.scenes.preview_scene_id = scene_id.to_string();
+        }
+        self.persist_scenes();
+    }
+
+    /// Mostra ou oculta um item de cena (`None` alterna).
+    fn set_scene_item_visible(&mut self, scene_id: &str, item_id: &str, visible: Option<bool>) {
+        let Some(item) = self
+            .settings
+            .scenes
+            .scenes
+            .iter_mut()
+            .find(|s| s.id == scene_id)
+            .and_then(|s| s.items.iter_mut().find(|i| i.id == item_id))
+        else {
+            return;
+        };
+        item.visible = visible.unwrap_or(!item.visible);
+        self.persist_scenes();
+    }
+
+    fn toggle_virtual_camera(&mut self) {
+        let active = self.virtual_cam.active;
+        let orientation = match self.settings.virtual_camera.orientation {
+            CanvasOrientation::Horizontal => "horizontal",
+            CanvasOrientation::Vertical => "vertical",
+        };
+        let engine = self.engine.clone();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            let res = if active {
+                engine.handle_command("virtual_cam_stop", Value::Null).await
+            } else {
+                engine
+                    .handle_command("virtual_cam_start", json!({ "orientation": orientation }))
+                    .await
+            };
+            if let Ok(st) = serde_json::from_value::<VirtualCameraStatus>(res) {
+                let _ = tx.send(BgUiMsg::VirtualCamStatus(st));
+            }
+        });
+    }
+
+    /// Salva o frame do programa como PNG na pasta de gravação (em segundo plano).
+    fn take_screenshot(&self) {
+        let snap = self
+            .pump
+            .previews
+            .program_h
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|s| s.width > 0 && s.height > 0);
+        let tx = self.bg_tx.clone();
+        let Some(snap) = snap else {
+            let _ = tx.send(BgUiMsg::Toast {
+                message: tr("Nenhum frame do programa disponível.").to_string(),
+                is_error: true,
+            });
+            return;
+        };
+        let dir = self
+            .settings
+            .recording_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| dirs::video_dir().map(|d| d.join("PrismCast")))
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        std::thread::spawn(move || {
+            let result = image::RgbaImage::from_raw(snap.width, snap.height, snap.rgba)
+                .ok_or_else(|| "Frame do programa inválido.".to_string())
+                .and_then(|img| {
+                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                    let path = dir.join(format!("PrismCast-{}.png", now_ms()));
+                    img.save_with_format(&path, image::ImageFormat::Png)
+                        .map_err(|e| e.to_string())?;
+                    Ok(path)
+                });
+            let msg = match result {
+                Ok(path) => BgUiMsg::Toast {
+                    message: crate::native_ui::i18n::pick(
+                        format!("Captura salva: {}", path.display()),
+                        format!("Screenshot saved: {}", path.display()),
+                    ),
+                    is_error: false,
+                },
+                Err(err) => BgUiMsg::Toast {
+                    message: err,
+                    is_error: true,
+                },
+            };
+            let _ = tx.send(msg);
+        });
+    }
+
     fn drain_events(&mut self, ctx: &Context) {
         while let Ok(ev) = self.rpc_rx.try_recv() {
             match ev.event.as_str() {
+                "hotkey:triggered" => {
+                    let id = ev
+                        .payload
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let pressed = ev
+                        .payload
+                        .get("pressed")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    if !id.is_empty() {
+                        self.dispatch_hotkey(&id, pressed);
+                    }
+                }
+                "hotkey:settings" => {
+                    // Ação de atalho executada no engine: adota o estado completo que ele enviou.
+                    if let Ok(settings) = serde_json::from_value::<AppSettings>(ev.payload) {
+                        self.settings = settings;
+                    }
+                }
+                "hotkey:notice" => {
+                    let message = ev
+                        .payload
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let is_error = ev
+                        .payload
+                        .get("isError")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let _ = self.bg_tx.send(BgUiMsg::Toast { message, is_error });
+                }
+                "autoconfig:progress" | "autoconfig:result" => {
+                    self.autoconfig_ui.on_event(&ev.event, &ev.payload);
+                }
                 "audio:levels" => {
                     if let Ok(levels) = serde_json::from_value::<Vec<AudioLevelSample>>(ev.payload)
                     {
@@ -1277,6 +2203,37 @@ impl PrismCastNativeApp {
                         self.recorder = st;
                     }
                 }
+                "recorder:notice" => {
+                    let message = ev
+                        .payload
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let is_error = ev
+                        .payload
+                        .get("isError")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let path = ev
+                        .payload
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let folder = std::path::Path::new(path)
+                        .parent()
+                        .filter(|p| !path.is_empty() && !p.as_os_str().is_empty())
+                        .map(|p| p.to_string_lossy().into_owned());
+                    if is_error {
+                        self.notify_friendly(errors::FriendlyError {
+                            title: message,
+                            detail: String::new(),
+                            action: folder.map(errors::FriendlyAction::OpenFolder),
+                        });
+                    } else {
+                        self.notify(message, false);
+                    }
+                }
                 "discovery:hosts" => {
                     if let Ok(hosts) = serde_json::from_value::<Vec<DiscoveredHost>>(ev.payload) {
                         self.lan_hosts = hosts;
@@ -1294,6 +2251,7 @@ impl PrismCastNativeApp {
         while let Ok(msg) = self.bg_rx.try_recv() {
             match msg {
                 BgUiMsg::Toast { message, is_error } => self.notify(message, is_error),
+                BgUiMsg::Error(err) => self.notify_friendly(err),
                 BgUiMsg::SettingsRefreshed(s) => {
                     self.settings = s;
                 }
@@ -1317,6 +2275,8 @@ impl PrismCastNativeApp {
                 }
                 BgUiMsg::DiscoveredHosts(hosts) => self.lan_hosts = hosts,
                 BgUiMsg::FirewallChecked(ok) => self.firewall_ok = Some(ok),
+                BgUiMsg::EncoderList(probe) => self.encoder_probe = probe,
+                BgUiMsg::ObsImport { op, value } => self.obs_import_result(op, value),
                 BgUiMsg::ExitRequested => {
                     self.force_close = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -1422,6 +2382,7 @@ impl PrismCastNativeApp {
         if self.palette.open || self.picker.open || ctx.egui_wants_keyboard_input() {
             return;
         }
+        self.handle_app_hotkeys(ctx);
         // 1–9 trocam de cena (prévia no Modo Estúdio, programa caso contrário).
         if self.active_tab == NavTab::Studio {
             let digit = ctx.input(|i| {
@@ -1437,9 +2398,21 @@ impl PrismCastNativeApp {
                 return;
             }
         }
-        let undo_pressed = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Z));
+        let (undo_pressed, redo_pressed) = ctx.input(|i| {
+            let cmd = i.modifiers.command;
+            let shift = i.modifiers.shift;
+            (
+                cmd && !shift && i.key_pressed(egui::Key::Z),
+                (cmd && shift && i.key_pressed(egui::Key::Z))
+                    || (cmd && i.key_pressed(egui::Key::Y)),
+            )
+        });
         if undo_pressed {
             self.undo();
+            return;
+        }
+        if redo_pressed {
+            self.redo();
             return;
         }
         if self.active_tab != NavTab::Studio {
@@ -1489,6 +2462,32 @@ impl PrismCastNativeApp {
     }
 }
 
+/// Ações sobre grupos de itens da cena em edição (painel Fontes).
+#[derive(Debug, Clone)]
+pub enum GroupAction {
+    /// Agrupa os itens indicados em um grupo novo.
+    Create(Vec<String>),
+    Ungroup(String),
+    Delete {
+        group_id: String,
+        delete_members: bool,
+    },
+    Rename {
+        group_id: String,
+        name: String,
+    },
+    ToggleVisible(String),
+    ToggleLock(String),
+    ToggleCollapsed(String),
+    /// Coloca o item no grupo, ou tira-o do grupo quando `group_id` é `None`.
+    SetItemGroup {
+        item_id: String,
+        group_id: Option<String>,
+    },
+    /// Seleciona todos os membros do grupo no palco.
+    SelectMembers(String),
+}
+
 impl eframe::App for PrismCastNativeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -1503,8 +2502,15 @@ impl eframe::App for PrismCastNativeApp {
         }
 
         self.drain_events(&ctx);
+        self.stage_interaction.multi_ids = self.effective_selection();
+        self.motion.observe_frame(
+            self.multistream.active,
+            self.recorder.recording,
+            Instant::now(),
+        );
         self.sync_theme(&ctx);
         self.upload_live_previews(&ctx);
+        self.tick_hotkey_holds(&ctx);
         self.handle_global_shortcuts(&ctx);
 
         // Os status chegam por eventos do AppEngine (multistream/recorder/vcam/controle externo/GPU);
@@ -1550,6 +2556,9 @@ impl eframe::App for PrismCastNativeApp {
         // Assistente de primeiro uso (uma vez; pode ser pulado)
         panels::show_onboarding(self, &ctx);
 
+        // Assistente "Importar do OBS"
+        panels::show_obs_import_window(self, &ctx);
+
         // Paleta de comandos (Ctrl+K)
         if let Some(action) = self.palette.show(&ctx) {
             self.apply_palette_action(action);
@@ -1565,9 +2574,20 @@ impl eframe::App for PrismCastNativeApp {
             panels::show_confirm_quit_modal(self, &ctx);
         }
 
+        // Assistente de auto-configuração e visualizador de logs (janelas próprias)
+        panels::show_autoconfig_wizard(self, &ctx);
+        panels::show_log_viewer(self, &ctx);
+
+        // Projetores, Multiview e Estatísticas (janelas próprias)
+        panels::show_projectors(self, &ctx);
+        panels::show_profile_windows(self, &ctx);
+
         // Toast flutuante glassmorphism
         if let Some(toast) = self.toast.clone() {
-            panels::show_toast_overlay(&ctx, &toast);
+            if let Some(action) = panels::show_toast_overlay(&ctx, &toast) {
+                self.toast = None;
+                self.perform_friendly_action(action);
+            }
         }
 
         // Mantém 60fps fluídos no palco e medidores VU vivos
@@ -1622,6 +2642,9 @@ fn ensure_default_scene(settings: &mut AppSettings) {
                 capture_name: Some("Tela 1".to_string()),
                 ..Default::default()
             },
+            video_filters: Vec::new(),
+            group_id: None,
+            plugin_filters: Vec::new(),
         };
         settings.scenes.scenes.push(Scene {
             id: scene_id.clone(),
@@ -1629,6 +2652,7 @@ fn ensure_default_scene(settings: &mut AppSettings) {
             items: vec![default_screen],
             created_at: now_ms(),
             transition_override: None,
+            groups: Vec::new(),
         });
         settings.scenes.active_scene_id = scene_id.clone();
         settings.scenes.preview_scene_id = scene_id;
@@ -1710,6 +2734,7 @@ pub fn sync_compositor_with_settings(engine: &AppEngine, settings: &AppSettings)
         } else {
             None
         };
+        comp.set_scene_library(&settings.scenes.scenes);
         comp.set_scenes_with_config(
             prog,
             prev,
@@ -1974,7 +2999,33 @@ pub fn source_type_badge(t: SourceType) -> &'static str {
         SourceType::TextSource => "TXT",
         SourceType::AudioInput => "MIC",
         SourceType::AudioOutput => "AUD",
+        SourceType::MediaSource => "MÍDIA",
+        SourceType::ImageSlideshow => "SLIDES",
+        SourceType::SceneSource => "CENA",
+        SourceType::NdiSource => "NDI",
+        SourceType::PluginSource => "PLUGIN",
     }
+}
+
+/// Cria um canal de áudio `Media` para uma fonte de arquivo e devolve o seu id.
+pub fn ensure_media_audio_channel(settings: &mut AppSettings, item_name: &str) -> String {
+    let ch_id = format!("media-{}", Uuid::new_v4());
+    settings.audio_mixer.channels.push(AudioChannel {
+        id: ch_id.clone(),
+        kind: AudioChannelKind::Media,
+        name: format!("Áudio · {item_name}"),
+        filters: AudioFilters::default_for(AudioChannelKind::Media),
+        ..Default::default()
+    });
+    ch_id
+}
+
+/// Monta `SourceSettings::extra` a partir de pares chave/valor.
+pub fn extra_settings(pairs: &[(&str, Value)]) -> std::collections::HashMap<String, Value> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), v.clone()))
+        .collect()
 }
 
 pub fn ensure_window_audio_channel(settings: &mut AppSettings, item_name: &str) -> String {

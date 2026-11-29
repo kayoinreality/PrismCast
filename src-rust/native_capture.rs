@@ -8,10 +8,12 @@
 //! - Composição: dispara `AppEngine.compositor.tick(...)` (`wgpu 24` com fallback CPU) e alimenta
 //!   `VirtualCameraEngine`, `MultistreamEngine` (modo nativo) e snapshots RGBA leves para o palco `egui`.
 
-use crate::capture::{self, CaptureStatus};
-use crate::compositor::capture_key_for_item;
-use crate::protocol::{CanvasOrientation, Scene, SourceKind, SourceType};
+use crate::capture::{self, CaptureManager, CaptureStatus, FrameBuffer};
+use crate::compositor::{capture_key_for_item, CompositorBackend, SceneLibrary, SoftwareBackend};
+use crate::media_source::{MediaRuntime, MediaTarget};
+use crate::protocol::{CanvasOrientation, Scene, SourceKind, SourceType, StudioCompositorSettings};
 use crate::rpc::AppEngine;
+use crate::text_source::{TextRuntime, TextTarget};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -33,6 +35,25 @@ pub struct PreviewSnapshot {
     pub seq: u64,
 }
 
+/// Orçamento de tempo por quadro do pump para as miniaturas de cenas.
+pub const SCENE_THUMB_BUDGET: Duration = Duration::from_millis(2);
+/// Fração máxima do tempo do pump gasta com miniaturas. Depois de gastar `C`, o renderizador
+/// espera `C × (1/duty − 1)` antes de compor de novo: numa máquina lenta as miniaturas
+/// atualizam menos, mas nunca roubam quadros da transmissão ou da gravação.
+pub const SCENE_THUMB_DUTY: f32 = 0.05;
+
+/// Pedido de miniatura de uma cena, refeito pela UI a cada quadro enquanto a janela existir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneThumbRequest {
+    /// Chave do quadro publicado (`mv:<cena>` no Multiview, `pj:<projetor>` no projetor de cena).
+    pub key: String,
+    pub scene_id: String,
+    pub width: u32,
+    pub height: u32,
+    /// Intervalo mínimo entre duas composições desta miniatura.
+    pub interval: Duration,
+}
+
 /// Estado compartilhado de prévia entre o pump nativo e a UI `egui`.
 #[derive(Default)]
 pub struct NativePreviewHub {
@@ -40,6 +61,10 @@ pub struct NativePreviewHub {
     pub program_v: Mutex<Option<PreviewSnapshot>>,
     pub studio_preview: Mutex<Option<PreviewSnapshot>>,
     pub seq: AtomicU64,
+    /// Miniaturas pedidas pela UI neste quadro (vazio quando nenhum Multiview ou projetor de cena está aberto).
+    pub scene_requests: Mutex<Vec<SceneThumbRequest>>,
+    /// Último quadro de cada miniatura, pela chave do pedido.
+    pub scene_frames: Mutex<HashMap<String, PreviewSnapshot>>,
 }
 
 impl NativePreviewHub {
@@ -66,6 +91,195 @@ impl NativePreviewHub {
                 seq,
             });
         }
+    }
+
+    /// Publica um quadro BGRA de miniatura sob a chave do pedido.
+    pub fn publish_scene_frame(&self, key: &str, width: u32, height: u32, bgra: &[u8], seq: u64) {
+        if width == 0 || height == 0 || bgra.len() != (width as usize) * (height as usize) * 4 {
+            return;
+        }
+        let rgba = capture::bgra_to_rgba(bgra);
+        if let Ok(mut map) = self.scene_frames.lock() {
+            map.insert(
+                key.to_string(),
+                PreviewSnapshot {
+                    width,
+                    height,
+                    rgba,
+                    seq,
+                },
+            );
+        }
+    }
+}
+
+/// Renderizador de miniaturas de cenas: compõe os pedidos vencidos com o caminho CPU do compositor,
+/// em round-robin, e para quando o orçamento do quadro se esgota.
+#[derive(Default)]
+pub struct SceneThumbRenderer {
+    cursor: usize,
+    last_rendered: HashMap<String, Instant>,
+    cost: HashMap<String, Duration>,
+    buffers: HashMap<String, FrameBuffer>,
+    /// Antes deste instante nada é composto (limite de ocupação, ver [`SCENE_THUMB_DUTY`]).
+    next_allowed: Option<Instant>,
+    /// Ocupação máxima (0 = padrão [`SCENE_THUMB_DUTY`]; 1 = sem pausa entre composições).
+    duty: f32,
+}
+
+impl SceneThumbRenderer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Troca a ocupação máxima (usado em testes para isolar o rodízio do limite de tempo).
+    pub fn with_duty(mut self, duty: f32) -> Self {
+        self.duty = duty.clamp(0.001, 1.0);
+        self
+    }
+
+    fn effective_duty(&self) -> f32 {
+        if self.duty > 0.0 {
+            self.duty
+        } else {
+            SCENE_THUMB_DUTY
+        }
+    }
+
+    /// Há algum pedido vencido neste instante?
+    pub fn has_due(&self, requests: &[SceneThumbRequest], now: Instant) -> bool {
+        self.next_allowed.is_none_or(|t| now >= t) && requests.iter().any(|r| self.is_due(r, now))
+    }
+
+    fn is_due(&self, r: &SceneThumbRequest, now: Instant) -> bool {
+        self.last_rendered
+            .get(&r.key)
+            .is_none_or(|t| now.duration_since(*t) >= r.interval)
+    }
+
+    /// Quadro mais recente de uma miniatura (BGRA).
+    pub fn frame(&self, key: &str) -> Option<&FrameBuffer> {
+        self.buffers.get(key)
+    }
+
+    /// Renderiza os pedidos vencidos até gastar `budget` (sempre ao menos um, para não haver fome).
+    /// Devolve as chaves renderizadas nesta chamada.
+    pub fn tick(
+        &mut self,
+        requests: &[SceneThumbRequest],
+        library: &SceneLibrary,
+        captures: &CaptureManager,
+        studio: &StudioCompositorSettings,
+        now: Instant,
+        budget: Duration,
+    ) -> Vec<String> {
+        let live = |k: &str| requests.iter().any(|r| r.key == k);
+        self.buffers.retain(|k, _| live(k));
+        self.last_rendered.retain(|k, _| live(k));
+        self.cost.retain(|k, _| live(k));
+
+        let n = requests.len();
+        let mut done = Vec::new();
+        if n == 0 {
+            self.cursor = 0;
+            return done;
+        }
+        if self.next_allowed.is_some_and(|t| now < t) {
+            return done;
+        }
+        let started = Instant::now();
+        let start = self.cursor % n;
+        for step in 0..n {
+            let idx = (start + step) % n;
+            let req = &requests[idx];
+            if !self.is_due(req, now) {
+                continue;
+            }
+            let est = self.cost.get(&req.key).copied().unwrap_or_default();
+            if !done.is_empty() && started.elapsed() + est > budget {
+                // Os restantes ficam para o próximo quadro, a partir deste.
+                self.cursor = idx;
+                break;
+            }
+            let t0 = Instant::now();
+            if self.render_one(req, library, captures, studio) {
+                self.cost.insert(req.key.clone(), t0.elapsed());
+                self.last_rendered.insert(req.key.clone(), now);
+                done.push(req.key.clone());
+            }
+            self.cursor = (idx + 1) % n;
+        }
+        if !done.is_empty() {
+            let spent = started.elapsed();
+            self.next_allowed = Some(now + spent.mul_f32(1.0 / self.effective_duty() - 1.0));
+        }
+        done
+    }
+
+    fn render_one(
+        &mut self,
+        req: &SceneThumbRequest,
+        library: &SceneLibrary,
+        captures: &CaptureManager,
+        studio: &StudioCompositorSettings,
+    ) -> bool {
+        let Some(scene) = library.get(&req.scene_id) else {
+            return false;
+        };
+        let fb = self
+            .buffers
+            .entry(req.key.clone())
+            .or_insert_with(|| FrameBuffer::new(req.width, req.height));
+        if fb.width != req.width || fb.height != req.height {
+            *fb = FrameBuffer::new(req.width, req.height);
+        }
+        // Cena na orientação horizontal, como o programa; não toca no quadro do compositor.
+        SoftwareBackend.compose_scene(fb, scene, false, captures, studio, library);
+        true
+    }
+}
+
+/// Uma passada de miniaturas no pump: lê os pedidos da UI, compõe o que venceu e publica os quadros.
+fn run_scene_thumbs(
+    engine: &AppEngine,
+    hub: &NativePreviewHub,
+    renderer: &mut SceneThumbRenderer,
+    seq: u64,
+) {
+    let requests = match hub.scene_requests.lock() {
+        Ok(g) => g.clone(),
+        Err(_) => return,
+    };
+    if requests.is_empty() {
+        if let Ok(mut frames) = hub.scene_frames.lock() {
+            frames.clear();
+        }
+        return;
+    }
+    let now = Instant::now();
+    if !renderer.has_due(&requests, now) {
+        return;
+    }
+    let t0 = Instant::now();
+    let settings = engine.store.snapshot();
+    let library: SceneLibrary = settings
+        .scenes
+        .scenes
+        .iter()
+        .map(|s| (s.id.clone(), s.clone()))
+        .collect();
+    let budget = SCENE_THUMB_BUDGET.saturating_sub(t0.elapsed());
+    let rendered = match engine.capture.lock() {
+        Ok(cm) => renderer.tick(&requests, &library, &cm, &settings.studio, now, budget),
+        Err(_) => return,
+    };
+    for key in &rendered {
+        if let Some(fb) = renderer.frame(key) {
+            hub.publish_scene_frame(key, fb.width, fb.height, &fb.bgra, seq);
+        }
+    }
+    if let Ok(mut frames) = hub.scene_frames.lock() {
+        frames.retain(|k, _| requests.iter().any(|r| r.key == *k));
     }
 }
 
@@ -147,9 +361,10 @@ impl Drop for NativeStudioPump {
     }
 }
 
-fn collect_active_scenes(engine: &AppEngine) -> (Vec<Scene>, u32, bool, bool) {
+fn collect_active_scenes(engine: &AppEngine) -> (Vec<Scene>, f64, bool, bool) {
     let settings = engine.store.snapshot();
-    let fps = settings.studio.fps.clamp(15, 60);
+    // FPS fracionário (29,97…) vem de `video`; a bomba não passa de 60 quadros por segundo.
+    let fps = settings.video.fps().clamp(15.0, 60.0);
     let dual = settings.studio.dual_output_enabled;
     let studio_mode = settings.scenes.studio_mode;
 
@@ -180,14 +395,19 @@ fn collect_active_scenes(engine: &AppEngine) -> (Vec<Scene>, u32, bool, bool) {
 
 fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: Arc<AtomicBool>) {
     let mut loaded_images: HashMap<String, u64> = HashMap::new();
+    let mut media = MediaRuntime::new(crate::multistream::resolve_ffmpeg_bin(None));
+    let mut text = TextRuntime::new();
     let mut last_recovery_check = Instant::now();
     let mut frame_seq: u64 = 0;
+    let mut video_fx = crate::video_filters::FilterEngine::new();
+    let mut ndi_sources = crate::ndi::NdiSourceManager::new();
+    let mut scene_thumbs = SceneThumbRenderer::new();
 
     while !stop.load(Ordering::Relaxed) {
         let tick_start = Instant::now();
         let ts_ms = now_ms();
         let (scenes, fps, _dual, studio_mode) = collect_active_scenes(&engine);
-        let frame_interval = Duration::from_secs_f64(1.0 / (fps.max(15) as f64));
+        let frame_interval = Duration::from_secs_f64(1.0 / fps);
 
         // 1. Descobre todas as fontes necessárias nas cenas ativas/prévia
         let mut active_keys: HashSet<String> = HashSet::new();
@@ -196,7 +416,8 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
 
         for scene in &scenes {
             for item in &scene.items {
-                if !item.visible {
+                // Visibilidade efetiva: um grupo oculto também desliga a captura dos membros.
+                if !crate::scene_groups::effective_visible(scene, item) {
                     continue;
                 }
                 match item.source_type {
@@ -243,6 +464,129 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
                         }
                     }
                     _ => {}
+                }
+            }
+        }
+
+        // 1b. Fontes de arquivo (MediaSource), slideshow e texto: publicam quadros e áudio próprios.
+        let media_targets: Vec<MediaTarget<'_>> = scenes
+            .iter()
+            .flat_map(|sc| sc.items.iter().map(move |it| (sc, it)))
+            .filter(|(_, it)| {
+                matches!(
+                    it.source_type,
+                    SourceType::MediaSource | SourceType::ImageSlideshow | SourceType::TextSource
+                )
+            })
+            .map(|(sc, it)| MediaTarget {
+                id: &it.id,
+                source_type: it.source_type,
+                settings: &it.settings,
+                visible: crate::scene_groups::effective_visible(sc, it),
+            })
+            .collect();
+        active_keys.extend(media.tick(&media_targets, &engine.capture, &engine.audio_mixer, ts_ms));
+        // Fontes de texto: renderizam só quando o estilo ou o texto do arquivo mudam.
+        let text_targets: Vec<TextTarget<'_>> = scenes
+            .iter()
+            .flat_map(|sc| sc.items.iter().map(move |it| (sc, it)))
+            .filter(|(_, it)| it.source_type == SourceType::TextSource)
+            .map(|(sc, it)| TextTarget {
+                id: &it.id,
+                settings: &it.settings,
+                visible: crate::scene_groups::effective_visible(sc, it),
+                file_text: media.text_for_item(&it.id),
+            })
+            .collect();
+        active_keys.extend(text.tick(&text_targets, &engine.capture, ts_ms));
+
+        // Fontes NDI: um receptor por item visível (quadros BGRA e áudio do runtime NDI).
+        let has_ndi_items = scenes.iter().any(|sc| {
+            sc.items
+                .iter()
+                .any(|it| it.source_type == SourceType::NdiSource)
+        });
+        let ndi_path = if has_ndi_items {
+            engine.store.snapshot().ndi.runtime_path.clone()
+        } else {
+            None
+        };
+        let ndi_targets: Vec<crate::ndi::NdiSourceSpec> = scenes
+            .iter()
+            .flat_map(|sc| sc.items.iter().map(move |it| (sc, it)))
+            .filter(|(sc, it)| {
+                it.source_type == SourceType::NdiSource
+                    && crate::scene_groups::effective_visible(sc, it)
+            })
+            .filter_map(|(_, it)| {
+                let name = it
+                    .settings
+                    .extra
+                    .get("ndiName")?
+                    .as_str()?
+                    .trim()
+                    .to_string();
+                if name.is_empty() {
+                    return None;
+                }
+                Some(crate::ndi::NdiSourceSpec {
+                    item_id: it.id.clone(),
+                    source_name: name,
+                    low_bandwidth: it
+                        .settings
+                        .extra
+                        .get("lowBandwidth")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    audio_channel_id: it.settings.audio_channel_id.clone(),
+                    runtime_path: ndi_path.clone(),
+                })
+            })
+            .collect();
+        active_keys.extend(ndi_sources.sync(&ndi_targets, &engine.capture, &engine.audio_mixer));
+
+        // Quadros filtrados (um por item com filtros ativos) também sobrevivem ao prune.
+        for scene in &scenes {
+            for item in &scene.items {
+                if crate::scene_groups::effective_visible(scene, item)
+                    && crate::video_filters::has_item_filters(item)
+                {
+                    active_keys.insert(crate::video_filters::filtered_key(&item.id));
+                }
+            }
+        }
+        // Fontes de plugin WASM: quadros próprios, renderizados a cada tick do pump.
+        if let Some(host) = crate::plugins::host_if_started() {
+            host.reap_tripped();
+        }
+        for scene in &scenes {
+            for item in &scene.items {
+                if item.source_type != SourceType::PluginSource
+                    || !crate::scene_groups::effective_visible(scene, item)
+                {
+                    continue;
+                }
+                let key = crate::plugins::source_capture_key(&item.id);
+                active_keys.insert(key.clone());
+                let Some(plugin_id) = item.settings.extra.get("pluginId").and_then(|v| v.as_str())
+                else {
+                    continue;
+                };
+                let kind = item
+                    .settings
+                    .extra
+                    .get("sourceKind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let w = item.settings.width.unwrap_or(1920).clamp(16, 7680);
+                let h = item.settings.height.unwrap_or(1080).clamp(16, 4320);
+                let mut buf = Vec::new();
+                if let Ok(true) =
+                    crate::plugins::host().render_source(plugin_id, kind, w, h, ts_ms, &mut buf)
+                {
+                    if let Ok(mut cm) = engine.capture.lock() {
+                        let _ = cm.publish_frame_copy(&key, w, h, &buf, ts_ms);
+                    }
                 }
             }
         }
@@ -316,6 +660,45 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
             }
         }
 
+        // 2b. Filtros de vídeo: cadeia CPU por item sobre o quadro de origem, publicada sob a chave filtrada.
+        video_fx.begin_tick();
+        for scene in &scenes {
+            for item in &scene.items {
+                if !crate::scene_groups::effective_visible(scene, item)
+                    || !crate::video_filters::has_item_filters(item)
+                {
+                    continue;
+                }
+                let Some(src_key) = capture_key_for_item(item) else {
+                    continue;
+                };
+                let out_key = crate::video_filters::filtered_key(&item.id);
+                // Filtros embutidos (CPU) sob o lock de captura; filtros de plugin fora dele.
+                let produced = match engine.capture.lock() {
+                    Ok(cm) => match cm.get_frame(&src_key) {
+                        Some(src) => video_fx.process(&item.id, &item.video_filters, src, ts_ms),
+                        None => None,
+                    },
+                    Err(_) => None,
+                };
+                if let Some((w, h)) = produced {
+                    let mut bytes = video_fx.output(&item.id).map(<[u8]>::to_vec);
+                    if let (Some(buf), Some(host)) =
+                        (bytes.as_mut(), crate::plugins::host_if_started())
+                    {
+                        // Erro de plugin já desativa o filtro; o quadro segue sem ele.
+                        let _ = host.apply_video(&item.plugin_filters, w, h, buf);
+                    }
+                    if let Some(buf) = bytes {
+                        if let Ok(mut cm) = engine.capture.lock() {
+                            let _ = cm.publish_frame_copy(&out_key, w, h, &buf, ts_ms);
+                        }
+                    }
+                }
+            }
+        }
+        video_fx.end_tick();
+
         // Auto-recuperação periódica (a cada 3s) caso uma janela/jogo tenha sido reaberto
         if last_recovery_check.elapsed() >= Duration::from_secs(3) {
             last_recovery_check = Instant::now();
@@ -341,6 +724,14 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
         let mut vcam_frame: Option<(CanvasOrientation, u32, u32, Vec<u8>)> = None;
         let mut stream_frame_h: Option<Vec<u8>> = None;
         let mut stream_frame_v: Option<Vec<u8>> = None;
+        let mut record_frame: Option<Vec<u8>> = None;
+        let mut ndi_program: Option<(u32, u32, Vec<u8>)> = None;
+        let mut ndi_preview: Option<(u32, u32, Vec<u8>)> = None;
+        let (ndi_prog_on, ndi_prev_on) = engine
+            .ndi_outputs
+            .try_lock()
+            .map(|o| o.flags())
+            .unwrap_or((false, false));
 
         let vcam_req = engine.virtual_cam.lock().ok().and_then(|vc| {
             if vc.is_active() {
@@ -358,6 +749,13 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
                 None
             }
         });
+
+        // Gravação nativa: só o programa horizontal é gravado.
+        let record_req = engine
+            .native_recorder
+            .try_lock()
+            .map(|r| r.is_active())
+            .unwrap_or(false);
 
         if let (Ok(cm), Ok(mut comp)) = (engine.capture.lock(), engine.compositor.lock()) {
             comp.tick(&cm, ts_ms, None);
@@ -406,14 +804,51 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
                     stream_frame_v = Some(comp.vertical.bgra.clone());
                 }
             }
+
+            if record_req {
+                record_frame = Some(comp.program.bgra.clone());
+            }
+
+            if ndi_prog_on {
+                ndi_program = Some((
+                    comp.program.width,
+                    comp.program.height,
+                    comp.program.bgra.clone(),
+                ));
+            }
+            if ndi_prev_on && studio_mode {
+                ndi_preview = Some((
+                    comp.preview.width,
+                    comp.preview.height,
+                    comp.preview.bgra.clone(),
+                ));
+            }
         }
 
         previews.seq.store(frame_seq, Ordering::Release);
+
+        // 3b. Miniaturas de cenas (Multiview e projetores de cena), round-robin com orçamento por quadro.
+        run_scene_thumbs(&engine, &previews, &mut scene_thumbs, frame_seq);
 
         // 4. Alimenta Câmera Virtual e Multistream nativo sem segurar lock do compositor
         if let Some((_orient, w, h, bgra)) = vcam_frame {
             if let Ok(mut vc) = engine.virtual_cam.lock() {
                 let _ = vc.push_frame_bgra(w, h, &bgra);
+            }
+        }
+        if ndi_program.is_some() || ndi_preview.is_some() {
+            if let Ok(o) = engine.ndi_outputs.try_lock() {
+                if let Some((w, h, bgra)) = ndi_program {
+                    o.push_program(w, h, fps, bgra);
+                }
+                if let Some((w, h, bgra)) = ndi_preview {
+                    o.push_preview(w, h, fps, bgra);
+                }
+            }
+        }
+        if let Some(bgra) = record_frame {
+            if let Ok(nr) = engine.native_recorder.try_lock() {
+                nr.push_frame(&bgra);
             }
         }
         if stream_frame_h.is_some() || stream_frame_v.is_some() {
@@ -432,6 +867,7 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
             std::thread::sleep(frame_interval - spent);
         }
     }
+    ndi_sources.stop_all();
 }
 
 #[cfg(test)]
@@ -464,5 +900,202 @@ mod tests {
         let snap = hub.program_h.lock().unwrap().clone().unwrap();
         assert_eq!(snap.seq, 7);
         assert_eq!(snap.rgba, vec![30, 20, 10, 255, 60, 50, 40, 255]);
+    }
+}
+
+#[cfg(test)]
+mod scene_thumb_tests {
+    use super::*;
+    use crate::protocol::{SceneItem, SourceSettings, SourceTransform};
+
+    fn scene_with_capture(id: &str) -> Scene {
+        let full = SourceTransform {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+            ..Default::default()
+        };
+        let cap = SceneItem {
+            id: format!("{id}-cap"),
+            source_id: format!("{id}-cap"),
+            name: "Tela".to_string(),
+            source_type: SourceType::ScreenCapture,
+            visible: true,
+            show_on_horizontal: true,
+            transform: full.clone(),
+            settings: SourceSettings {
+                capture_id: Some("screen:0:0".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let color = SceneItem {
+            id: format!("{id}-color"),
+            source_id: format!("{id}-color"),
+            name: "Cor".to_string(),
+            source_type: SourceType::ColorSource,
+            visible: true,
+            show_on_horizontal: true,
+            transform: SourceTransform {
+                x: 0.1,
+                y: 0.1,
+                width: 0.4,
+                height: 0.3,
+                z_index: 1,
+                ..Default::default()
+            },
+            settings: SourceSettings {
+                color: Some("#ff8040".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        Scene {
+            id: id.to_string(),
+            name: id.to_string(),
+            items: vec![cap, color],
+            ..Default::default()
+        }
+    }
+
+    /// Dezesseis cenas, cada uma com captura de tela 1080p e uma cor; o orçamento divide o trabalho por quadro.
+    /// Com a ocupação padrão, o tempo gasto em miniaturas fica perto de 5% do tempo de relógio,
+    /// por mais cara que seja cada composição.
+    #[test]
+    fn scene_thumbs_respect_duty_cycle() {
+        let (w, h) = (1920u32, 1080u32);
+        let mut cm = CaptureManager::new(30);
+        let key = CaptureManager::display_key(Some("screen:0:0"), None);
+        cm.ensure_source(
+            key.clone(),
+            SourceKind::Screen,
+            "Tela".to_string(),
+            Some("screen:0:0".to_string()),
+            None,
+        );
+        cm.push_full_frame(&key, w, h, vec![90u8; (w * h * 4) as usize], 1)
+            .expect("quadro de captura");
+        let mut library = SceneLibrary::new();
+        let mut requests = Vec::new();
+        for i in 0..8 {
+            let scene = scene_with_capture(&format!("d{i}"));
+            requests.push(SceneThumbRequest {
+                key: format!("mv:{}", scene.id),
+                scene_id: scene.id.clone(),
+                width: 320,
+                height: 180,
+                interval: Duration::ZERO,
+            });
+            library.insert(scene.id.clone(), scene);
+        }
+        let studio = crate::protocol::StudioCompositorSettings::default();
+        let mut r = SceneThumbRenderer::new();
+        // Relógio simulado de 2 s em passos de 16 ms; o custo real de cada chamada é somado.
+        let base = Instant::now();
+        let mut spent = Duration::ZERO;
+        let mut renders = 0usize;
+        let wall = Duration::from_secs(2);
+        let mut t = Duration::ZERO;
+        while t < wall {
+            let started = Instant::now();
+            renders += r
+                .tick(
+                    &requests,
+                    &library,
+                    &cm,
+                    &studio,
+                    base + t,
+                    SCENE_THUMB_BUDGET,
+                )
+                .len();
+            let cost = started.elapsed();
+            spent += cost;
+            // O relógio avança pelo passo do pump ou pelo custo, o que for maior.
+            t += cost.max(Duration::from_millis(16));
+        }
+        assert!(renders >= 1, "nenhuma miniatura composta");
+        let share = spent.as_secs_f64() / t.as_secs_f64();
+        assert!(
+            share <= f64::from(SCENE_THUMB_DUTY) * 2.0,
+            "miniaturas ocuparam {:.1}% do tempo",
+            share * 100.0
+        );
+    }
+
+    #[test]
+    fn scene_thumbs_round_robin_within_budget_and_report_cost() {
+        let (w, h) = (1920u32, 1080u32);
+        let mut cm = CaptureManager::new(30);
+        let key = CaptureManager::display_key(Some("screen:0:0"), None);
+        cm.ensure_source(
+            key.clone(),
+            SourceKind::Screen,
+            "Tela".to_string(),
+            Some("screen:0:0".to_string()),
+            None,
+        );
+        cm.push_full_frame(&key, w, h, vec![90u8; (w * h * 4) as usize], 1)
+            .expect("quadro de captura");
+
+        let mut library = SceneLibrary::new();
+        let mut requests = Vec::new();
+        for i in 0..16 {
+            let scene = scene_with_capture(&format!("s{i}"));
+            requests.push(SceneThumbRequest {
+                key: format!("mv:{}", scene.id),
+                scene_id: scene.id.clone(),
+                width: 320,
+                height: 180,
+                interval: Duration::from_millis(250),
+            });
+            library.insert(scene.id.clone(), scene);
+        }
+        let studio = crate::protocol::StudioCompositorSettings::default();
+        let base = Instant::now();
+
+        // Orçamento zero: uma miniatura por quadro, e as 16 saem em rodízio sem repetição.
+        // Ocupação 100% para isolar o rodízio (o limite de ocupação tem teste próprio).
+        let mut r = SceneThumbRenderer::new().with_duty(1.0);
+        let mut seen = HashSet::new();
+        for tick in 0..16u64 {
+            let now = base + Duration::from_millis(tick);
+            let done = r.tick(&requests, &library, &cm, &studio, now, Duration::ZERO);
+            assert_eq!(done.len(), 1, "quadro {tick}: {done:?}");
+            seen.extend(done);
+        }
+        assert_eq!(seen.len(), 16);
+        assert!(r
+            .frame("mv:s0")
+            .is_some_and(|f| f.width == 320 && f.height == 180));
+        // Nada vencido antes do intervalo.
+        let early = base + Duration::from_millis(20);
+        assert!(r
+            .tick(&requests, &library, &cm, &studio, early, SCENE_THUMB_BUDGET)
+            .is_empty());
+
+        // Medição com o orçamento real do pump (2 ms por quadro), a cada 16 ms, em regime.
+        let mut worst = Duration::ZERO;
+        let mut total = Duration::ZERO;
+        let mut rendered_total = 0usize;
+        let ticks = 60u64;
+        for t in 0..ticks {
+            let now = base + Duration::from_secs(1) + Duration::from_millis(16 * t);
+            let started = Instant::now();
+            rendered_total += r
+                .tick(&requests, &library, &cm, &studio, now, SCENE_THUMB_BUDGET)
+                .len();
+            let spent = started.elapsed();
+            worst = worst.max(spent);
+            total += spent;
+        }
+        eprintln!(
+            "miniaturas 16 cenas @1080p (build de teste): média {:?}/quadro, pior {:?}, {} composições em {} quadros",
+            total / ticks as u32,
+            worst,
+            rendered_total,
+            ticks
+        );
+        assert!(rendered_total > 0);
     }
 }

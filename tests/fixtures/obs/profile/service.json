@@ -1,0 +1,8 @@
+{
+    "type": "rtmp_custom",
+    "settings": {
+        "server": "rtmp://ingest.exemplo.com/live",
+        "key": "live_123456_abcdef",
+        "use_auth": false
+    }
+}

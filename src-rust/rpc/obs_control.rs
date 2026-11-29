@@ -62,7 +62,43 @@ fn canonical_hotkey_action(name: &str) -> Option<HotkeyAction> {
     }
 }
 
+/// Nome sem separadores e em minúsculas, para comparar ids de atalho com o que o OBS envia.
+fn normalize_hotkey_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !matches!(c, '-' | '_' | ' '))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+impl AppEngine {
+    /// Publica o status do gravador após pausar ou retomar e converte o erro para o protocolo OBS.
+    async fn finish_record_control(&self, res: Result<(), String>) -> ObsResult<()> {
+        match res {
+            Ok(()) => {
+                let status = self.recorder_status_snapshot().await;
+                self.emit_serializable("recorder:status", &status);
+                Ok(())
+            }
+            Err(err) => {
+                self.emit_serializable(
+                    "recorder:notice",
+                    &RecorderNotice {
+                        message: err.clone(),
+                        is_error: true,
+                        path: String::new(),
+                    },
+                );
+                Err(ObsRequestError::action_failed(err))
+            }
+        }
+    }
+}
+
 impl ObsControlHost for AppEngine {
+    fn video_settings(&self) -> crate::protocol::VideoSettings {
+        self.store.snapshot().video
+    }
+
     fn get_stats(&self) -> ObsFuture<'_, ObsResult<ObsStats>> {
         Box::pin(async move {
             let stats = self.collect_telemetry().await;
@@ -82,28 +118,39 @@ impl ObsControlHost for AppEngine {
 
     fn get_hotkey_list(&self) -> ObsFuture<'_, ObsResult<Vec<String>>> {
         Box::pin(async move {
-            Ok(vec![
-                HotkeyAction::ToggleMicMute.as_str().to_string(),
-                HotkeyAction::ToggleSystemMute.as_str().to_string(),
-                HotkeyAction::TogglePrivacyShield.as_str().to_string(),
-                HotkeyAction::SaveReplayClip.as_str().to_string(),
-                HotkeyAction::ToggleVerticalPreview.as_str().to_string(),
-                HotkeyAction::ToggleCamera.as_str().to_string(),
-            ])
+            Ok(self
+                .store
+                .snapshot()
+                .hotkeys
+                .entries()
+                .into_iter()
+                .map(|b| b.id)
+                .collect())
         })
     }
 
     fn trigger_hotkey_by_name(&self, hotkey_name: String) -> ObsFuture<'_, ObsResult<()>> {
         Box::pin(async move {
-            let Some(action) = canonical_hotkey_action(&hotkey_name) else {
+            // Aceita o id do atalho (ex.: `toggle-mic-mute`) e os aliases legados (`togglemicmute`).
+            let wanted = normalize_hotkey_name(&hotkey_name);
+            let legacy = canonical_hotkey_action(&hotkey_name).map(|a| a.as_str());
+            let entries = self.store.snapshot().hotkeys.entries();
+            let Some(binding) = entries
+                .iter()
+                .find(|b| normalize_hotkey_name(&b.id) == wanted || legacy == Some(b.id.as_str()))
+            else {
                 return Err(ObsRequestError::resource_not_found(format!(
                     "Unknown hotkey: {hotkey_name}"
                 )));
             };
-            self.emit(
-                "hotkey:triggered",
-                Value::String(action.as_str().to_string()),
-            );
+            // Dispara como um toque: pressionar e soltar (atalhos de disparo único ignoram o soltar).
+            // Passa pelo mesmo canal do listener, então o engine executa (ou repassa à interface).
+            for pressed in [true, false] {
+                let _ = self.hotkey_tx.send(crate::hotkeys::HotkeyEvent {
+                    id: binding.id.clone(),
+                    pressed,
+                });
+            }
             Ok(())
         })
     }
@@ -534,7 +581,7 @@ impl ObsControlHost for AppEngine {
                 .destinations
                 .into_iter()
                 .map(|d| {
-                    let key = self.store.get_secret(&stream_key_secret(&d.id));
+                    let key = self.store.destination_stream_key(&d.id);
                     (d, key)
                 })
                 .collect();
@@ -542,7 +589,11 @@ impl ObsControlHost for AppEngine {
                 .multistream
                 .lock()
                 .await
-                .start_destinations(&dests_with_keys, settings.studio.fps, settings.ffmpeg_path)
+                .start_destinations(
+                    &dests_with_keys,
+                    settings.video.clone(),
+                    settings.ffmpeg_path,
+                )
                 .await;
             match res {
                 Ok(status) => {
@@ -571,14 +622,10 @@ impl ObsControlHost for AppEngine {
 
     fn get_record_status(&self) -> ObsFuture<'_, ObsResult<ObsRecordStatus>> {
         Box::pin(async move {
-            let st = self
-                .recorder
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .status();
+            let st = self.recorder_status_snapshot().await;
             Ok(ObsRecordStatus {
                 output_active: st.recording,
-                output_paused: false,
+                output_paused: st.paused,
                 output_duration_ms: st.recordingDurationSec.saturating_mul(1000),
                 output_bytes: 0,
                 output_path: st.recordingPath,
@@ -586,66 +633,102 @@ impl ObsControlHost for AppEngine {
         })
     }
 
+    fn pause_record(&self) -> ObsFuture<'_, ObsResult<()>> {
+        Box::pin(async move {
+            let res = self.native_recorder.lock().await.pause().await;
+            self.finish_record_control(res).await
+        })
+    }
+
+    fn resume_record(&self) -> ObsFuture<'_, ObsResult<()>> {
+        Box::pin(async move {
+            let res = self.native_recorder.lock().await.resume().await;
+            self.finish_record_control(res).await
+        })
+    }
+
     fn start_record(&self) -> ObsFuture<'_, ObsResult<()>> {
         Box::pin(async move {
-            let res = {
-                let mut rec = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
-                if rec.status().recording {
-                    return Err(ObsRequestError::output_running(
-                        "Recording is already active",
-                    ));
-                }
-                rec.start_recording()
-            };
+            if self.native_recorder.lock().await.is_active() {
+                return Err(ObsRequestError::output_running(
+                    "Recording is already active",
+                ));
+            }
+            let cfg = self
+                .native_recording_config()
+                .await
+                .map_err(ObsRequestError::action_failed)?;
+            let res = self.native_recorder.lock().await.start(cfg).await;
             match res {
-                Ok(st) => {
-                    self.emit_serializable("recorder:status", &st);
+                Ok(_) => {
+                    self.reconcile_audio_feeds().await;
+                    let status = self.recorder_status_snapshot().await;
+                    self.emit_serializable("recorder:status", &status);
                     Ok(())
                 }
-                Err(err) => Err(ObsRequestError::action_failed(err)),
+                Err(err) => {
+                    self.emit_serializable(
+                        "recorder:notice",
+                        &RecorderNotice {
+                            message: err.clone(),
+                            is_error: true,
+                            path: String::new(),
+                        },
+                    );
+                    Err(ObsRequestError::action_failed(err))
+                }
             }
         })
     }
 
     fn stop_record(&self) -> ObsFuture<'_, ObsResult<Option<String>>> {
         Box::pin(async move {
-            let (status, finished_path) = {
-                let mut rec = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
-                if !rec.status().recording {
-                    return Err(ObsRequestError::output_not_running(
-                        "Recording is not active",
-                    ));
-                }
-                rec.stop_recording_with_path()
+            // O lock é solto antes de esperar o FFmpeg finalizar (até 15 s).
+            let session = self.native_recorder.lock().await.take_session();
+            let Some(session) = session else {
+                return Err(ObsRequestError::output_not_running(
+                    "Recording is not active",
+                ));
             };
+            let path = session.path().to_path_buf();
+            let status = self.recorder_status_snapshot().await;
             self.emit_serializable("recorder:status", &status);
-            let out_path = finished_path
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned());
-            if let Some(webm) = finished_path {
-                let ffmpeg = self.store.snapshot().ffmpeg_path;
-                let rec_ref = self.recorder.clone();
-                let evt_tx = self.evt_tx.clone();
-                let obs_tx = self.obs_event_tx.clone();
-                tokio::spawn(async move {
-                    let final_path = remux_to_mp4(webm, ffmpeg).await;
-                    let st = {
-                        let mut g = rec_ref.lock().unwrap_or_else(|e| e.into_inner());
-                        g.mark_saved_replay_path(final_path);
-                        g.status()
+            match session.finish().await {
+                Ok(files) => {
+                    let final_path = files.last().cloned().unwrap_or_else(|| path.clone());
+                    let name = final_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let message = if files.len() > 1 {
+                        format!("Gravação salva em {name} ({} arquivos)", files.len())
+                    } else {
+                        format!("Gravação salva em {name}")
                     };
-                    if let Ok(val) = serde_json::to_value(&st) {
-                        let _ = evt_tx.send(RpcEvent {
-                            event: "recorder:status".to_string(),
-                            payload: val.clone(),
-                        });
-                        for ev in translate_rpc_event("recorder:status", &val) {
-                            let _ = obs_tx.send(ev);
-                        }
-                    }
-                });
+                    self.emit_serializable(
+                        "recorder:notice",
+                        &RecorderNotice {
+                            message,
+                            is_error: false,
+                            path: final_path.to_string_lossy().into_owned(),
+                        },
+                    );
+                    let status = self.recorder_status_snapshot().await;
+                    self.emit_serializable("recorder:status", &status);
+                    Ok(Some(final_path.to_string_lossy().into_owned()))
+                }
+                Err(message) => {
+                    self.emit_serializable(
+                        "recorder:notice",
+                        &RecorderNotice {
+                            message: message.clone(),
+                            is_error: true,
+                            path: path.to_string_lossy().into_owned(),
+                        },
+                    );
+                    Err(ObsRequestError::action_failed(message))
+                }
             }
-            Ok(out_path)
         })
     }
 
@@ -718,8 +801,22 @@ impl ObsControlHost for AppEngine {
             };
             match save_res {
                 Ok((webm_path, _)) => {
-                    let ffmpeg = self.store.snapshot().ffmpeg_path;
-                    let final_path = remux_to_mp4(webm_path, ffmpeg).await;
+                    let snap = self.store.snapshot();
+                    let (ffmpeg, format) = (snap.ffmpeg_path, snap.recording.format);
+                    let final_path = match remux_recording(webm_path, format, ffmpeg).await {
+                        Ok(p) => p,
+                        Err((p, message)) => {
+                            self.emit_serializable(
+                                "recorder:notice",
+                                &RecorderNotice {
+                                    message,
+                                    is_error: true,
+                                    path: p.to_string_lossy().into_owned(),
+                                },
+                            );
+                            p
+                        }
+                    };
                     let status = {
                         let mut guard = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
                         guard.mark_saved_replay_path(final_path.clone());

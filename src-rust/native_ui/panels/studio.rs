@@ -1,106 +1,195 @@
-//! Workspace do Estúdio: inspetor, docks inferiores e palco central.
+//! Workspace do Estúdio: docks reorganizáveis (faixa inferior e barra lateral) e palco central.
 
 #[allow(unused_imports)]
 use super::*;
+use crate::native_ui::layout::{self, DockArea, DOCK_GAP};
+use crate::native_ui::motion::fade_scale_in;
+use crate::protocol::DockId;
+use egui::{Id, Rect, Sense, Stroke, StrokeKind};
 
 // ------------------------------------------------------------------ Workspace do Estúdio
 
 pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    let h_aspect =
+        app.settings.video.base_width as f32 / app.settings.video.base_height.max(1) as f32;
     let ctx = ui.ctx().clone();
     let prism = ctx.prism_theme();
+    // Modo ao vivo: durante a transmissão só Palco, Cenas e Chat ficam à vista.
+    let focus = app.motion.settings_hidden(
+        app.multistream.active,
+        app.settings.live_mode.hide_settings_when_live,
+    );
 
-    // 1. Inspetor à direita (Propriedades / Multichat)
-    egui::Panel::right("studio_right_panel")
-        .default_size(320.0)
-        .size_range(276.0..=440.0)
-        .show_separator_line(false)
-        .frame(Frame::NONE.inner_margin(Margin {
-            left: 2,
-            right: GUTTER,
-            top: 2,
-            bottom: 2,
-        }))
-        .show(ui, |ui| {
-            let panel_h = ui.available_height();
-            GlassPanel::new()
-                .padding(Margin::same(12))
-                .min_height((panel_h - 24.0).max(180.0))
-                .show(ui, |ui| {
-                    let mut idx = match app.right_tab {
-                        RightTab::Properties => 0usize,
-                        RightTab::Chat => 1usize,
-                    };
-                    let chat_label = if app.chat_messages.is_empty() {
-                        tr("Chat").to_string()
-                    } else {
-                        format!("Chat · {}", app.chat_messages.len().min(999))
-                    };
-                    if ui
-                        .add(
-                            GlassSegmented::new(
-                                &mut idx,
-                                &[tr("Propriedades"), chat_label.as_str()],
-                            )
-                            .fill_width(true)
-                            .height(30.0),
-                        )
-                        .changed()
-                    {
-                        app.right_tab = if idx == 0 {
-                            RightTab::Properties
-                        } else {
-                            RightTab::Chat
-                        };
-                    }
-                    ui.add_space(12.0);
-                    match app.right_tab {
-                        RightTab::Properties => show_properties_panel(app, ui),
-                        RightTab::Chat => show_chat_panel(app, ui),
+    let layout_now = app.settings.ui_appearance.dock_layout.clone();
+    // Docks ocultos mantêm a animação zerada, para fazer fade ao reaparecer.
+    for id in &layout_now.hidden {
+        let _ = fade_scale_in(&ctx, reveal_id(*id), false);
+    }
+
+    // 1. Docks da barra lateral direita (abas), montados a partir do layout salvo.
+    let right_docks: Vec<DockId> = layout_now
+        .right
+        .iter()
+        .copied()
+        .filter(|d| !focus || *d == DockId::Chat)
+        .collect();
+    let right_max_w = (ui.available_width() - 480.0).max(240.0);
+    let right_w = layout_now.right_width.min(right_max_w).max(240.0);
+    let mut right_rect: Option<Rect> = None;
+    if !right_docks.is_empty() {
+        let right_resp = egui::Panel::right("studio_right_panel")
+            .exact_size(right_w)
+            .show_separator_line(false)
+            .frame(Frame::NONE.inner_margin(Margin {
+                left: 2,
+                right: GUTTER,
+                top: 2,
+                bottom: 2,
+            }))
+            .show(ui, |ui| {
+                // Alça de redimensionamento na borda esquerda da barra.
+                let full = ui.max_rect();
+                let handle = Rect::from_min_size(full.min, Vec2::new(6.0, full.height()));
+                let hr = ui
+                    .interact(handle, Id::unique("studio_right_splitter"), Sense::drag())
+                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                if hr.dragged() {
+                    app.settings.ui_appearance.dock_layout.right_width =
+                        (right_w - hr.drag_delta().x).min(right_max_w).max(240.0);
+                }
+                if hr.drag_stopped() {
+                    app.persist_appearance();
+                }
+
+                let panel_h = ui.available_height();
+                GlassPanel::new()
+                    .padding(Margin::same(12))
+                    .min_height((panel_h - 24.0).max(180.0))
+                    .show(ui, |ui| {
+                        if focus {
+                            // Modo ao vivo: só o chat, sem abas.
+                            show_dock_body(app, ui, DockId::Chat);
+                            return;
+                        }
+                        let active = active_right_dock(app, &right_docks);
+                        let mut idx = right_docks.iter().position(|d| *d == active).unwrap_or(0);
+                        let labels: Vec<String> =
+                            right_docks.iter().map(|d| tab_label(app, *d)).collect();
+                        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                        // Scenes/Fontes/Mixer já trazem o próprio cabeçalho com as ações.
+                        let own_header =
+                            matches!(active, DockId::Scenes | DockId::Sources | DockId::Mixer);
+                        ui.horizontal(|ui| {
+                            let actions_w = if own_header { 0.0 } else { 40.0 };
+                            let seg_w = (ui.available_width() - actions_w).max(120.0);
+                            ui.allocate_ui(Vec2::new(seg_w, 30.0), |ui| {
+                                if ui
+                                    .add(
+                                        GlassSegmented::new(&mut idx, &refs)
+                                            .fill_width(true)
+                                            .height(30.0),
+                                    )
+                                    .changed()
+                                {
+                                    app.right_tab = RightTab::from_dock(right_docks[idx]);
+                                }
+                            });
+                            if !own_header {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    dock_actions(app, ui, active);
+                                });
+                            }
+                        });
+                        // Abas inativas zeram a animação: a aba que entra faz fade ao ser escolhida.
+                        for d in right_docks.iter().filter(|d| **d != active) {
+                            let _ = fade_scale_in(&ctx, reveal_id(*d), false);
+                        }
+                        ui.add_space(12.0);
+                        ui.scope(|ui| {
+                            ui.set_opacity(reveal(&ctx, active));
+                            show_dock_body(app, ui, active);
+                        });
+                    });
+            });
+        right_rect = Some(right_resp.response.rect);
+    }
+
+    // 2. Faixa inferior: docks lado a lado, com splitters entre eles e na borda superior.
+    let bottom_docks: Vec<DockId> = layout_now
+        .bottom
+        .iter()
+        .copied()
+        .filter(|d| !focus || *d == DockId::Scenes)
+        .collect();
+    let bottom_max_h = (ui.available_height() - 240.0).max(160.0);
+    let bottom_h = layout_now.bottom_height.min(bottom_max_h).max(160.0);
+    let mut bottom_rect: Option<Rect> = None;
+    let mut col_rects: Vec<(DockId, Rect)> = Vec::new();
+    if !bottom_docks.is_empty() {
+        let bottom_resp = egui::Panel::bottom("studio_bottom_dock")
+            .exact_size(bottom_h)
+            .show_separator_line(false)
+            .frame(Frame::NONE.inner_margin(Margin {
+                left: 2,
+                right: 2,
+                top: 4,
+                bottom: 2,
+            }))
+            .show(ui, |ui| {
+                let full = ui.max_rect();
+                let handle = Rect::from_min_size(full.min, Vec2::new(full.width(), 6.0));
+                let hr = ui
+                    .interact(handle, Id::unique("studio_bottom_splitter"), Sense::drag())
+                    .on_hover_cursor(egui::CursorIcon::ResizeVertical);
+                if hr.dragged() {
+                    app.settings.ui_appearance.dock_layout.bottom_height =
+                        (bottom_h - hr.drag_delta().y).min(bottom_max_h).max(160.0);
+                }
+                if hr.drag_stopped() {
+                    app.persist_appearance();
+                }
+
+                let total_w = ui.available_width();
+                let dock_h = ui.available_height();
+                let widths = layout::bottom_column_widths(&layout_now, &bottom_docks, total_w);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let n = bottom_docks.len();
+                    for (i, id) in bottom_docks.iter().copied().enumerate() {
+                        let col = ui.allocate_ui_with_layout(
+                            Vec2::new(widths[i], dock_h),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.set_opacity(reveal(&ctx, id));
+                                GlassPanel::new()
+                                    .padding(Margin::symmetric(10, 10))
+                                    .min_height((dock_h - 20.0).max(140.0))
+                                    .show(ui, |ui| show_dock_with_header(app, ui, id));
+                            },
+                        );
+                        col_rects.push((id, col.response.rect));
+                        if i + 1 < n {
+                            let gap = ui
+                                .allocate_response(Vec2::new(DOCK_GAP, dock_h), Sense::drag())
+                                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                            if gap.dragged() {
+                                layout::drag_column_splitter(
+                                    &mut app.settings.ui_appearance.dock_layout,
+                                    &bottom_docks,
+                                    total_w,
+                                    i,
+                                    gap.drag_delta().x,
+                                );
+                            }
+                            if gap.drag_stopped() {
+                                app.persist_appearance();
+                            }
+                        }
                     }
                 });
-        });
-
-    // 2. Dock inferior (Cenas | Fontes | Mixer de Áudio)
-    egui::Panel::bottom("studio_bottom_dock")
-        .default_size(262.0)
-        .size_range(200.0..=400.0)
-        .resizable(true)
-        .show_separator_line(false)
-        .frame(Frame::NONE.inner_margin(Margin {
-            left: 2,
-            right: 2,
-            top: 4,
-            bottom: 2,
-        }))
-        .show(ui, |ui| {
-            let total_w = ui.available_width();
-            let gap = 8.0;
-            let col_scenes_w = (total_w * 0.26).clamp(200.0, 300.0);
-            let col_sources_w = (total_w * 0.34).clamp(240.0, 400.0);
-            let col_mixer_w = (total_w - col_scenes_w - col_sources_w - gap * 2.0).max(240.0);
-            let dock_h = ui.available_height();
-
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                let cols: [(f32, fn(&mut PrismCastNativeApp, &mut Ui)); 3] = [
-                    (col_scenes_w, show_scenes_dock),
-                    (col_sources_w, show_sources_dock),
-                    (col_mixer_w, show_mixer_dock),
-                ];
-                for (w, f) in cols {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(w, dock_h),
-                        Layout::top_down(Align::LEFT),
-                        |ui| {
-                            GlassPanel::new()
-                                .padding(Margin::symmetric(10, 10))
-                                .min_height((dock_h - 20.0).max(140.0))
-                                .show(ui, |ui| f(app, ui));
-                        },
-                    );
-                }
             });
-        });
+        bottom_rect = Some(bottom_resp.response.rect);
+    }
 
     // 3. Palco central
     egui::CentralPanel::default()
@@ -157,6 +246,32 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // Modo ao vivo: preferência persistida + revelação temporária dos ajustes.
+                    let mut hide = app.settings.live_mode.hide_settings_when_live;
+                    if ui
+                        .checkbox(&mut hide, tr("Ocultar ajustes durante a live"))
+                        .changed()
+                    {
+                        app.settings.live_mode.hide_settings_when_live = hide;
+                        app.persist_settings(
+                            json!({ "liveMode": { "hideSettingsWhenLive": hide } }),
+                        );
+                    }
+                    if app.multistream.active
+                        && app.settings.live_mode.hide_settings_when_live
+                        && theme::button(
+                            ui,
+                            if app.motion.settings_revealed() {
+                                tr("Ocultar ajustes")
+                            } else {
+                                tr("Mostrar ajustes")
+                            },
+                            BtnOpts::new(Btn::Ghost).icon(Icon::Settings).small(),
+                        )
+                        .clicked()
+                    {
+                        app.motion.toggle_settings_reveal();
+                    }
                     if studio_mode
                         && theme::button(
                             ui,
@@ -174,7 +289,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             app.settings.scenes.preview_scene_id.clone();
                         app.persist_scenes();
                     }
-                    let can_undo = !app.undo_stack.is_empty();
+                    let can_undo = app.undo_history.undo_len() > 0;
                     if theme::button(
                         ui,
                         tr("Desfazer"),
@@ -185,7 +300,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     )
                     .on_hover_text(format!(
                         "Ctrl+Z · {} passos no histórico",
-                        app.undo_stack.len()
+                        app.undo_history.undo_len()
                     ))
                     .clicked()
                     {
@@ -221,6 +336,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     .as_ref()
                                     .or(app.tex_program_h.as_ref()),
                                 editing_scene.as_ref(),
+                                h_aspect,
                                 false,
                                 true,
                                 selected_id.as_deref(),
@@ -244,6 +360,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 theme::TALLY,
                                 app.tex_program_h.as_ref(),
                                 program_scene.as_ref(),
+                                h_aspect,
                                 false,
                                 false,
                                 None,
@@ -273,6 +390,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 },
                                 app.tex_program_h.as_ref(),
                                 editing_scene.as_ref(),
+                                h_aspect,
                                 false,
                                 !app.edit_vertical,
                                 selected_id.as_deref(),
@@ -294,6 +412,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 },
                                 app.tex_program_v.as_ref(),
                                 editing_scene.as_ref(),
+                                h_aspect,
                                 true,
                                 app.edit_vertical,
                                 selected_id.as_deref(),
@@ -318,6 +437,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             },
                             app.tex_program_h.as_ref(),
                             editing_scene.as_ref(),
+                            h_aspect,
                             false,
                             true,
                             selected_id.as_deref(),
@@ -357,7 +477,111 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             });
         });
 
+    // Arraste de dock: destaca as áreas válidas e encaixa o dock ao soltar a alça.
+    if let Some(drag) = layout::drag_get(&ctx) {
+        let pointer_down = ctx.input(|i| i.pointer.any_down());
+        let pos = ctx.input(|i| i.pointer.latest_pos()).or(drag.pos);
+        if pointer_down {
+            let accent = prism.palette.accent;
+            let hot_bottom = bottom_rect.zip(pos).is_some_and(|(r, p)| r.contains(p));
+            let hot_right = right_rect.zip(pos).is_some_and(|(r, p)| r.contains(p));
+            for (rect, hot) in [(bottom_rect, hot_bottom), (right_rect, hot_right)] {
+                if let Some(r) = rect {
+                    let fill = accent.gamma_multiply(if hot { 0.18 } else { 0.06 });
+                    let edge = Stroke::new(
+                        if hot { 2.0 } else { 1.0 },
+                        accent.gamma_multiply(if hot { 0.9 } else { 0.45 }),
+                    );
+                    ui.painter().rect_filled(r, 10.0, fill);
+                    ui.painter().rect_stroke(r, 10.0, edge, StrokeKind::Inside);
+                }
+            }
+            ctx.request_repaint();
+        } else {
+            layout::drag_set(&ctx, None);
+            if let Some(p) = pos {
+                if bottom_rect.is_some_and(|r| r.contains(p)) {
+                    // Posição = quantos docks da faixa (sem o arrastado) ficam à esquerda do ponteiro.
+                    let mut index = 0;
+                    for d in layout_now.bottom.iter().filter(|d| **d != drag.id) {
+                        match col_rects.iter().find(|(c, _)| c == d) {
+                            Some((_, r)) if r.center().x < p.x => index += 1,
+                            _ => break,
+                        }
+                    }
+                    let dl = &mut app.settings.ui_appearance.dock_layout;
+                    dl.insert_at(drag.id, DockArea::Bottom, index);
+                    app.persist_appearance();
+                } else if right_rect.is_some_and(|r| r.contains(p)) {
+                    let dl = &mut app.settings.ui_appearance.dock_layout;
+                    dl.insert_at(drag.id, DockArea::Right, usize::MAX);
+                    app.persist_appearance();
+                }
+            }
+        }
+    }
+
     if let Some(ch_id) = app.filter_channel_id.clone() {
         show_audio_filters_modal(app, &ctx, &ch_id);
     }
+    if app.audio_advanced_open {
+        show_audio_advanced_window(app, &ctx);
+    }
+}
+
+// ------------------------------------------------------------------ Docks: auxiliares
+
+fn reveal_id(id: DockId) -> egui::Id {
+    egui::Id::unique(("dock_reveal", id))
+}
+
+/// Progresso 0..1 da entrada de um dock (fade, com o helper de movimento do app).
+fn reveal(ctx: &egui::Context, id: DockId) -> f32 {
+    fade_scale_in(ctx, reveal_id(id), true)
+}
+
+/// Aba ativa da barra lateral; cai no primeiro dock se a aba salva não estiver mais nela.
+fn active_right_dock(app: &PrismCastNativeApp, right: &[DockId]) -> DockId {
+    let wanted = app.right_tab.dock();
+    if right.contains(&wanted) {
+        wanted
+    } else {
+        right[0]
+    }
+}
+
+fn tab_label(app: &PrismCastNativeApp, id: DockId) -> String {
+    match id {
+        DockId::Chat if !app.chat_messages.is_empty() => format!(
+            "{} · {}",
+            layout::dock_title(id),
+            app.chat_messages.len().min(999)
+        ),
+        _ => layout::dock_title(id).to_string(),
+    }
+}
+
+/// Conteúdo de um dock, sem cabeçalho próprio.
+fn show_dock_body(app: &mut PrismCastNativeApp, ui: &mut Ui, id: DockId) {
+    match id {
+        DockId::Scenes => show_scenes_dock(app, ui),
+        DockId::Sources => show_sources_dock(app, ui),
+        DockId::Mixer => show_mixer_dock(app, ui),
+        DockId::Properties => show_properties_panel(app, ui),
+        DockId::Chat => show_chat_panel(app, ui),
+    }
+}
+
+/// Dock da faixa inferior. Cenas, Fontes e Mixer já trazem o cabeçalho com as ações; Propriedades
+/// e Chat ganham um cabeçalho com o título e o menu aqui.
+fn show_dock_with_header(app: &mut PrismCastNativeApp, ui: &mut Ui, id: DockId) {
+    if matches!(id, DockId::Scenes | DockId::Sources | DockId::Mixer) {
+        show_dock_body(app, ui, id);
+        return;
+    }
+    let prism = ui.ctx().prism_theme();
+    theme::dock_header(ui, layout::dock_title(id), None, &prism, |ui| {
+        dock_actions(app, ui, id);
+    });
+    show_dock_body(app, ui, id);
 }
