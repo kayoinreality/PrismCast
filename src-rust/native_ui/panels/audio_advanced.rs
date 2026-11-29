@@ -15,6 +15,7 @@ pub(crate) fn show_audio_advanced_window(app: &mut PrismCastNativeApp, ctx: &Con
     let prism = ctx.prism_theme();
     let mut open = app.audio_advanced_open;
     let mut dirty = false;
+    let audio_before = app.settings.audio_mixer.channels.clone();
 
     egui::Window::new(tr("Propriedades avançadas de áudio"))
         .open(&mut open)
@@ -170,6 +171,7 @@ pub(crate) fn show_audio_advanced_window(app: &mut PrismCastNativeApp, ctx: &Con
         });
 
     app.audio_advanced_open = open;
+    app.commit_audio_undo(&audio_before);
     if dirty {
         app.persist_audio();
     }

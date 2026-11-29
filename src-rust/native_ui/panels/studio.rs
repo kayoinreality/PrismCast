@@ -215,7 +215,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             app.settings.scenes.preview_scene_id.clone();
                         app.persist_scenes();
                     }
-                    let can_undo = !app.undo_stack.is_empty();
+                    let can_undo = app.undo_history.undo_len() > 0;
                     if theme::button(
                         ui,
                         tr("Desfazer"),
@@ -226,7 +226,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     )
                     .on_hover_text(format!(
                         "Ctrl+Z · {} passos no histórico",
-                        app.undo_stack.len()
+                        app.undo_history.undo_len()
                     ))
                     .clicked()
                     {

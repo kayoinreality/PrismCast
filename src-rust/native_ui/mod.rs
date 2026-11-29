@@ -15,6 +15,7 @@ pub mod panels;
 pub mod picker;
 pub mod stage;
 pub mod theme;
+pub mod undo;
 
 use crate::capture::CaptureStatus;
 use crate::compositor::capture_key_for_item;
@@ -27,8 +28,8 @@ use crate::protocol::{
     Destination, DiscoveredHost, ExternalControlStatus, GpuPipelineStatus, HotkeyScope,
     HotkeyTarget, KitInfo, MultiChatEvent, MultiChatMessage, MultistreamEngineStatus, PlatformId,
     RecorderStatus, Scene, SceneItem, SourceKind, SourceSettings, SourceTransform, SourceType,
-    StudioScenesState, TelemetryStats, TransitionType, TwitchCapabilities, TwitchLoginState,
-    UiAppearanceSettings, UpdateStatus, VirtualCameraStatus,
+    TelemetryStats, TransitionType, TwitchCapabilities, TwitchLoginState, UiAppearanceSettings,
+    UpdateStatus, VirtualCameraStatus,
 };
 use crate::rpc::{AppEngine, RpcEvent};
 use crate::scene_groups;
@@ -136,7 +137,7 @@ pub struct PrismCastNativeApp {
     applied_appearance: Option<UiAppearanceSettings>,
     wgpu_blur_failed: Arc<AtomicBool>,
     blur_disabled_runtime: bool,
-    pub undo_stack: Vec<StudioScenesState>,
+    pub undo_history: undo::UndoHistory,
 
     pub active_tab: NavTab,
     pub right_tab: RightTab,
@@ -340,7 +341,7 @@ impl PrismCastNativeApp {
             applied_appearance,
             wgpu_blur_failed,
             blur_disabled_runtime,
-            undo_stack: Vec::new(),
+            undo_history: Default::default(),
             active_tab: start_tab_from_env(),
             right_tab: RightTab::Properties,
             edit_vertical: false,
@@ -489,18 +490,67 @@ impl PrismCastNativeApp {
         }
     }
 
-    pub fn push_undo(&mut self) {
-        self.undo_stack.push(self.settings.scenes.clone());
-        if self.undo_stack.len() > 40 {
-            self.undo_stack.remove(0);
+    /// Estado completo atual (cenas + canais de áudio) como passo de histórico.
+    fn current_undo_snapshot(&self, label: String) -> undo::Snapshot {
+        undo::Snapshot {
+            label,
+            scenes: self.settings.scenes.clone(),
+            audio_channels: self.settings.audio_mixer.channels.clone(),
         }
     }
 
+    /// Registra o estado antes de uma edição de cenas ou fontes (rótulo genérico).
+    pub fn push_undo(&mut self) {
+        let snap = self.current_undo_snapshot(tr("Alteração").to_string());
+        self.undo_history.push_discrete(snap);
+    }
+
+    /// Registra o estado antes de uma edição com rótulo próprio. Edições seguidas com o mesmo
+    /// rótulo em menos de 600 ms viram um único passo.
+    pub fn push_undo_labeled(&mut self, label: &str) {
+        let snap = self.current_undo_snapshot(label.to_string());
+        self.undo_history.push(label, snap);
+    }
+
+    /// Registra uma edição de áudio feita em um quadro de interface. `before` são os canais
+    /// antes do quadro; se algum canal mudou, o rótulo sai da alteração (volume, mudo etc.).
+    /// Mudanças estruturais (canal criado ou removido) têm passo próprio e são ignoradas aqui.
+    pub fn commit_audio_undo(&mut self, before: &[crate::protocol::AudioChannel]) {
+        let after = &self.settings.audio_mixer.channels;
+        let Some(label) = undo::audio_edit_label(before, after) else {
+            return;
+        };
+        let snap = undo::Snapshot {
+            label: label.clone(),
+            scenes: self.settings.scenes.clone(),
+            audio_channels: before.to_vec(),
+        };
+        self.undo_history.push(&label, snap);
+    }
+
+    /// Restaura um estado do histórico nas cenas e no áudio e reaplica no motor.
+    fn apply_undo_snapshot(&mut self, snap: undo::Snapshot) {
+        self.settings.scenes = snap.scenes;
+        self.settings.audio_mixer.channels = snap.audio_channels;
+        self.persist_scenes();
+        self.persist_audio();
+    }
+
     pub fn undo(&mut self) {
-        if let Some(prev) = self.undo_stack.pop() {
-            self.settings.scenes = prev;
-            self.persist_scenes();
-            self.notify(tr("Alteração desfeita (Ctrl+Z)"), false);
+        let current = self.current_undo_snapshot(String::new());
+        if let Some(prev) = self.undo_history.undo(current) {
+            let label = prev.label.clone();
+            self.apply_undo_snapshot(prev);
+            self.notify(format!("{}: {}", tr("Desfeito"), label), false);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        let current = self.current_undo_snapshot(String::new());
+        if let Some(next) = self.undo_history.redo(current) {
+            let label = next.label.clone();
+            self.apply_undo_snapshot(next);
+            self.notify(format!("{}: {}", tr("Refeito"), label), false);
         }
     }
 
@@ -925,13 +975,24 @@ impl PrismCastNativeApp {
             None,
             A::OpenObsImport,
         ));
-        v.push(c(
-            tr("Desfazer").into(),
-            tr("Edição"),
-            Icon::Undo,
-            Some("Ctrl Z"),
-            A::Undo,
-        ));
+        if let Some(label) = self.undo_history.undo_label() {
+            v.push(c(
+                format!("{}: {}", tr("Desfazer"), label),
+                tr("Edição"),
+                Icon::Undo,
+                Some("Ctrl Z"),
+                A::Undo,
+            ));
+        }
+        if let Some(label) = self.undo_history.redo_label() {
+            v.push(c(
+                format!("{}: {}", tr("Refazer"), label),
+                tr("Edição"),
+                Icon::Undo,
+                Some("Ctrl Shift Z"),
+                A::Redo,
+            ));
+        }
         for (tab, title, icon) in [
             (NavTab::Studio, tr("Ir para Estúdio"), Icon::Studio),
             (NavTab::Widgets, tr("Ir para Widgets"), Icon::Widgets),
@@ -999,6 +1060,7 @@ impl PrismCastNativeApp {
                 self.persist_appearance();
             }
             A::Undo => self.undo(),
+            A::Redo => self.redo(),
             A::OpenProjector(kind) => self.open_projector(kind, None),
             A::OpenStats => self.stats_open = true,
             A::OpenAudioAdvanced => self.audio_advanced_open = true,
@@ -2275,9 +2337,21 @@ impl PrismCastNativeApp {
                 return;
             }
         }
-        let undo_pressed = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Z));
+        let (undo_pressed, redo_pressed) = ctx.input(|i| {
+            let cmd = i.modifiers.command;
+            let shift = i.modifiers.shift;
+            (
+                cmd && !shift && i.key_pressed(egui::Key::Z),
+                (cmd && shift && i.key_pressed(egui::Key::Z))
+                    || (cmd && i.key_pressed(egui::Key::Y)),
+            )
+        });
         if undo_pressed {
             self.undo();
+            return;
+        }
+        if redo_pressed {
+            self.redo();
             return;
         }
         if self.active_tab != NavTab::Studio {

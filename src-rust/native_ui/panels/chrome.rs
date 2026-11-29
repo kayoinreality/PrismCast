@@ -250,6 +250,42 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 }
                                 app.persist_scenes();
                             }
+                            ui.menu_button(tr("Editar"), |ui| {
+                                let undo_text = app
+                                    .undo_history
+                                    .undo_label()
+                                    .map(|l| format!("{}: {}", tr("Desfazer"), l));
+                                if ui
+                                    .add_enabled(
+                                        undo_text.is_some(),
+                                        egui::Button::new(
+                                            undo_text.unwrap_or_else(|| tr("Desfazer").into()),
+                                        )
+                                        .shortcut_text("Ctrl Z"),
+                                    )
+                                    .clicked()
+                                {
+                                    app.undo();
+                                    ui.close();
+                                }
+                                let redo_text = app
+                                    .undo_history
+                                    .redo_label()
+                                    .map(|l| format!("{}: {}", tr("Refazer"), l));
+                                if ui
+                                    .add_enabled(
+                                        redo_text.is_some(),
+                                        egui::Button::new(
+                                            redo_text.unwrap_or_else(|| tr("Refazer").into()),
+                                        )
+                                        .shortcut_text("Ctrl Shift Z"),
+                                    )
+                                    .clicked()
+                                {
+                                    app.redo();
+                                    ui.close();
+                                }
+                            });
                             ui.menu_button(tr("Projetores"), |ui| {
                                 projectors::show_projector_menu(app, ui);
                             });

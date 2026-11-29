@@ -897,6 +897,7 @@ pub(crate) fn add_source_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
     let n = app.settings.audio_mixer.channels.len();
+    let audio_before = app.settings.audio_mixer.channels.clone();
 
     let mut add_channel = false;
     let mut open_advanced = false;
@@ -921,6 +922,7 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         app.audio_advanced_open = true;
     }
     if add_channel {
+        app.push_undo_labeled(tr("Adicionar canal"));
         app.settings.audio_mixer.channels.push(AudioChannel {
             id: format!("app-{}", Uuid::new_v4()),
             kind: AudioChannelKind::App,
@@ -1094,12 +1096,14 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         });
 
     if let Some(id) = remove_ch {
+        app.push_undo_labeled(tr("Remover canal"));
         app.settings.audio_mixer.channels.retain(|c| c.id != id);
         dirty = true;
     }
     if let Some(id) = open_filters {
         app.filter_channel_id = Some(id);
     }
+    app.commit_audio_undo(&audio_before);
     if dirty {
         app.persist_audio();
     }
@@ -1109,6 +1113,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
     let prism = ctx.prism_theme();
     let mut open = true;
     let mut dirty = false;
+    let audio_before = app.settings.audio_mixer.channels.clone();
 
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         open = false;
@@ -1472,6 +1477,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
             );
         });
 
+    app.commit_audio_undo(&audio_before);
     if dirty {
         app.persist_audio();
     }

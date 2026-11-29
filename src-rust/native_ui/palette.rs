@@ -30,6 +30,7 @@ pub enum PaletteAction {
     Transition,
     TogglePolarity,
     Undo,
+    Redo,
     OpenProjector(ProjectorKind),
     OpenStats,
     OpenAudioAdvanced,

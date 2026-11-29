@@ -355,7 +355,7 @@ fn switch_library(app: &mut PrismCastNativeApp, target: LibraryTarget, id: &str,
     let (method, message) = match target {
         LibraryTarget::Profile => ("profiles_switch", format!("{}: {name}", tr("Perfil ativo"))),
         LibraryTarget::Collection => {
-            app.undo_stack.clear();
+            app.undo_history.clear();
             app.selected_item_id = None;
             app.selection_ids.clear();
             (
