@@ -226,6 +226,10 @@ pub struct DestinationStatus {
     pub bytes_sent: u64,
     pub bitrate_kbps: u32,
     pub error: Option<String>,
+    /// Tentativa de reconexão em curso (0 = nenhuma).
+    pub reconnect_attempt: u32,
+    /// Máximo de tentativas de reconexão (0 = sem limite).
+    pub reconnect_max_retries: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -264,6 +268,10 @@ pub struct MultistreamTargetStatus {
     pub uptimeSec: u64,
     pub bytesSent: u64,
     pub lastError: Option<String>,
+    /// Tentativa de reconexão em curso (0 = nenhuma).
+    pub reconnectAttempt: u32,
+    /// Máximo de tentativas de reconexão (0 = sem limite).
+    pub reconnectMaxRetries: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -158,6 +158,11 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                                 }
                                 platform_mark(ui, dest.platform);
                                 ui.label(theme::text(ui, &dest.name, 15.0, FontWeight::Semibold, prism.palette.text_primary));
+                                if dest.platform == PlatformId::Custom {
+                                    if let Some(proto) = crate::multistream::destination_protocol_badge(&dest.server) {
+                                        ui.add(GlassBadge::new(proto).variant(BadgeVariant::Neutral));
+                                    }
+                                }
                                 ui.add_space(6.0);
                                 let mut orient_idx = usize::from(dest.orientation == CanvasOrientation::Vertical);
                                 if ui

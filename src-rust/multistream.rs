@@ -3,7 +3,7 @@ use crate::encoder::{av_encoder_args, needs_vaapi_device, probe_available_encode
 use crate::protocol::{
     AbrDestinationTelemetry, CanvasOrientation, Destination, DestinationStatus,
     DynamicBitrateSettings, EncoderSettings, MultistreamEngineStatus, MultistreamStatus,
-    MultistreamTarget, MultistreamTargetStatus,
+    MultistreamTarget, MultistreamTargetStatus, NetworkSettings,
 };
 use crate::rtmp_publisher::{
     FlvDemuxer, FlvTag, PersistentRtmpSession, TimestampRebaser, FLV_TAG_SCRIPT_DATA, FLV_TAG_VIDEO,
@@ -27,7 +27,9 @@ const FLV_TAG_QUEUE_CAP: usize = 128;
 const STDERR_RING_CAP: usize = 60;
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const STOP_GRACE: Duration = Duration::from_millis(1500);
-const RECONNECT_BACKOFF_SECS: [u64; 5] = [1, 2, 4, 8, 15];
+/// Teto de memória do atraso da transmissão. Acima disso as tags mais antigas saem antes do tempo.
+const STREAM_DELAY_CAP_BYTES: usize = 1024 * 1024 * 1024;
+const MUXER_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_CANVAS_H: (u32, u32) = (1920, 1080);
 const DEFAULT_CANVAS_V: (u32, u32) = (1080, 1920);
 
@@ -74,6 +76,171 @@ pub fn validate_and_build_rtmp_endpoint(server: &str, key: &str) -> Result<Strin
     let full = format!("{clean_base}/{clean_key}");
     Url::parse(&full).map_err(|e| format!("Endpoint RTMP inválido: {e}"))?;
     Ok(full)
+}
+
+/// Protocolo de entrega de um destino. RTMP/RTMPS usa o FLV (com `tee` entre destinos iguais);
+/// SRT e WHIP têm saída própria.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OutputProtocol {
+    Rtmp,
+    Srt,
+    Whip,
+}
+
+impl OutputProtocol {
+    pub fn label(self) -> &'static str {
+        match self {
+            OutputProtocol::Rtmp => "RTMP",
+            OutputProtocol::Srt => "SRT",
+            OutputProtocol::Whip => "WHIP",
+        }
+    }
+}
+
+/// Endpoint validado e pronto para o FFmpeg.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltEndpoint {
+    pub protocol: OutputProtocol,
+    /// URL de destino. No SRT a chave vai como `streamid` (já codificada).
+    pub url: String,
+    /// Token de autorização (WHIP). Fica fora da URL para não aparecer em logs de endpoint.
+    pub token: Option<String>,
+}
+
+/// Escolhe o protocolo pelo esquema do servidor. Desconhecido cai em RTMP, que valida o próprio esquema.
+pub fn output_protocol_for_server(server: &str) -> OutputProtocol {
+    let lower = server.trim().to_ascii_lowercase();
+    if lower.starts_with("srt://") {
+        OutputProtocol::Srt
+    } else if lower.starts_with("whip://")
+        || lower.starts_with("whips://")
+        || lower.starts_with("https://")
+        || lower.starts_with("http://")
+    {
+        OutputProtocol::Whip
+    } else {
+        OutputProtocol::Rtmp
+    }
+}
+
+/// Só RTMP exige chave na URL; SRT e WHIP podem funcionar sem ela.
+pub fn key_required(server: &str) -> bool {
+    output_protocol_for_server(server) == OutputProtocol::Rtmp
+}
+
+/// Rótulo curto do protocolo para a UI (badge), ou `None` para RTMP.
+pub fn destination_protocol_badge(server: &str) -> Option<&'static str> {
+    match output_protocol_for_server(server) {
+        OutputProtocol::Rtmp => None,
+        other => Some(other.label()),
+    }
+}
+
+/// Valida e monta o endpoint de qualquer destino suportado, conforme o esquema do servidor:
+/// `rtmp(s)://` (chave na URL), `srt://host:porta` (chave vira `streamid`) ou
+/// `whip(s)://` / `https://` (endpoint WHIP; a chave é o token de autorização).
+/// Erros passam por [`redact_secrets`] para nunca expor a chave.
+pub fn build_endpoint(server: &str, key: &str) -> Result<BuiltEndpoint, String> {
+    let key_clean = key.trim();
+    let result = match output_protocol_for_server(server) {
+        OutputProtocol::Rtmp => {
+            validate_and_build_rtmp_endpoint(server, key).map(|url| BuiltEndpoint {
+                protocol: OutputProtocol::Rtmp,
+                url,
+                token: None,
+            })
+        }
+        OutputProtocol::Srt => build_srt_endpoint(server, key_clean),
+        OutputProtocol::Whip => build_whip_endpoint(server, key_clean),
+    };
+    result.map_err(|e| redact_secrets(&e, &[key_clean]))
+}
+
+/// Rejeita espaços, quebras de linha e prefixos `-` (que virariam flags do FFmpeg).
+fn check_endpoint_chars(server: &str, key: &str) -> Result<(), String> {
+    if server.is_empty() {
+        return Err("Endereço do servidor não informado.".to_string());
+    }
+    if server.starts_with('-') || key.starts_with('-') {
+        return Err("URL ou chave inválida (prefixo '-' não permitido).".to_string());
+    }
+    if server.chars().any(char::is_whitespace) || key.chars().any(char::is_whitespace) {
+        return Err("URL ou chave não pode conter espaços ou quebras de linha.".to_string());
+    }
+    Ok(())
+}
+
+fn build_srt_endpoint(server: &str, key: &str) -> Result<BuiltEndpoint, String> {
+    check_endpoint_chars(server, key)?;
+    let mut url = Url::parse(server).map_err(|e| format!("URL SRT inválida: {e}"))?;
+    if url.host_str().map(str::is_empty).unwrap_or(true) {
+        return Err("URL SRT sem host válido.".to_string());
+    }
+    if url.port().is_none() {
+        return Err("URL SRT precisa de porta, por exemplo srt://servidor:9000.".to_string());
+    }
+    if !key.is_empty() {
+        if url.query_pairs().any(|(k, _)| k == "streamid") {
+            return Err(
+                "Informe a chave no campo de chave ou o streamid na URL, não os dois.".to_string(),
+            );
+        }
+        url.query_pairs_mut().append_pair("streamid", key);
+    }
+    Ok(BuiltEndpoint {
+        protocol: OutputProtocol::Srt,
+        url: url.to_string(),
+        token: None,
+    })
+}
+
+fn build_whip_endpoint(server: &str, token: &str) -> Result<BuiltEndpoint, String> {
+    check_endpoint_chars(server, token)?;
+    let lower = server.to_ascii_lowercase();
+    let https = if lower.starts_with("whip://") {
+        format!("https://{}", &server["whip://".len()..])
+    } else if lower.starts_with("whips://") {
+        format!("https://{}", &server["whips://".len()..])
+    } else if lower.starts_with("http://") {
+        return Err("WHIP exige HTTPS: use https:// ou whip://.".to_string());
+    } else {
+        server.to_string()
+    };
+    let url = Url::parse(&https).map_err(|e| format!("URL WHIP inválida: {e}"))?;
+    if url.host_str().map(str::is_empty).unwrap_or(true) {
+        return Err("URL WHIP sem host válido.".to_string());
+    }
+    Ok(BuiltEndpoint {
+        protocol: OutputProtocol::Whip,
+        url: url.to_string(),
+        token: (!token.is_empty()).then(|| token.to_string()),
+    })
+}
+
+/// Confere se a lista de `ffmpeg -muxers` contém o muxer `name` (coluna logo após os flags).
+pub fn muxer_list_contains(listing: &str, name: &str) -> bool {
+    listing.lines().any(|line| {
+        let mut cols = line.split_whitespace();
+        matches!((cols.next(), cols.next()), (Some(flags), Some(n)) if flags.contains('E') && n == name)
+    })
+}
+
+/// Pergunta ao FFmpeg local se ele tem o muxer `name` (ex.: `whip`, presente a partir do 7.1).
+pub(crate) async fn ffmpeg_lists_muxer(bin: &str, name: &str) -> bool {
+    let mut cmd = Command::new(bin);
+    cmd.args(["-hide_banner", "-muxers"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    configure_no_window(&mut cmd);
+    let Ok(child) = cmd.spawn() else {
+        return false;
+    };
+    match tokio::time::timeout(MUXER_PROBE_TIMEOUT, child.wait_with_output()).await {
+        Ok(Ok(out)) => muxer_list_contains(&String::from_utf8_lossy(&out.stdout), name),
+        _ => false,
+    }
 }
 
 /// Redaciona todas as stream keys conhecidas de mensagens de log/erro antes de expor na UI.
@@ -393,6 +560,26 @@ fn append_video_and_audio_encoder_args(
     args.extend(av_encoder_args(settings, encoder, fps_clamped, kbps));
 }
 
+/// Destino de saída que não é RTMP (SRT ou WHIP). Cada um tem o próprio processo FFmpeg,
+/// porque não cabe no muxer `tee`/FLV compartilhado pelos destinos RTMP.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtocolOutput {
+    pub protocol: OutputProtocol,
+    pub url: String,
+    /// Token de autorização (WHIP), enviado por `-authorization`.
+    pub token: Option<String>,
+}
+
+/// Como a saída do FFmpeg é entregue: ao `tee`/FLV dos destinos RTMP ou a um destino próprio (SRT/WHIP).
+#[derive(Debug, Clone, Copy)]
+enum OutputTail<'a> {
+    Rtmp {
+        flv_stdout: bool,
+        endpoints: &'a [String],
+    },
+    Protocol(&'a ProtocolOutput),
+}
+
 fn append_rtmp_or_flv_output_args(args: &mut Vec<String>, flv_stdout: bool, endpoints: &[String]) {
     if flv_stdout {
         args.extend([
@@ -422,14 +609,40 @@ fn append_rtmp_or_flv_output_args(args: &mut Vec<String>, flv_stdout: bool, endp
     }
 }
 
-/// Monta os argumentos FFmpeg para um grupo de destinos com mesma orientação e mesmo bitrate.
-/// Quando há 2+ destinos no mesmo grupo, usa o muxer `tee` para evitar codificação H.264/AAC duplicada.
-pub fn build_ffmpeg_args(
+/// Anexa a saída final. Para SRT usa MPEG-TS; para WHIP troca o áudio para Opus (exigido pelo
+/// muxer `whip`) e passa o token por `-authorization`.
+fn append_output_tail(args: &mut Vec<String>, tail: OutputTail<'_>) {
+    match tail {
+        OutputTail::Rtmp {
+            flv_stdout,
+            endpoints,
+        } => append_rtmp_or_flv_output_args(args, flv_stdout, endpoints),
+        OutputTail::Protocol(out) => match out.protocol {
+            OutputProtocol::Rtmp | OutputProtocol::Srt => {
+                args.extend(["-f".to_string(), "mpegts".to_string(), out.url.clone()]);
+            }
+            OutputProtocol::Whip => {
+                for i in 0..args.len().saturating_sub(1) {
+                    if args[i] == "-c:a" && args[i + 1] == "aac" {
+                        args[i + 1] = "libopus".to_string();
+                    }
+                }
+                if let Some(token) = &out.token {
+                    args.extend(["-authorization".to_string(), token.clone()]);
+                }
+                args.extend(["-f".to_string(), "whip".to_string(), out.url.clone()]);
+            }
+        },
+    }
+}
+
+/// Cabeçalho e entrada WebM (`pipe:0`) comuns aos modos de chunks. Termina antes da saída.
+fn build_webm_input_args(
     encoder: &str,
     settings: &EncoderSettings,
-    endpoints: &[String],
     fps: u32,
     bitrate_kbps: u32,
+    tail: OutputTail<'_>,
 ) -> Vec<String> {
     let kbps = bitrate_kbps.clamp(500, 25_000);
     let fps_clamped = fps.clamp(15, 60);
@@ -465,8 +678,46 @@ pub fn build_ffmpeg_args(
     ]);
 
     append_video_and_audio_encoder_args(&mut args, encoder, settings, fps_clamped, kbps);
-    append_rtmp_or_flv_output_args(&mut args, false, endpoints);
+    append_output_tail(&mut args, tail);
     args
+}
+
+/// Monta os argumentos FFmpeg para um grupo de destinos com mesma orientação e mesmo bitrate.
+/// Quando há 2+ destinos no mesmo grupo, usa o muxer `tee` para evitar codificação H.264/AAC duplicada.
+pub fn build_ffmpeg_args(
+    encoder: &str,
+    settings: &EncoderSettings,
+    endpoints: &[String],
+    fps: u32,
+    bitrate_kbps: u32,
+) -> Vec<String> {
+    build_webm_input_args(
+        encoder,
+        settings,
+        fps,
+        bitrate_kbps,
+        OutputTail::Rtmp {
+            flv_stdout: false,
+            endpoints,
+        },
+    )
+}
+
+/// Monta argumentos FFmpeg para um destino SRT ou WHIP (uma saída por processo).
+pub fn build_ffmpeg_protocol_args(
+    encoder: &str,
+    settings: &EncoderSettings,
+    fps: u32,
+    bitrate_kbps: u32,
+    output: &ProtocolOutput,
+) -> Vec<String> {
+    build_webm_input_args(
+        encoder,
+        settings,
+        fps,
+        bitrate_kbps,
+        OutputTail::Protocol(output),
+    )
 }
 
 /// Monta argumentos FFmpeg para o modo **Zero-Disconnect ABR**:
@@ -478,49 +729,21 @@ pub fn build_ffmpeg_flv_pipe_args(
     fps: u32,
     bitrate_kbps: u32,
 ) -> Vec<String> {
-    let kbps = bitrate_kbps.clamp(500, 25_000);
-    let fps_clamped = fps.clamp(15, 60);
-
-    let mut args = vec![
-        "-hide_banner".to_string(),
-        "-loglevel".to_string(),
-        "warning".to_string(),
-        "-progress".to_string(),
-        "pipe:2".to_string(),
-        "-probesize".to_string(),
-        "2M".to_string(),
-        "-analyzeduration".to_string(),
-        "1000000".to_string(),
-        "-fflags".to_string(),
-        "+genpts".to_string(),
-    ];
-
-    if needs_vaapi_device(settings, encoder) {
-        args.extend([
-            "-vaapi_device".to_string(),
-            "/dev/dri/renderD128".to_string(),
-        ]);
-    }
-
-    args.extend([
-        "-i".to_string(),
-        "pipe:0".to_string(),
-        "-map".to_string(),
-        "0:v:0".to_string(),
-        "-map".to_string(),
-        "0:a:0?".to_string(),
-    ]);
-
-    append_video_and_audio_encoder_args(&mut args, encoder, settings, fps_clamped, kbps);
-    append_rtmp_or_flv_output_args(&mut args, true, &[]);
-    args
+    build_webm_input_args(
+        encoder,
+        settings,
+        fps,
+        bitrate_kbps,
+        OutputTail::Rtmp {
+            flv_stdout: true,
+            endpoints: &[],
+        },
+    )
 }
 
-/// Monta argumentos FFmpeg para o modo **Nativo (Raw BGRA + PCM f32le 48kHz estéreo)**:
-/// alimenta frames crus do compositor GPU/CPU diretamente em `pipe:0` e áudio PCM via socket
-/// loopback/pipe (`audio_input`), dispensando completamente `MediaRecorder` do WebView.
+/// Entrada de vídeo BGRA cru + áudio (PCM ou `anullsrc`). Termina antes da saída.
 #[allow(clippy::too_many_arguments)]
-pub fn build_ffmpeg_native_args(
+fn build_native_input_args(
     encoder: &str,
     settings: &EncoderSettings,
     width: u32,
@@ -528,8 +751,7 @@ pub fn build_ffmpeg_native_args(
     fps: u32,
     bitrate_kbps: u32,
     audio_input: Option<&str>,
-    flv_stdout: bool,
-    endpoints: &[String],
+    tail: OutputTail<'_>,
 ) -> Vec<String> {
     let w = width.clamp(160, 7680) & !1;
     let h = height.clamp(160, 4320) & !1;
@@ -600,8 +822,38 @@ pub fn build_ffmpeg_native_args(
     ]);
 
     append_video_and_audio_encoder_args(&mut args, encoder, settings, fps_clamped, kbps);
-    append_rtmp_or_flv_output_args(&mut args, flv_stdout, endpoints);
+    append_output_tail(&mut args, tail);
     args
+}
+
+/// Monta argumentos FFmpeg para o modo **Nativo (Raw BGRA + PCM f32le 48kHz estéreo)**:
+/// alimenta frames crus do compositor GPU/CPU diretamente em `pipe:0` e áudio PCM via socket
+/// loopback/pipe (`audio_input`), dispensando completamente `MediaRecorder` do WebView.
+#[allow(clippy::too_many_arguments)]
+pub fn build_ffmpeg_native_args(
+    encoder: &str,
+    settings: &EncoderSettings,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_kbps: u32,
+    audio_input: Option<&str>,
+    flv_stdout: bool,
+    endpoints: &[String],
+) -> Vec<String> {
+    build_native_input_args(
+        encoder,
+        settings,
+        width,
+        height,
+        fps,
+        bitrate_kbps,
+        audio_input,
+        OutputTail::Rtmp {
+            flv_stdout,
+            endpoints,
+        },
+    )
 }
 
 /// Métricas extraídas das linhas `-progress pipe:2` do FFmpeg.
@@ -682,6 +934,10 @@ fn explain_ffmpeg_error(log: &VecDeque<String>, names: &str, rtmp_urls: &[String
             "Não deu para alcançar o servidor de {names}. Confira a internet e o endereço do servidor."
         );
     }
+    if lower.contains("protocol not found") && rtmp_urls.iter().any(|u| u.starts_with("srt://")) {
+        return "Este FFmpeg não tem suporte a SRT (libsrt). Instale uma versão \"full\" do FFmpeg."
+            .to_string();
+    }
     if (lower.contains("protocol not found") || lower.contains("rtmps"))
         && rtmp_urls.iter().any(|u| u.starts_with("rtmps://"))
     {
@@ -693,6 +949,156 @@ fn explain_ffmpeg_error(log: &VecDeque<String>, names: &str, rtmp_urls: &[String
         .find(|l| !l.trim().is_empty())
         .map(|l| format!("FFmpeg: {}", l.trim()))
         .unwrap_or_else(|| format!("A transmissão para {names} parou."))
+}
+
+/// Política de reconexão de um grupo, derivada de [`NetworkSettings`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReconnectPolicy {
+    pub enabled: bool,
+    /// Espera entre uma tentativa e a próxima.
+    pub delay: Duration,
+    /// Máximo de tentativas após a queda (0 = sem limite).
+    pub max_retries: u32,
+}
+
+impl ReconnectPolicy {
+    pub fn from_settings(net: &NetworkSettings) -> Self {
+        Self {
+            enabled: net.reconnect_enabled,
+            delay: Duration::from_secs(u64::from(net.reconnect_delay_sec.max(1))),
+            max_retries: net.reconnect_max_retries,
+        }
+    }
+}
+
+/// Decisão após uma falha do grupo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReconnectDecision {
+    /// Tenta de novo depois de `delay`; `attempt` é o número da tentativa (1-based).
+    Retry { attempt: u32, delay: Duration },
+    /// Desiste: a transmissão do grupo vira erro. `attempts` são as tentativas de reconexão feitas.
+    GiveUp { attempts: u32 },
+}
+
+/// Máquina de decisão pura. `failures` é o número de falhas seguidas desde a última vez em que o
+/// grupo esteve no ar (contando a falha atual). Cada falha gera uma tentativa de reconexão
+/// até `max_retries`; a seguinte desiste. Com reconexão desligada, a primeira falha já desiste.
+pub fn reconnect_decision(policy: &ReconnectPolicy, failures: u32) -> ReconnectDecision {
+    if !policy.enabled {
+        return ReconnectDecision::GiveUp { attempts: 0 };
+    }
+    if policy.max_retries > 0 && failures > policy.max_retries {
+        return ReconnectDecision::GiveUp {
+            attempts: policy.max_retries,
+        };
+    }
+    ReconnectDecision::Retry {
+        attempt: failures,
+        delay: policy.delay,
+    }
+}
+
+/// Texto de estado para "reconectando" (exibido na UI).
+pub fn reconnect_label(attempt: u32, max_retries: u32) -> String {
+    if max_retries == 0 {
+        format!("Reconectando (tentativa {attempt}, sem limite)…")
+    } else {
+        format!("Reconectando (tentativa {attempt} de {max_retries})…")
+    }
+}
+
+/// Fila de atraso da transmissão: segura itens por `delay` e os libera na mesma ordem em que
+/// chegaram. Recebe o relógio como parâmetro, então é testável sem esperar tempo real.
+///
+/// Limite de memória: quando os bytes em espera passam de `cap_bytes`, as entradas mais antigas
+/// saem antes da hora (o atraso encurta, a ordem é preservada) e um aviso é registrado uma vez.
+#[derive(Debug)]
+pub struct DelayQueue<T> {
+    delay: Duration,
+    cap_bytes: usize,
+    items: VecDeque<(Instant, usize, T)>,
+    bytes: usize,
+    cap_warned: bool,
+}
+
+impl<T> DelayQueue<T> {
+    pub fn new(delay: Duration, cap_bytes: usize) -> Self {
+        Self {
+            delay,
+            cap_bytes,
+            items: VecDeque::new(),
+            bytes: 0,
+            cap_warned: false,
+        }
+    }
+
+    pub fn delay(&self) -> Duration {
+        self.delay
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn buffered_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Enfileira `item` (de `size` bytes) recebido em `now`. Devolve os itens que estouraram o
+    /// limite de memória e precisam sair antes da hora, na ordem em que devem ser enviados.
+    pub fn push(&mut self, now: Instant, item: T, size: usize) -> Vec<T> {
+        self.items.push_back((now, size, item));
+        self.bytes = self.bytes.saturating_add(size);
+        let mut early = Vec::new();
+        while self.bytes > self.cap_bytes && self.items.len() > 1 {
+            if let Some((_, sz, it)) = self.items.pop_front() {
+                self.bytes = self.bytes.saturating_sub(sz);
+                early.push(it);
+            }
+        }
+        if !early.is_empty() && !self.cap_warned {
+            self.cap_warned = true;
+            log::warn!(
+                "[multistream] atraso da transmissão passou de {} MiB em memória; liberando tags antes do tempo configurado",
+                self.cap_bytes / (1024 * 1024)
+            );
+        }
+        early
+    }
+
+    /// Tira o item mais antigo se ele já venceu o atraso em `now`.
+    pub fn pop_ready(&mut self, now: Instant) -> Option<T> {
+        match self.items.front() {
+            Some((t, _, _)) if *t + self.delay <= now => {}
+            _ => return None,
+        }
+        let (_, sz, it) = self.items.pop_front()?;
+        self.bytes = self.bytes.saturating_sub(sz);
+        Some(it)
+    }
+
+    /// Instante em que o item mais antigo fica pronto para sair.
+    pub fn next_release(&self) -> Option<Instant> {
+        self.items.front().map(|(t, _, _)| *t + self.delay)
+    }
+
+    /// Esvazia a fila inteira, na ordem de chegada (usado ao trocar de encoder).
+    pub fn drain_all(&mut self) -> Vec<T> {
+        self.bytes = 0;
+        self.items.drain(..).map(|(_, _, it)| it).collect()
+    }
+}
+
+/// Espera até `at` (ou para sempre, se não há item pendente). Usado como braço de `select!`.
+async fn sleep_until_opt(at: Option<Instant>) {
+    match at {
+        Some(t) => tokio::time::sleep_until(tokio::time::Instant::from_std(t)).await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Modo de alimentação de mídia do pipeline `MultistreamEngine`.
@@ -717,6 +1123,10 @@ struct GroupRuntimeState {
     progress: FfmpegProgress,
     abr: AbrDestinationTelemetry,
     error: Option<String>,
+    /// Tentativa de reconexão em curso (0 = conectado ou sem reconexão pendente).
+    reconnect_attempt: u32,
+    /// Máximo de tentativas configurado (0 = sem limite).
+    reconnect_max: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -726,8 +1136,20 @@ struct ResolvedTarget {
     provider: crate::protocol::StreamProvider,
     orientation: CanvasOrientation,
     bitrate_kbps: u32,
+    protocol: OutputProtocol,
     endpoint: String,
+    token: Option<String>,
     secret: String,
+}
+
+/// Opções de um grupo que não mudam durante a transmissão, fixadas no início.
+#[derive(Debug, Clone)]
+struct GroupOptions {
+    reconnect: ReconnectPolicy,
+    /// Atraso proposital aplicado só no caminho de publicação Zero-Disconnect (RTMP persistente).
+    stream_delay: Duration,
+    /// Saída própria (SRT/WHIP). `None` para grupos RTMP, que usam `tee`/FLV.
+    protocol_output: Option<ProtocolOutput>,
 }
 
 struct PipelineGroup {
@@ -768,6 +1190,8 @@ pub struct MultistreamEngine {
     targets: Vec<ResolvedTarget>,
     failed: HashMap<String, String>,
     init_segments: [Option<Vec<u8>>; 2],
+    /// Rede (reconexão e atraso). Valem a partir da próxima transmissão iniciada.
+    network: NetworkSettings,
 }
 
 impl MultistreamEngine {
@@ -787,6 +1211,7 @@ impl MultistreamEngine {
             targets: Vec::new(),
             failed: HashMap::new(),
             init_segments: [None, None],
+            network: NetworkSettings::default(),
         }
     }
 
@@ -840,6 +1265,16 @@ impl MultistreamEngine {
         let found = probe_available_encoders(&bin).await;
         self.store_available_encoders(&bin, found.clone());
         found
+    }
+
+    /// Configura reconexão automática e atraso da transmissão. Vale na próxima transmissão iniciada.
+    pub fn set_network_settings(&mut self, mut settings: NetworkSettings) {
+        settings.normalize();
+        self.network = settings;
+    }
+
+    pub fn network_settings(&self) -> &NetworkSettings {
+        &self.network
     }
 
     /// Configura a política de Bitrate Dinâmico (ABR) e propaga alterações ao vivo aos grupos ativos.
@@ -942,7 +1377,7 @@ impl MultistreamEngine {
                 continue;
             }
             let key = key_opt.as_deref().unwrap_or("").trim();
-            if key.is_empty() {
+            if key.is_empty() && key_required(&dest.server) {
                 pre_failed.insert(
                     dest.id.clone(),
                     format!("{} está sem chave de transmissão.", dest.name),
@@ -1013,17 +1448,35 @@ impl MultistreamEngine {
             );
         }
 
+        let bin = resolve_ffmpeg_bin(self.ffmpeg_path.as_deref());
+        // Muxer `whip` só existe no FFmpeg 7.1+. Checado uma vez, e só se algum destino usa WHIP.
+        let has_whip = enabled
+            .iter()
+            .any(|t| output_protocol_for_server(&t.rtmpUrl) == OutputProtocol::Whip);
+        let whip_muxer = !has_whip || ffmpeg_lists_muxer(&bin, "whip").await;
+
         let mut resolved = Vec::new();
         for t in enabled {
-            match validate_and_build_rtmp_endpoint(&t.rtmpUrl, &t.streamKey) {
-                Ok(endpoint) => {
+            match build_endpoint(&t.rtmpUrl, &t.streamKey) {
+                Ok(built) if built.protocol == OutputProtocol::Whip && !whip_muxer => {
+                    pre_failed.insert(
+                        t.id,
+                        format!(
+                            "{}: Este FFmpeg não suporta WHIP; atualize para a versão 7.1 ou mais nova.",
+                            t.name
+                        ),
+                    );
+                }
+                Ok(built) => {
                     resolved.push(ResolvedTarget {
                         id: t.id,
                         name: t.name,
                         provider: t.provider,
                         orientation: t.orientation,
                         bitrate_kbps: t.bitrateKbps.clamp(1000, 20_000),
-                        endpoint,
+                        protocol: built.protocol,
+                        endpoint: built.url,
+                        token: built.token,
                         secret: t.streamKey.trim().to_string(),
                     });
                 }
@@ -1048,24 +1501,31 @@ impl MultistreamEngine {
             return Err(first_err);
         }
 
-        // Agrupa por (orientação, bitrate_kbps) para usar `tee` sem re-encode duplicado.
-        let mut grouped: BTreeMap<(u8, u32), Vec<ResolvedTarget>> = BTreeMap::new();
-        for t in resolved {
+        // Agrupa por (orientação, bitrate) para usar `tee` sem re-encode duplicado. Destinos
+        // SRT/WHIP ficam sozinhos no grupo (slot único), pois não cabem no `tee` FLV.
+        let mut grouped: BTreeMap<(u8, u32, usize), Vec<ResolvedTarget>> = BTreeMap::new();
+        for (idx, t) in resolved.into_iter().enumerate() {
             let ori_key = match t.orientation {
                 CanvasOrientation::Horizontal => 0u8,
                 CanvasOrientation::Vertical => 1u8,
             };
+            let slot = if t.protocol == OutputProtocol::Rtmp {
+                0
+            } else {
+                idx + 1
+            };
             grouped
-                .entry((ori_key, t.bitrate_kbps))
+                .entry((ori_key, t.bitrate_kbps, slot))
                 .or_default()
                 .push(t);
         }
 
-        let bin = resolve_ffmpeg_bin(self.ffmpeg_path.as_deref());
         let encoder = self.encoder.clone();
         let encoder_settings = self.encoder_settings.clone();
+        let reconnect = ReconnectPolicy::from_settings(&self.network);
+        let stream_delay = Duration::from_secs(u64::from(self.network.stream_delay_sec));
 
-        for ((ori_key, bitrate_kbps), group_targets) in grouped {
+        for ((ori_key, bitrate_kbps, _), group_targets) in grouped {
             let orientation = if ori_key == 0 {
                 CanvasOrientation::Horizontal
             } else {
@@ -1097,7 +1557,21 @@ impl MultistreamEngine {
                 progress: FfmpegProgress::default(),
                 abr: initial_abr,
                 error: None,
+                reconnect_attempt: 0,
+                reconnect_max: reconnect.max_retries,
             }));
+            let options = GroupOptions {
+                reconnect,
+                stream_delay,
+                protocol_output: group_targets
+                    .first()
+                    .filter(|t| t.protocol != OutputProtocol::Rtmp)
+                    .map(|t| ProtocolOutput {
+                        protocol: t.protocol,
+                        url: t.endpoint.clone(),
+                        token: t.token.clone(),
+                    }),
+            };
 
             let (tx, rx) = mpsc::channel::<Vec<u8>>(CHUNK_QUEUE_CAP);
             let (audio_tx, audio_rx) = if self.input_mode == MultistreamInputMode::NativeRaw {
@@ -1118,6 +1592,7 @@ impl MultistreamEngine {
                 canvas_size,
                 self.input_mode,
                 group_targets,
+                options,
                 runtime.clone(),
                 rx,
                 audio_rx,
@@ -1312,6 +1787,8 @@ impl MultistreamEngine {
                             bytes_sent: rt.bytes_sent,
                             bitrate_kbps: rt.progress.bitrate_kbps,
                             error: rt.error.clone(),
+                            reconnect_attempt: rt.reconnect_attempt,
+                            reconnect_max_retries: rt.reconnect_max,
                         },
                     );
                 }
@@ -1328,6 +1805,8 @@ impl MultistreamEngine {
                     bytes_sent: 0,
                     bitrate_kbps: 0,
                     error: Some(err.clone()),
+                    reconnect_attempt: 0,
+                    reconnect_max_retries: 0,
                 });
         }
 
@@ -1380,6 +1859,8 @@ impl MultistreamEngine {
                 uptimeSec: ds.map(|d| d.uptime_sec).unwrap_or(0),
                 bytesSent: ds.map(|d| d.bytes_sent).unwrap_or(0),
                 lastError: ds.and_then(|d| d.error.clone()),
+                reconnectAttempt: ds.map(|d| d.reconnect_attempt).unwrap_or(0),
+                reconnectMaxRetries: ds.map(|d| d.reconnect_max_retries).unwrap_or(0),
             });
         }
 
@@ -1434,6 +1915,8 @@ struct SupervisorConfig {
     secrets: Vec<String>,
     names: String,
     primary_dest_id: String,
+    protocol_output: Option<ProtocolOutput>,
+    stream_delay: Duration,
 }
 
 enum PersistentCycleOutcome {
@@ -1555,6 +2038,94 @@ fn sync_abr_runtime(
     }
 }
 
+/// Envia uma tag a todas as sessões RTMP vivas. Sessões que falham são fechadas e removidas.
+/// Devolve `Err` com o último erro quando não sobra nenhuma sessão.
+async fn fan_out_tag(
+    sessions: &mut Vec<(String, PersistentRtmpSession)>,
+    tag: &FlvTag,
+    runtime: &Arc<Mutex<GroupRuntimeState>>,
+    secret_refs: &[&str],
+    write_lat_max_ms: &mut f32,
+    bytes_sent: &mut u64,
+) -> Result<(), String> {
+    let mut dead_indices = Vec::new();
+    let mut last_send_err = String::new();
+    for (idx, (_, session)) in sessions.iter_mut().enumerate() {
+        let bytes_before = session.bytes_sent();
+        match session.send_flv_tag(tag).await {
+            Ok(write_dur) => {
+                let lat_ms = write_dur.as_secs_f32() * 1000.0;
+                if lat_ms > *write_lat_max_ms {
+                    *write_lat_max_ms = lat_ms;
+                }
+                let delta = session.bytes_sent().saturating_sub(bytes_before);
+                *bytes_sent = bytes_sent.saturating_add(delta);
+                if let Ok(mut rt) = runtime.lock() {
+                    rt.bytes_sent = rt.bytes_sent.saturating_add(delta);
+                }
+            }
+            Err(err) => {
+                last_send_err = redact_secrets(&err, secret_refs);
+                dead_indices.push(idx);
+            }
+        }
+    }
+
+    for idx in dead_indices.into_iter().rev() {
+        let (dead_id, mut dead_session) = sessions.remove(idx);
+        log::warn!("[rtmp_publisher] sessão persistente encerrada ({dead_id}): {last_send_err}");
+        dead_session.close().await;
+    }
+
+    if sessions.is_empty() {
+        Err(last_send_err)
+    } else {
+        Ok(())
+    }
+}
+
+/// Registra a queda de um grupo e decide o próximo passo pela política de reconexão.
+/// Devolve `true` quando vai tentar de novo (com `pending` com a espera) e `false` quando desiste.
+fn register_failure(
+    failures: &mut u32,
+    reason: String,
+    policy: &ReconnectPolicy,
+    runtime: &Arc<Mutex<GroupRuntimeState>>,
+    pending: &mut Option<Duration>,
+) -> bool {
+    *failures = failures.saturating_add(1);
+    let decision = reconnect_decision(policy, *failures);
+    match decision {
+        ReconnectDecision::Retry { attempt, delay } => {
+            log::info!(
+                "[multistream] queda ({reason}); reconectando em {}s (tentativa {attempt})",
+                delay.as_secs()
+            );
+            *pending = Some(delay);
+            if let Ok(mut rt) = runtime.lock() {
+                rt.error = Some(reason);
+                rt.state = "reconnecting".to_string();
+                rt.reconnect_attempt = attempt;
+            }
+            true
+        }
+        ReconnectDecision::GiveUp { attempts } => {
+            *pending = None;
+            let message = if attempts > 0 {
+                format!("{reason} Desistimos após {attempts} tentativas de reconexão.")
+            } else {
+                reason
+            };
+            if let Ok(mut rt) = runtime.lock() {
+                rt.error = Some(message);
+                rt.state = "error".to_string();
+                rt.reconnect_attempt = 0;
+            }
+            false
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_persistent_rtmp_group(
     cfg: &SupervisorConfig,
@@ -1567,6 +2138,7 @@ async fn run_persistent_rtmp_group(
     abr_rx: &mut watch::Receiver<DynamicBitrateSettings>,
     stop_rx: &mut watch::Receiver<bool>,
     had_ever_published: &mut bool,
+    failures: &mut u32,
 ) -> PersistentGroupOutcome {
     let secret_refs: Vec<&str> = cfg.secrets.iter().map(String::as_str).collect();
     let mut sessions: Vec<(String, PersistentRtmpSession)> = Vec::new();
@@ -1618,14 +2190,23 @@ async fn run_persistent_rtmp_group(
     }
 
     *had_ever_published = true;
+    // Conectou de novo: a sequência de tentativas recomeça do zero.
+    *failures = 0;
     if let Ok(mut rt) = runtime.lock() {
         rt.state = "live".to_string();
         rt.error = None;
+        rt.reconnect_attempt = 0;
     }
     sync_abr_runtime(runtime, abr, &cfg.primary_dest_id, None);
 
     let mut rebaser = TimestampRebaser::new();
     let mut local_encoder_failures: usize = 0;
+    // Atraso proposital: tags de mídia esperam `stream_delay` antes de sair. Metadados e
+    // sequence headers saem na hora enquanto nenhuma mídia foi enviada, para a sessão iniciar.
+    let mut delay_queue: DelayQueue<FlvTag> =
+        DelayQueue::new(cfg.stream_delay, STREAM_DELAY_CAP_BYTES);
+    let delay_on = !cfg.stream_delay.is_zero();
+    let mut media_started = false;
 
     loop {
         if *stop_rx.borrow() {
@@ -1817,39 +2398,39 @@ async fn run_persistent_rtmp_group(
 
                             rebaser.rebase_tag(&mut tag);
 
-                            let mut dead_indices = Vec::new();
-                            let mut last_send_err = String::new();
-                            for (idx, (_, session)) in sessions.iter_mut().enumerate() {
-                                let bytes_before = session.bytes_sent();
-                                match session.send_flv_tag(&tag).await {
-                                    Ok(write_dur) => {
-                                        let lat_ms = write_dur.as_secs_f32() * 1000.0;
-                                        if lat_ms > interval_write_lat_max_ms {
-                                            interval_write_lat_max_ms = lat_ms;
-                                        }
-                                        let delta = session.bytes_sent().saturating_sub(bytes_before);
-                                        interval_bytes_sent = interval_bytes_sent.saturating_add(delta);
-                                        if let Ok(mut rt) = runtime.lock() {
-                                            rt.bytes_sent = rt.bytes_sent.saturating_add(delta);
-                                        }
-                                    }
-                                    Err(err) => {
-                                        last_send_err = redact_secrets(&err, &secret_refs);
-                                        dead_indices.push(idx);
-                                    }
+                            let outgoing: Vec<FlvTag> = if !delay_on
+                                || (!media_started
+                                    && (tag.is_sequence_header || tag.tag_type == FLV_TAG_SCRIPT_DATA))
+                            {
+                                vec![tag]
+                            } else {
+                                media_started = true;
+                                let size = tag.data.len();
+                                let mut due = delay_queue.push(Instant::now(), tag, size);
+                                while let Some(ready) = delay_queue.pop_ready(Instant::now()) {
+                                    due.push(ready);
+                                }
+                                due
+                            };
+
+                            let mut transport_err = None;
+                            for out_tag in &outgoing {
+                                if let Err(e) = fan_out_tag(
+                                    &mut sessions,
+                                    out_tag,
+                                    runtime,
+                                    &secret_refs,
+                                    &mut interval_write_lat_max_ms,
+                                    &mut interval_bytes_sent,
+                                )
+                                .await
+                                {
+                                    transport_err = Some(e);
+                                    break;
                                 }
                             }
-
-                            for idx in dead_indices.into_iter().rev() {
-                                let (dead_id, mut dead_session) = sessions.remove(idx);
-                                log::warn!(
-                                    "[rtmp_publisher] sessão persistente encerrada ({dead_id}): {last_send_err}"
-                                );
-                                dead_session.close().await;
-                            }
-
-                            if sessions.is_empty() {
-                                break PersistentCycleOutcome::TransportError(last_send_err);
+                            if let Some(e) = transport_err {
+                                break PersistentCycleOutcome::TransportError(e);
                             }
                         }
                         None => {
@@ -1859,6 +2440,31 @@ async fn run_persistent_rtmp_group(
                                 .unwrap_or_else(|_| "Encoder local encerrou inesperadamente.".to_string());
                             break PersistentCycleOutcome::EncoderFailed(friendly);
                         }
+                    }
+                }
+                _ = sleep_until_opt(delay_queue.next_release()), if delay_on && !delay_queue.is_empty() => {
+                    let mut due = Vec::new();
+                    while let Some(ready) = delay_queue.pop_ready(Instant::now()) {
+                        due.push(ready);
+                    }
+                    let mut transport_err = None;
+                    for out_tag in &due {
+                        if let Err(e) = fan_out_tag(
+                            &mut sessions,
+                            out_tag,
+                            runtime,
+                            &secret_refs,
+                            &mut interval_write_lat_max_ms,
+                            &mut interval_bytes_sent,
+                        )
+                        .await
+                        {
+                            transport_err = Some(e);
+                            break;
+                        }
+                    }
+                    if let Some(e) = transport_err {
+                        break PersistentCycleOutcome::TransportError(e);
                     }
                 }
                 _ = abr_tick.tick() => {
@@ -1929,6 +2535,29 @@ async fn run_persistent_rtmp_group(
             t.abort();
         }
 
+        // Troca de encoder (hot-swap) ou falha do local: o que já estava na fila de atraso
+        // sai agora, em ordem, para não criar um buraco na transmissão.
+        if matches!(
+            outcome,
+            PersistentCycleOutcome::HotSwap(_) | PersistentCycleOutcome::EncoderFailed(_)
+        ) {
+            for pending_tag in delay_queue.drain_all() {
+                if fan_out_tag(
+                    &mut sessions,
+                    &pending_tag,
+                    runtime,
+                    &secret_refs,
+                    &mut interval_write_lat_max_ms,
+                    &mut interval_bytes_sent,
+                )
+                .await
+                .is_err()
+                {
+                    break;
+                }
+            }
+        }
+
         match outcome {
             PersistentCycleOutcome::Stop => {
                 for (_, mut s) in sessions {
@@ -1975,21 +2604,28 @@ async fn run_classic_ffmpeg_cycle(
     audio_rx: &mut Option<mpsc::Receiver<Vec<u8>>>,
     abr_rx: &mut watch::Receiver<DynamicBitrateSettings>,
     stop_rx: &mut watch::Receiver<bool>,
-    attempt: &mut usize,
+    failures: &mut u32,
 ) -> ClassicCycleOutcome {
     let secret_refs: Vec<&str> = cfg.secrets.iter().map(String::as_str).collect();
     let (audio_addr, audio_pipe_tx, audio_bridge_task) =
         start_native_audio_bridge(cfg.input_mode).await;
 
+    let tail = match &cfg.protocol_output {
+        Some(out) => OutputTail::Protocol(out),
+        None => OutputTail::Rtmp {
+            flv_stdout: false,
+            endpoints: &cfg.endpoints,
+        },
+    };
     let args = match cfg.input_mode {
-        MultistreamInputMode::WebmChunks => build_ffmpeg_args(
+        MultistreamInputMode::WebmChunks => build_webm_input_args(
             &cfg.encoder,
             &cfg.encoder_settings,
-            &cfg.endpoints,
             cfg.fps,
             current_bitrate_kbps,
+            tail,
         ),
-        MultistreamInputMode::NativeRaw => build_ffmpeg_native_args(
+        MultistreamInputMode::NativeRaw => build_native_input_args(
             &cfg.encoder,
             &cfg.encoder_settings,
             cfg.canvas_size.0,
@@ -1997,8 +2633,7 @@ async fn run_classic_ffmpeg_cycle(
             cfg.fps,
             current_bitrate_kbps,
             audio_addr.as_deref(),
-            false,
-            &cfg.endpoints,
+            tail,
         ),
     };
 
@@ -2062,10 +2697,11 @@ async fn run_classic_ffmpeg_cycle(
         tokio::select! {
             _ = &mut live_timer, if !live_promoted => {
                 live_promoted = true;
-                *attempt = 0;
+                *failures = 0;
                 if let Ok(mut rt) = runtime.lock() {
                     rt.state = "live".to_string();
                     rt.error = None;
+                    rt.reconnect_attempt = 0;
                 }
             }
             _ = stop_rx.changed() => {
@@ -2191,6 +2827,7 @@ async fn run_pipeline_supervisor(
     canvas_size: (u32, u32),
     input_mode: MultistreamInputMode,
     targets: Vec<ResolvedTarget>,
+    options: GroupOptions,
     runtime: Arc<Mutex<GroupRuntimeState>>,
     mut rx: mpsc::Receiver<Vec<u8>>,
     mut audio_rx: Option<mpsc::Receiver<Vec<u8>>>,
@@ -2198,7 +2835,16 @@ async fn run_pipeline_supervisor(
     mut stop_rx: watch::Receiver<bool>,
 ) {
     let endpoints: Vec<String> = targets.iter().map(|t| t.endpoint.clone()).collect();
-    let secrets: Vec<String> = targets.iter().map(|t| t.secret.clone()).collect();
+    // Segredos redigidos de logs: a chave crua e a versão codificada (SRT coloca a chave na URL).
+    let secrets: Vec<String> = targets
+        .iter()
+        .flat_map(|t| {
+            let encoded: String =
+                url::form_urlencoded::byte_serialize(t.secret.as_bytes()).collect();
+            [t.secret.clone(), encoded]
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
     let names = targets
         .iter()
         .map(|t| t.name.as_str())
@@ -2218,30 +2864,31 @@ async fn run_pipeline_supervisor(
         secrets,
         names,
         primary_dest_id,
+        protocol_output: options.protocol_output.clone(),
+        stream_delay: options.stream_delay,
     };
+    let policy = options.reconnect;
 
     let mut abr = DynamicBitrateController::new(configured_bitrate_kbps, abr_rx.borrow().clone());
     sync_abr_runtime(&runtime, &abr, &cfg.primary_dest_id, None);
 
     let mut current_bitrate_kbps = configured_bitrate_kbps;
-    let mut attempt: usize = 0;
+    // Falhas seguidas desde a última vez em que o grupo esteve no ar.
+    let mut failures: u32 = 0;
+    let mut pending_delay: Option<Duration> = None;
     let mut cached_init: Option<Vec<u8>> = None;
     let mut replay_init_next = false;
     let mut persistent_rtmp_disabled = false;
     let mut had_ever_published_persistent = false;
+    let mut delay_ignored_warned = false;
 
     loop {
         if *stop_rx.borrow() {
             break;
         }
 
-        if attempt > 0 {
-            if let Ok(mut rt) = runtime.lock() {
-                rt.state = "reconnecting".to_string();
-            }
-            let delay = Duration::from_secs(
-                RECONNECT_BACKOFF_SECS[(attempt - 1).min(RECONNECT_BACKOFF_SECS.len() - 1)],
-            );
+        // Espera entre tentativas. Parar a transmissão cancela a espera na hora.
+        if let Some(delay) = pending_delay.take() {
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
                 _ = stop_rx.changed() => {
@@ -2253,7 +2900,11 @@ async fn run_pipeline_supervisor(
         let settings_now = abr_rx.borrow().clone();
         abr.update_settings(settings_now.clone());
 
-        if settings_now.enabled && settings_now.use_persistent_rtmp && !persistent_rtmp_disabled {
+        if settings_now.enabled
+            && settings_now.use_persistent_rtmp
+            && !persistent_rtmp_disabled
+            && cfg.protocol_output.is_none()
+        {
             match run_persistent_rtmp_group(
                 &cfg,
                 &mut current_bitrate_kbps,
@@ -2265,6 +2916,7 @@ async fn run_pipeline_supervisor(
                 &mut abr_rx,
                 &mut stop_rx,
                 &mut had_ever_published_persistent,
+                &mut failures,
             )
             .await
             {
@@ -2279,19 +2931,27 @@ async fn run_pipeline_supervisor(
                     continue;
                 }
                 PersistentGroupOutcome::Reconnect(reason) => {
-                    attempt += 1;
-                    if let Ok(mut rt) = runtime.lock() {
-                        rt.error = Some(reason);
-                    }
-                    if attempt > RECONNECT_BACKOFF_SECS.len() {
-                        if let Ok(mut rt) = runtime.lock() {
-                            rt.state = "error".to_string();
-                        }
+                    if !register_failure(
+                        &mut failures,
+                        reason,
+                        &policy,
+                        &runtime,
+                        &mut pending_delay,
+                    ) {
                         break;
                     }
                     continue;
                 }
             }
+        }
+
+        if !cfg.stream_delay.is_zero() && !delay_ignored_warned {
+            delay_ignored_warned = true;
+            log::warn!(
+                "[multistream] atraso de {} s não aplicado a {}: vale só na publicação Zero-Disconnect (RTMP persistente).",
+                cfg.stream_delay.as_secs(),
+                cfg.names
+            );
         }
 
         let cycle = run_classic_ffmpeg_cycle(
@@ -2300,12 +2960,12 @@ async fn run_pipeline_supervisor(
             &mut abr,
             &runtime,
             &mut cached_init,
-            attempt > 0 || replay_init_next,
+            failures > 0 || replay_init_next,
             &mut rx,
             &mut audio_rx,
             &mut abr_rx,
             &mut stop_rx,
-            &mut attempt,
+            &mut failures,
         )
         .await;
         replay_init_next = false;
@@ -2315,7 +2975,7 @@ async fn run_pipeline_supervisor(
             ClassicCycleOutcome::HotSwap(new_kbps) => {
                 current_bitrate_kbps = new_kbps;
                 replay_init_next = true;
-                attempt = 0;
+                failures = 0;
             }
             ClassicCycleOutcome::Fatal(err) => {
                 if let Ok(mut rt) = runtime.lock() {
@@ -2325,14 +2985,13 @@ async fn run_pipeline_supervisor(
                 break;
             }
             ClassicCycleOutcome::Reconnect(friendly) => {
-                attempt += 1;
-                if let Ok(mut rt) = runtime.lock() {
-                    rt.error = Some(friendly);
-                }
-                if attempt > RECONNECT_BACKOFF_SECS.len() {
-                    if let Ok(mut rt) = runtime.lock() {
-                        rt.state = "error".to_string();
-                    }
+                if !register_failure(
+                    &mut failures,
+                    friendly,
+                    &policy,
+                    &runtime,
+                    &mut pending_delay,
+                ) {
                     break;
                 }
             }
@@ -2342,6 +3001,7 @@ async fn run_pipeline_supervisor(
     if let Ok(mut rt) = runtime.lock() {
         if rt.state != "error" {
             rt.state = "idle".to_string();
+            rt.reconnect_attempt = 0;
         }
     }
 }
@@ -2508,6 +3168,8 @@ mod tests {
                 state: "congested".to_string(),
             },
             error: None,
+            reconnect_attempt: 0,
+            reconnect_max: 0,
         }));
         let rt_v = Arc::new(Mutex::new(GroupRuntimeState {
             dest_ids: vec!["tiktok".to_string()],
@@ -2528,6 +3190,8 @@ mod tests {
                 state: "nominal".to_string(),
             },
             error: None,
+            reconnect_attempt: 0,
+            reconnect_max: 0,
         }));
 
         let (tx1, _rx1) = mpsc::channel(4);
@@ -2667,5 +3331,383 @@ mod tests {
             "/x/ffmpeg"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn reconnect_policy(enabled: bool, delay_secs: u64, max: u32) -> ReconnectPolicy {
+        ReconnectPolicy {
+            enabled,
+            delay: Duration::from_secs(delay_secs),
+            max_retries: max,
+        }
+    }
+
+    #[test]
+    fn reconnect_disabled_gives_up_on_first_failure() {
+        let p = reconnect_policy(false, 10, 20);
+        assert_eq!(
+            reconnect_decision(&p, 1),
+            ReconnectDecision::GiveUp { attempts: 0 }
+        );
+    }
+
+    #[test]
+    fn reconnect_retries_up_to_the_limit_then_gives_up() {
+        let p = reconnect_policy(true, 7, 3);
+        for n in 1..=3 {
+            assert_eq!(
+                reconnect_decision(&p, n),
+                ReconnectDecision::Retry {
+                    attempt: n,
+                    delay: Duration::from_secs(7)
+                }
+            );
+        }
+        assert_eq!(
+            reconnect_decision(&p, 4),
+            ReconnectDecision::GiveUp { attempts: 3 }
+        );
+    }
+
+    #[test]
+    fn reconnect_without_limit_never_gives_up() {
+        let p = reconnect_policy(true, 1, 0);
+        assert!(matches!(
+            reconnect_decision(&p, 10_000),
+            ReconnectDecision::Retry {
+                attempt: 10_000,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn reconnect_policy_maps_network_settings() {
+        let p = ReconnectPolicy::from_settings(&NetworkSettings::default());
+        assert!(p.enabled);
+        assert_eq!(p.delay, Duration::from_secs(10));
+        assert_eq!(p.max_retries, 20);
+        let zero = NetworkSettings {
+            reconnect_delay_sec: 0,
+            ..NetworkSettings::default()
+        };
+        assert_eq!(
+            ReconnectPolicy::from_settings(&zero).delay,
+            Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn reconnect_label_shows_attempt_and_limit() {
+        assert_eq!(reconnect_label(2, 20), "Reconectando (tentativa 2 de 20)…");
+        assert_eq!(
+            reconnect_label(5, 0),
+            "Reconectando (tentativa 5, sem limite)…"
+        );
+    }
+
+    #[test]
+    fn delay_queue_releases_in_order_once_delay_has_passed() {
+        let t0 = Instant::now();
+        let mut q = DelayQueue::new(Duration::from_secs(10), 1024);
+        assert!(q.push(t0, 1u32, 100).is_empty());
+        assert!(q.push(t0 + Duration::from_secs(2), 2u32, 100).is_empty());
+        assert_eq!(q.len(), 2);
+        assert_eq!(q.buffered_bytes(), 200);
+        assert_eq!(q.next_release(), Some(t0 + Duration::from_secs(10)));
+
+        assert_eq!(q.pop_ready(t0 + Duration::from_secs(9)), None);
+        assert_eq!(q.pop_ready(t0 + Duration::from_secs(10)), Some(1));
+        assert_eq!(q.pop_ready(t0 + Duration::from_secs(11)), None);
+        assert_eq!(q.pop_ready(t0 + Duration::from_secs(12)), Some(2));
+        assert!(q.is_empty());
+        assert_eq!(q.buffered_bytes(), 0);
+        assert_eq!(q.next_release(), None);
+    }
+
+    #[test]
+    fn delay_queue_zero_delay_is_immediate() {
+        let t0 = Instant::now();
+        let mut q = DelayQueue::new(Duration::ZERO, 1024);
+        assert!(q.push(t0, "a", 10).is_empty());
+        assert_eq!(q.pop_ready(t0), Some("a"));
+    }
+
+    #[test]
+    fn delay_queue_releases_oldest_early_when_memory_cap_is_hit() {
+        let t0 = Instant::now();
+        let mut q = DelayQueue::new(Duration::from_secs(600), 250);
+        assert!(q.push(t0, 1u32, 100).is_empty());
+        assert!(q.push(t0, 2u32, 100).is_empty());
+        // 300 bytes > 250: sai a mais antiga, na ordem certa, sem perder nenhuma.
+        assert_eq!(q.push(t0, 3u32, 100), vec![1]);
+        assert_eq!(q.buffered_bytes(), 200);
+        assert_eq!(q.drain_all(), vec![2, 3]);
+        assert_eq!(q.buffered_bytes(), 0);
+    }
+
+    #[test]
+    fn delay_queue_never_drops_the_only_item_even_if_it_is_huge() {
+        let t0 = Instant::now();
+        let mut q = DelayQueue::new(Duration::from_secs(5), 10);
+        assert!(q.push(t0, 9u32, 500).is_empty());
+        assert_eq!(q.len(), 1);
+    }
+
+    #[test]
+    fn endpoint_rtmp_keeps_existing_validation() {
+        let built = build_endpoint("rtmps://a.rtmp.youtube.com/live2", "key-1").unwrap();
+        assert_eq!(built.protocol, OutputProtocol::Rtmp);
+        assert_eq!(built.url, "rtmps://a.rtmp.youtube.com/live2/key-1");
+        assert!(built.token.is_none());
+        assert!(build_endpoint("rtmp://host/app", "").is_err());
+    }
+
+    #[test]
+    fn endpoint_srt_puts_key_in_url_encoded_streamid() {
+        let built = build_endpoint("srt://ingest.example.com:9000", "abc-123_x").unwrap();
+        assert_eq!(built.protocol, OutputProtocol::Srt);
+        assert_eq!(
+            built.url,
+            "srt://ingest.example.com:9000?streamid=abc-123_x"
+        );
+        assert!(built.token.is_none());
+
+        let special = build_endpoint("srt://h:9000", "a&b=c").unwrap();
+        assert_eq!(special.url, "srt://h:9000?streamid=a%26b%3Dc");
+    }
+
+    #[test]
+    fn endpoint_srt_appends_streamid_to_existing_query_and_allows_no_key() {
+        let built = build_endpoint("srt://h:9000?latency=200", "k").unwrap();
+        assert_eq!(built.url, "srt://h:9000?latency=200&streamid=k");
+        let no_key = build_endpoint("srt://h:9000", "").unwrap();
+        assert_eq!(no_key.url, "srt://h:9000");
+    }
+
+    #[test]
+    fn endpoint_srt_rejects_malformed_urls() {
+        assert!(build_endpoint("srt://", "k").is_err());
+        assert!(build_endpoint("srt://host-without-port", "k").is_err());
+        assert!(build_endpoint("srt://h:9000?streamid=x", "k").is_err());
+        assert!(build_endpoint("srt://h:9000", "has space").is_err());
+        assert!(build_endpoint("srt://h:9000", "-flag").is_err());
+        assert!(build_endpoint("-srt://h:9000", "k").is_err());
+    }
+
+    #[test]
+    fn endpoint_whip_maps_schemes_to_https_and_keeps_token_out_of_url() {
+        let whip = build_endpoint("whip://example.com/whip/abc", "tok").unwrap();
+        assert_eq!(whip.protocol, OutputProtocol::Whip);
+        assert_eq!(whip.url, "https://example.com/whip/abc");
+        assert_eq!(whip.token.as_deref(), Some("tok"));
+        assert!(!whip.url.contains("tok"));
+
+        let whips = build_endpoint("whips://example.com/whip", "").unwrap();
+        assert_eq!(whips.url, "https://example.com/whip");
+        assert!(whips.token.is_none());
+
+        let https = build_endpoint("https://example.com/whip/x", "t").unwrap();
+        assert_eq!(https.url, "https://example.com/whip/x");
+    }
+
+    #[test]
+    fn endpoint_whip_rejects_plain_http_and_bad_urls_without_leaking_token() {
+        let err = build_endpoint("http://example.com/whip", "SEGREDO123").unwrap_err();
+        assert!(err.contains("HTTPS"));
+        assert!(!err.contains("SEGREDO123"));
+        assert!(build_endpoint("whip://", "t").is_err());
+        assert!(build_endpoint("https://", "t").is_err());
+        assert!(build_endpoint("whip://example.com/w", "bad token").is_err());
+    }
+
+    #[test]
+    fn endpoint_errors_redact_the_key() {
+        let err = build_endpoint("srt://h:9000?streamid=x", "KEY-SECRETO").unwrap_err();
+        assert!(!err.contains("KEY-SECRETO"));
+    }
+
+    #[test]
+    fn protocol_detection_and_badges() {
+        assert_eq!(
+            output_protocol_for_server("rtmp://a/b"),
+            OutputProtocol::Rtmp
+        );
+        assert_eq!(output_protocol_for_server("SRT://h:1"), OutputProtocol::Srt);
+        assert_eq!(
+            output_protocol_for_server("whip://h/w"),
+            OutputProtocol::Whip
+        );
+        assert!(key_required("rtmps://a/b"));
+        assert!(!key_required("srt://h:9000"));
+        assert!(!key_required("whip://h/w"));
+        assert_eq!(destination_protocol_badge("rtmp://a/b"), None);
+        assert_eq!(destination_protocol_badge("srt://h:9000"), Some("SRT"));
+        assert_eq!(destination_protocol_badge("https://h/w"), Some("WHIP"));
+    }
+
+    #[test]
+    fn muxer_listing_is_parsed_by_name_and_flag() {
+        let listing = "File formats:\n D. = Demuxing supported\n .E = Muxing supported\n --\n E  mpegts           MPEG-TS (MPEG-2 Transport Stream)\n E  whip             WHIP ingestion\n D  srt              SubRip subtitle\n";
+        assert!(muxer_list_contains(listing, "whip"));
+        assert!(muxer_list_contains(listing, "mpegts"));
+        assert!(!muxer_list_contains(listing, "srt"));
+        assert!(!muxer_list_contains("", "whip"));
+    }
+
+    #[test]
+    fn srt_protocol_args_use_mpegts_and_whip_uses_opus_and_token() {
+        let srt = ProtocolOutput {
+            protocol: OutputProtocol::Srt,
+            url: "srt://h:9000?streamid=k".to_string(),
+            token: None,
+        };
+        let args =
+            build_ffmpeg_protocol_args("libx264", &EncoderSettings::default(), 30, 3000, &srt);
+        let f = args.iter().rposition(|a| a == "-f").expect("-f");
+        assert_eq!(args[f + 1], "mpegts");
+        assert_eq!(args[f + 2], "srt://h:9000?streamid=k");
+        assert!(!args.contains(&"flv".to_string()));
+        assert!(args.contains(&"aac".to_string()));
+
+        let whip = ProtocolOutput {
+            protocol: OutputProtocol::Whip,
+            url: "https://h/whip".to_string(),
+            token: Some("tok".to_string()),
+        };
+        let args =
+            build_ffmpeg_protocol_args("libx264", &EncoderSettings::default(), 30, 3000, &whip);
+        let f = args.iter().rposition(|a| a == "whip").expect("muxer whip");
+        assert_eq!(args[f - 1], "-f");
+        assert_eq!(args[f + 1], "https://h/whip");
+        let auth = args
+            .iter()
+            .position(|a| a == "-authorization")
+            .expect("token");
+        assert_eq!(args[auth + 1], "tok");
+        assert!(args.contains(&"libopus".to_string()));
+        assert!(!args.contains(&"aac".to_string()));
+    }
+
+    #[test]
+    fn libsrt_missing_gets_a_plain_message() {
+        let mut log = VecDeque::new();
+        log.push_back("srt://h:9000?streamid=k: Protocol not found".to_string());
+        let msg = explain_ffmpeg_error(&log, "Canal", &["srt://h:9000?streamid=k".to_string()]);
+        assert!(msg.contains("libsrt"));
+    }
+
+    /// Envia um vídeo de teste ao SRT local (listener do próprio FFmpeg). Pula sem libsrt/libx264.
+    #[test]
+    fn srt_destination_streams_to_local_listener() {
+        let bin = resolve_ffmpeg_bin(None);
+        let run = |args: &[&str]| {
+            std::process::Command::new(&bin)
+                .args(args)
+                .stdin(Stdio::null())
+                .output()
+        };
+        let Ok(protocols) = run(&["-hide_banner", "-protocols"]) else {
+            eprintln!("teste SRT pulado: ffmpeg indisponível");
+            return;
+        };
+        let protocol_text = String::from_utf8_lossy(&protocols.stdout).to_string();
+        let has_srt = protocol_text.lines().any(|l| l.trim() == "srt");
+        let has_x264 = run(&["-hide_banner", "-encoders"])
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains("libx264"))
+            .unwrap_or(false);
+        if !has_srt || !has_x264 {
+            eprintln!("teste SRT pulado: ffmpeg sem libsrt ou libx264");
+            return;
+        }
+
+        let port = std::net::UdpSocket::bind("127.0.0.1:0")
+            .and_then(|s| s.local_addr())
+            .map(|a| a.port())
+            .expect("porta livre");
+
+        // Fonte: 1 s de vídeo em Matroska (formato de entrada de `pipe:0` no modo WebM).
+        let source = run(&[
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x240:rate=25",
+            "-t",
+            "1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-f",
+            "matroska",
+            "-",
+        ])
+        .expect("gerar fonte");
+        assert!(source.status.success() && !source.stdout.is_empty());
+
+        // Receptor SRT: aceita uma conexão e grava o que chega. O fim do fluxo sai com erro de I/O,
+        // então o código de saída não é checado: o que vale é o arquivo recebido.
+        let out_path = std::env::temp_dir().join(format!("prismcast-srt-{port}.ts"));
+        let _ = std::fs::remove_file(&out_path);
+        let mut listener = std::process::Command::new(&bin)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                &format!("srt://127.0.0.1:{port}?mode=listener"),
+                "-c",
+                "copy",
+                "-t",
+                "5",
+                "-f",
+                "mpegts",
+            ])
+            .arg(&out_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("listener");
+        std::thread::sleep(Duration::from_millis(800));
+
+        let out = ProtocolOutput {
+            protocol: OutputProtocol::Srt,
+            url: format!("srt://127.0.0.1:{port}?streamid=teste"),
+            token: None,
+        };
+        let args =
+            build_ffmpeg_protocol_args("libx264", &EncoderSettings::default(), 25, 1000, &out);
+        // `-re` só no teste: mantém a conexão aberta tempo suficiente para o receptor fazer o probe.
+        let mut sender = std::process::Command::new(&bin)
+            .arg("-re")
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("sender");
+        {
+            use std::io::Write;
+            let mut stdin = sender.stdin.take().expect("stdin");
+            stdin.write_all(&source.stdout).expect("enviar fonte");
+        }
+        let sent = sender.wait_with_output().expect("aguardar envio");
+        let _ = listener.wait();
+        assert!(
+            sent.status.success(),
+            "envio SRT falhou: {}",
+            String::from_utf8_lossy(&sent.stderr)
+        );
+        let received = std::fs::read(&out_path).unwrap_or_default();
+        let _ = std::fs::remove_file(&out_path);
+        // Pacotes MPEG-TS começam com o byte de sincronia 0x47 e chegam em múltiplos de 188 bytes.
+        assert!(
+            received.len() >= 188 && received[0] == 0x47,
+            "receptor SRT não recebeu MPEG-TS ({} bytes)",
+            received.len()
+        );
     }
 }

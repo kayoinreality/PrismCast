@@ -226,6 +226,7 @@ impl AppEngine {
         multistream.set_ffmpeg_path(initial.ffmpeg_path.clone());
         multistream.set_encoder_settings(initial.stream_encoder.clone());
         multistream.set_dynamic_bitrate(initial.dynamic_bitrate.clone());
+        multistream.set_network_settings(initial.network.clone());
 
         let audio_mixer = Arc::new(Mutex::new(AudioMixerEngine::new(
             initial.audio_mixer.clone(),
@@ -878,6 +879,12 @@ impl AppEngine {
                 .lock()
                 .await
                 .set_dynamic_bitrate(next.dynamic_bitrate.clone());
+        }
+        if next.network != prev.network {
+            self.multistream
+                .lock()
+                .await
+                .set_network_settings(next.network.clone());
         }
         if serde_json::to_string(&next.virtual_camera).ok()
             != serde_json::to_string(&prev.virtual_camera).ok()
