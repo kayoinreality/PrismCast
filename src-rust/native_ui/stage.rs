@@ -140,6 +140,8 @@ pub fn show_stage_viewport(
     badge_accent: Color32,
     texture: Option<&TextureHandle>,
     scene: Option<&Scene>,
+    // Proporção do canvas horizontal (largura / altura) vinda de `VideoSettings` base.
+    horizontal_aspect: f32,
     vertical: bool,
     editable: bool,
     selected_id: Option<&str>,
@@ -149,7 +151,11 @@ pub fn show_stage_viewport(
 ) {
     let prism = ui.ctx().prism_theme();
     let avail = ui.available_rect_before_wrap();
-    let aspect = if vertical { 9.0 / 16.0 } else { 16.0 / 9.0 };
+    let aspect = if vertical {
+        9.0 / 16.0
+    } else {
+        horizontal_aspect.max(0.1)
+    };
     let stage_rect = fit_aspect_rect(avail.shrink2(Vec2::new(10.0, 10.0)), aspect);
 
     let resp = ui.allocate_rect(

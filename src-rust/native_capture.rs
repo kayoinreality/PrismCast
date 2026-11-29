@@ -147,9 +147,10 @@ impl Drop for NativeStudioPump {
     }
 }
 
-fn collect_active_scenes(engine: &AppEngine) -> (Vec<Scene>, u32, bool, bool) {
+fn collect_active_scenes(engine: &AppEngine) -> (Vec<Scene>, f64, bool, bool) {
     let settings = engine.store.snapshot();
-    let fps = settings.studio.fps.clamp(15, 60);
+    // FPS fracionário (29,97…) vem de `video`; a bomba não passa de 60 quadros por segundo.
+    let fps = settings.video.fps().clamp(15.0, 60.0);
     let dual = settings.studio.dual_output_enabled;
     let studio_mode = settings.scenes.studio_mode;
 
@@ -187,7 +188,7 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
         let tick_start = Instant::now();
         let ts_ms = now_ms();
         let (scenes, fps, _dual, studio_mode) = collect_active_scenes(&engine);
-        let frame_interval = Duration::from_secs_f64(1.0 / (fps.max(15) as f64));
+        let frame_interval = Duration::from_secs_f64(1.0 / fps);
 
         // 1. Descobre todas as fontes necessárias nas cenas ativas/prévia
         let mut active_keys: HashSet<String> = HashSet::new();

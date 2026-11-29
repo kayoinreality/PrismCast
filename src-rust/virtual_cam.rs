@@ -733,6 +733,9 @@ pub struct VirtualCameraEngine {
     orientation: CanvasOrientation,
     width: u32,
     height: u32,
+    /// Tamanhos dos canvas horizontal e vertical (acompanham `VideoSettings` base).
+    canvas_h: (u32, u32),
+    canvas_v: (u32, u32),
     fps: u32,
     frames_sent: u64,
     error: Option<String>,
@@ -745,7 +748,12 @@ impl VirtualCameraEngine {
     /// Creates a new stopped [`VirtualCameraEngine`] initialized from normalized settings.
     pub fn new(mut settings: VirtualCameraSettings) -> Self {
         settings.normalize();
-        let (width, height) = dimensions_for_orientation(settings.orientation);
+        let canvas_h = (1920, 1080);
+        let canvas_v = (1080, 1920);
+        let (width, height) = match settings.orientation {
+            CanvasOrientation::Horizontal => canvas_h,
+            CanvasOrientation::Vertical => canvas_v,
+        };
         #[cfg(windows)]
         let mf_available = win_vcam::probe_mf_virtual_camera();
         #[cfg(not(windows))]
@@ -760,11 +768,32 @@ impl VirtualCameraEngine {
             backend_name: "idle".to_string(),
             width,
             height,
+            canvas_h,
+            canvas_v,
             frames_sent: 0,
             error: None,
             mf_virtual_cam_available: mf_available,
             scratch_buf: Vec::new(),
             backend: ActiveBackend::None,
+        }
+    }
+
+    /// Tamanhos dos canvas usados pela câmera virtual (ver `VideoSettings`). Só tem efeito
+    /// na próxima `start()`: o dispositivo é configurado com o tamanho do início.
+    pub fn set_canvas_sizes(&mut self, horizontal: (u32, u32), vertical: (u32, u32)) {
+        self.canvas_h = horizontal;
+        self.canvas_v = vertical;
+        if !self.active {
+            let (w, h) = self.dims_for(self.orientation);
+            self.width = w;
+            self.height = h;
+        }
+    }
+
+    fn dims_for(&self, orientation: CanvasOrientation) -> (u32, u32) {
+        match orientation {
+            CanvasOrientation::Horizontal => self.canvas_h,
+            CanvasOrientation::Vertical => self.canvas_v,
         }
     }
 
@@ -775,7 +804,7 @@ impl VirtualCameraEngine {
         self.fps = settings.fps;
         if !self.active {
             self.orientation = settings.orientation;
-            let (w, h) = dimensions_for_orientation(settings.orientation);
+            let (w, h) = self.dims_for(settings.orientation);
             self.width = w;
             self.height = h;
             self.device_label = settings.device_name.clone();
@@ -790,7 +819,7 @@ impl VirtualCameraEngine {
         }
 
         let target_orient = orientation.unwrap_or(self.settings.orientation);
-        let (width, height) = dimensions_for_orientation(target_orient);
+        let (width, height) = self.dims_for(target_orient);
         self.orientation = target_orient;
         self.width = width;
         self.height = height;

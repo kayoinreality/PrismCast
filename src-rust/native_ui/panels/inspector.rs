@@ -6,6 +6,9 @@ use super::*;
 // ------------------------------------------------------------------ Sidebar Direita: Propriedades
 
 pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    // Canvas base (ver `VideoSettings`): o painel mostra a posição em pixels do canvas real.
+    let base_w = app.settings.video.base_width as f32;
+    let base_h = app.settings.video.base_height as f32;
     let prism = ui.ctx().prism_theme();
 
     let Some(sel_id) = app.selected_item_id.clone() else {
@@ -226,9 +229,9 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         &mut it.transform
                     };
                     let (cw, ch) = if vertical {
-                        (1080.0, 1920.0)
+                        (base_h, base_w)
                     } else {
-                        (1920.0, 1080.0)
+                        (base_w, base_h)
                     };
 
                     // Cartão de Posição & Dimensões

@@ -953,6 +953,11 @@ pub fn translate_rpc_event(event_name: &str, payload: &Value) -> Vec<ObsEvent> {
 
 /// Backend control contract implemented by `AppEngine` (in `rpc.rs`) or test mocks.
 pub trait ObsControlHost: Send + Sync + 'static {
+    /// Ajustes de vídeo atuais (`GetVideoSettings`). Padrão: 1920×1080 a 30 fps.
+    fn video_settings(&self) -> crate::protocol::VideoSettings {
+        crate::protocol::VideoSettings::default()
+    }
+
     // -- General
     fn get_stats(&self) -> ObsFuture<'_, ObsResult<ObsStats>>;
     fn get_hotkey_list(&self) -> ObsFuture<'_, ObsResult<Vec<String>>>;
@@ -1240,14 +1245,17 @@ async fn dispatch_obs_request(
             "currentSceneCollectionName": "PrismCast Studio",
             "sceneCollections": ["PrismCast Studio"],
         }))),
-        "GetVideoSettings" => Ok(Some(json!({
-            "fpsNumerator": 60,
-            "fpsDenominator": 1,
-            "baseWidth": 1920,
-            "baseHeight": 1080,
-            "outputWidth": 1920,
-            "outputHeight": 1080,
-        }))),
+        "GetVideoSettings" => {
+            let v = host.video_settings();
+            Ok(Some(json!({
+                "fpsNumerator": v.fps_num,
+                "fpsDenominator": v.fps_den,
+                "baseWidth": v.base_width,
+                "baseHeight": v.base_height,
+                "outputWidth": v.output_width,
+                "outputHeight": v.output_height,
+            })))
+        }
 
         // ------------------------------------------------ Scenes & Studio Mode
         "GetSceneList" => {

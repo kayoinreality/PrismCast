@@ -1,9 +1,11 @@
 use crate::abr::{CongestionSample, DynamicBitrateController};
-use crate::encoder::{av_encoder_args, needs_vaapi_device, probe_available_encoders};
+use crate::encoder::{
+    av_encoder_args, av_encoder_args_video, needs_vaapi_device, probe_available_encoders,
+};
 use crate::protocol::{
     AbrDestinationTelemetry, CanvasOrientation, Destination, DestinationStatus,
     DynamicBitrateSettings, EncoderSettings, MultistreamEngineStatus, MultistreamStatus,
-    MultistreamTarget, MultistreamTargetStatus, NetworkSettings,
+    MultistreamTarget, MultistreamTargetStatus, NetworkSettings, VideoSettings,
 };
 use crate::rtmp_publisher::{
     FlvDemuxer, FlvTag, PersistentRtmpSession, TimestampRebaser, FLV_TAG_SCRIPT_DATA, FLV_TAG_VIDEO,
@@ -560,6 +562,18 @@ fn append_video_and_audio_encoder_args(
     args.extend(av_encoder_args(settings, encoder, fps_clamped, kbps));
 }
 
+/// Como [`append_video_and_audio_encoder_args`], mas com a saída completa de `VideoSettings`
+/// (FPS fracionário, escala, cor). Usado pelo modo nativo.
+fn append_native_video_and_audio_encoder_args(
+    args: &mut Vec<String>,
+    encoder: &str,
+    settings: &EncoderSettings,
+    video: &VideoSettings,
+    kbps: u32,
+) {
+    args.extend(av_encoder_args_video(settings, encoder, video, kbps));
+}
+
 /// Destino de saída que não é RTMP (SRT ou WHIP). Cada um tem o próprio processo FFmpeg,
 /// porque não cabe no muxer `tee`/FLV compartilhado pelos destinos RTMP.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -748,14 +762,13 @@ fn build_native_input_args(
     settings: &EncoderSettings,
     width: u32,
     height: u32,
-    fps: u32,
+    video: &VideoSettings,
     bitrate_kbps: u32,
     audio_input: Option<&str>,
     tail: OutputTail<'_>,
 ) -> Vec<String> {
     let w = width.clamp(160, 7680) & !1;
     let h = height.clamp(160, 4320) & !1;
-    let fps_clamped = fps.clamp(15, 60);
     let kbps = bitrate_kbps.clamp(500, 25_000);
 
     let mut args = vec![
@@ -775,7 +788,7 @@ fn build_native_input_args(
         ]);
     }
 
-    // Entrada 0: vídeo BGRA cru vindo do compositor Rust em pipe:0
+    // Entrada 0: vídeo BGRA cru vindo do compositor Rust em pipe:0 (no tamanho do canvas base).
     args.extend([
         "-thread_queue_size".to_string(),
         "64".to_string(),
@@ -786,7 +799,7 @@ fn build_native_input_args(
         "-video_size".to_string(),
         format!("{w}x{h}"),
         "-framerate".to_string(),
-        fps_clamped.to_string(),
+        crate::encoder::fps_string(video.fps_num, video.fps_den),
         "-i".to_string(),
         "pipe:0".to_string(),
     ]);
@@ -821,7 +834,7 @@ fn build_native_input_args(
         "1:a:0".to_string(),
     ]);
 
-    append_video_and_audio_encoder_args(&mut args, encoder, settings, fps_clamped, kbps);
+    append_native_video_and_audio_encoder_args(&mut args, encoder, settings, video, kbps);
     append_output_tail(&mut args, tail);
     args
 }
@@ -835,7 +848,7 @@ pub fn build_ffmpeg_native_args(
     settings: &EncoderSettings,
     width: u32,
     height: u32,
-    fps: u32,
+    video: &VideoSettings,
     bitrate_kbps: u32,
     audio_input: Option<&str>,
     flv_stdout: bool,
@@ -846,7 +859,7 @@ pub fn build_ffmpeg_native_args(
         settings,
         width,
         height,
-        fps,
+        video,
         bitrate_kbps,
         audio_input,
         OutputTail::Rtmp {
@@ -1303,7 +1316,8 @@ impl MultistreamEngine {
         self.input_mode == MultistreamInputMode::NativeRaw
     }
 
-    /// Define dimensões de canvas usadas no modo nativo (padrão: 1920x1080 e 1080x1920).
+    /// Define dimensões de canvas usadas no modo nativo (padrão: 1920x1080 e 1080x1920). Deve
+    /// acompanhar o tamanho do compositor: o modo nativo valida cada frame contra ele.
     pub fn set_canvas_dimensions(&mut self, horizontal: (u32, u32), vertical: (u32, u32)) {
         self.horizontal_size = (
             horizontal.0.clamp(160, 7680) & !1,
@@ -1366,7 +1380,7 @@ impl MultistreamEngine {
     pub async fn start_destinations(
         &mut self,
         destinations: &[(Destination, Option<String>)],
-        fps: u32,
+        video: VideoSettings,
         ffmpeg_path: Option<String>,
     ) -> Result<MultistreamEngineStatus, String> {
         let mut converted = Vec::new();
@@ -1397,7 +1411,7 @@ impl MultistreamEngine {
         }
 
         let res = self
-            .start_internal(converted, pre_failed, fps, ffmpeg_path)
+            .start_internal(converted, pre_failed, video, ffmpeg_path)
             .await;
         if let Err(ref msg) = res {
             if !self.ffmpeg_found {
@@ -1411,11 +1425,11 @@ impl MultistreamEngine {
     pub async fn start_async(
         &mut self,
         targets: Vec<MultistreamTarget>,
-        fps: u32,
+        video: VideoSettings,
         ffmpeg_path: Option<String>,
     ) -> Result<MultistreamStatus, String> {
         let _ = self
-            .start_internal(targets, HashMap::new(), fps, ffmpeg_path)
+            .start_internal(targets, HashMap::new(), video, ffmpeg_path)
             .await?;
         Ok(self.status())
     }
@@ -1424,7 +1438,7 @@ impl MultistreamEngine {
         &mut self,
         targets: Vec<MultistreamTarget>,
         mut pre_failed: HashMap<String, String>,
-        fps: u32,
+        video: VideoSettings,
         ffmpeg_path: Option<String>,
     ) -> Result<MultistreamEngineStatus, String> {
         self.stop_async().await;
@@ -1587,7 +1601,7 @@ impl MultistreamEngine {
                 bin.clone(),
                 encoder.clone(),
                 encoder_settings.clone(),
-                fps,
+                video.clone(),
                 bitrate_kbps,
                 canvas_size,
                 self.input_mode,
@@ -1907,7 +1921,7 @@ struct SupervisorConfig {
     bin: String,
     encoder: String,
     encoder_settings: EncoderSettings,
-    fps: u32,
+    video: VideoSettings,
     canvas_size: (u32, u32),
     input_mode: MultistreamInputMode,
     targets: Vec<ResolvedTarget>,
@@ -2223,7 +2237,7 @@ async fn run_persistent_rtmp_group(
             MultistreamInputMode::WebmChunks => build_ffmpeg_flv_pipe_args(
                 &cfg.encoder,
                 &cfg.encoder_settings,
-                cfg.fps,
+                cfg.video.fps().round() as u32,
                 *current_bitrate_kbps,
             ),
             MultistreamInputMode::NativeRaw => build_ffmpeg_native_args(
@@ -2231,7 +2245,7 @@ async fn run_persistent_rtmp_group(
                 &cfg.encoder_settings,
                 cfg.canvas_size.0,
                 cfg.canvas_size.1,
-                cfg.fps,
+                &cfg.video,
                 *current_bitrate_kbps,
                 audio_addr.as_deref(),
                 true,
@@ -2621,7 +2635,7 @@ async fn run_classic_ffmpeg_cycle(
         MultistreamInputMode::WebmChunks => build_webm_input_args(
             &cfg.encoder,
             &cfg.encoder_settings,
-            cfg.fps,
+            cfg.video.fps().round() as u32,
             current_bitrate_kbps,
             tail,
         ),
@@ -2630,7 +2644,7 @@ async fn run_classic_ffmpeg_cycle(
             &cfg.encoder_settings,
             cfg.canvas_size.0,
             cfg.canvas_size.1,
-            cfg.fps,
+            &cfg.video,
             current_bitrate_kbps,
             audio_addr.as_deref(),
             tail,
@@ -2822,7 +2836,7 @@ async fn run_pipeline_supervisor(
     bin: String,
     encoder: String,
     encoder_settings: EncoderSettings,
-    fps: u32,
+    video: VideoSettings,
     configured_bitrate_kbps: u32,
     canvas_size: (u32, u32),
     input_mode: MultistreamInputMode,
@@ -2856,7 +2870,7 @@ async fn run_pipeline_supervisor(
         bin,
         encoder,
         encoder_settings,
-        fps,
+        video,
         canvas_size,
         input_mode,
         targets,
@@ -3100,12 +3114,16 @@ mod tests {
 
     #[test]
     fn test_build_ffmpeg_native_args() {
+        let v60 = VideoSettings {
+            fps_num: 60,
+            ..VideoSettings::default()
+        };
         let flv_args = build_ffmpeg_native_args(
             "libx264",
             &EncoderSettings::default(),
             1920,
             1080,
-            60,
+            &v60,
             6000,
             Some("tcp://127.0.0.1:45555"),
             true,
@@ -3119,12 +3137,19 @@ mod tests {
         assert!(flv_args.contains(&"pipe:1".to_string()));
         assert!(flv_args.contains(&"1:a:0".to_string()));
 
+        let v30 = VideoSettings {
+            base_width: 1080,
+            base_height: 1920,
+            output_width: 1080,
+            output_height: 1920,
+            ..VideoSettings::default()
+        };
         let direct_args = build_ffmpeg_native_args(
             "h264_qsv",
             &EncoderSettings::default(),
             1080,
             1920,
-            30,
+            &v30,
             3500,
             None,
             false,

@@ -873,7 +873,6 @@ impl PrismCastNativeApp {
         let engine = self.engine.clone();
         let tx = self.bg_tx.clone();
         let is_live = self.multistream.active;
-        let fps = self.settings.studio.fps;
         if is_live {
             self.run_command(
                 "multistream_stop",
@@ -887,9 +886,7 @@ impl PrismCastNativeApp {
                 let mut ms = engine.multistream.lock().await;
                 ms.set_native_mode(true);
             }
-            let res = engine
-                .handle_command("multistream_start", json!({ "fps": fps }))
-                .await;
+            let res = engine.handle_command("multistream_start", json!({})).await;
             let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
             if let Some(st_val) = res.get("status") {
                 if let Ok(st) = serde_json::from_value::<MultistreamEngineStatus>(st_val.clone()) {

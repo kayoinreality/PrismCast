@@ -39,8 +39,8 @@ use crate::protocol::{
     AppSettings, AudioChannel, CanvasOrientation, Destination, ExternalControlStatus,
     GpuPipelineStatus, HostToViewer, HotkeyAction, HotkeyBindings, KitConfig, LiveInfo,
     MultiChatEvent, PlatformId, RecorderNotice, Scene, SourceKind, TelemetryStats, TransitionType,
-    TwitchLoginState, UpdateState, ViewerToHost, MAX_DB, MAX_VIEWERS, MIN_DB, RUST_RPC_PORT,
-    SIGNALING_PORT,
+    TwitchLoginState, UpdateState, VideoSettings, ViewerToHost, MAX_DB, MAX_VIEWERS, MIN_DB,
+    RUST_RPC_PORT, SIGNALING_PORT,
 };
 use crate::recorder::{remux_recording, RecorderEngine};
 use crate::rtc_host::{apply_codec_preference, prefer_opus_stereo, RtcHostState};
@@ -268,6 +268,8 @@ impl AppEngine {
         multistream.set_encoder_settings(initial.stream_encoder.clone());
         multistream.set_dynamic_bitrate(initial.dynamic_bitrate.clone());
         multistream.set_network_settings(initial.network.clone());
+        let (canvas_h, canvas_v) = canvas_sizes(&initial.video);
+        multistream.set_canvas_dimensions(canvas_h, canvas_v);
 
         let audio_mixer = Arc::new(Mutex::new(AudioMixerEngine::new(
             initial.audio_mixer.clone(),
@@ -280,6 +282,7 @@ impl AppEngine {
             GpuCaptureEngine::new_deferred(initial.gpu_pipeline.clone())
         };
         let mut compositor = Compositor::new(initial.studio.clone());
+        compositor.resize_canvas(canvas_h, canvas_v);
         if init_gpu_eagerly
             && initial.gpu_pipeline.prefer_wgpu
             && initial.gpu_pipeline.zero_copy_enabled
@@ -308,7 +311,8 @@ impl AppEngine {
             Some(initial.scenes.custom_transition.clone()),
             now_ms(),
         );
-        let virtual_cam = VirtualCameraEngine::new(initial.virtual_camera.clone());
+        let mut virtual_cam = VirtualCameraEngine::new(initial.virtual_camera.clone());
+        virtual_cam.set_canvas_sizes(canvas_h, canvas_v);
         let rtc_host = RtcHostState::new(
             initial.quality.clone(),
             initial.audio_mixer.party_voice_enabled,
@@ -763,12 +767,22 @@ impl AppEngine {
             ffmpeg_path: snap.ffmpeg_path.clone(),
             width,
             height,
-            fps: snap.studio.fps,
+            video: snap.video.clone(),
             filename_pattern: snap.recording.filename_pattern.clone(),
             split_secs: u64::from(snap.recording.split_minutes) * 60,
             split_bytes,
             audio_tracks: snap.recording.audio_tracks,
         })
+    }
+
+    /// Resolução base travada: transmissão, gravação ou câmera virtual em uso.
+    pub fn canvas_locked(&self) -> bool {
+        let vcam_active = self
+            .virtual_cam
+            .lock()
+            .map(|v| v.status().active)
+            .unwrap_or(false);
+        self.is_busy() || vcam_active
     }
 
     pub fn is_busy(&self) -> bool {
@@ -924,6 +938,21 @@ impl AppEngine {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .apply_settings(next.studio.clone());
+        }
+        if next.video.base_width != prev.video.base_width
+            || next.video.base_height != prev.video.base_height
+        {
+            // Só chega aqui com o estúdio parado (ver `settings.set`): redimensiona os canvas.
+            let (h, v) = canvas_sizes(&next.video);
+            self.compositor
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .resize_canvas(h, v);
+            self.multistream.lock().await.set_canvas_dimensions(h, v);
+            self.virtual_cam
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_canvas_sizes(h, v);
         }
         if serde_json::to_string(&next.scenes).ok() != serde_json::to_string(&prev.scenes).ok() {
             let prog_scene = next
@@ -1142,13 +1171,20 @@ impl AppEngine {
             }
             "settings.set" | "settings_set" => {
                 let patch = params.get("patch").cloned().unwrap_or(params);
-                let (prev, next) = self.apply_settings_patch_internal(patch).await;
-                if serde_json::to_string(&next.external_control).ok()
-                    != serde_json::to_string(&prev.external_control).ok()
-                {
-                    let _ = self.reconcile_obs_ws().await;
+                if patch_changes_base_canvas(&patch) && self.canvas_locked() {
+                    json!({
+                        "ok": false,
+                        "error": "Não é possível mudar a resolução base durante a transmissão ou gravação."
+                    })
+                } else {
+                    let (prev, next) = self.apply_settings_patch_internal(patch).await;
+                    if serde_json::to_string(&next.external_control).ok()
+                        != serde_json::to_string(&prev.external_control).ok()
+                    {
+                        let _ = self.reconcile_obs_ws().await;
+                    }
+                    serde_json::to_value(&next).unwrap_or(Value::Null)
                 }
-                serde_json::to_value(&next).unwrap_or(Value::Null)
             }
             "hotkeys.conflicts" | "hotkeys_conflicts" => {
                 let bindings: HotkeyBindings = params
@@ -2144,10 +2180,13 @@ impl AppEngine {
             }
             "multistream.start" | "multistream_start" => {
                 let settings = self.store.snapshot();
-                let fps = params
-                    .get("fps")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(settings.studio.fps as u64) as u32;
+                let mut video = settings.video.clone();
+                if let Some(fps) = params.get("fps").and_then(|v| v.as_u64()) {
+                    // Compatibilidade: `fps` avulso substitui a taxa inteira da saída.
+                    video.fps_num = fps as u32;
+                    video.fps_den = 1;
+                    video.normalize();
+                }
 
                 let dests_with_keys: Vec<(Destination, Option<String>)> = settings
                     .destinations
@@ -2162,7 +2201,7 @@ impl AppEngine {
                     .multistream
                     .lock()
                     .await
-                    .start_destinations(&dests_with_keys, fps, settings.ffmpeg_path)
+                    .start_destinations(&dests_with_keys, video, settings.ffmpeg_path)
                     .await;
                 match res {
                     Ok(status) => {
@@ -2665,6 +2704,19 @@ pub use server::{
 fn _keep_unused_imports_happy() {
     let _: Option<PathBuf> = None;
     let _: Option<MultiChatEvent> = None;
+}
+
+/// `true` quando o patch altera a resolução base (mudança que exige compositor parado).
+pub fn patch_changes_base_canvas(patch: &Value) -> bool {
+    let video = patch.get("video");
+    video.is_some_and(|v| v.get("baseWidth").is_some() || v.get("baseHeight").is_some())
+}
+
+/// Tamanhos dos canvas (horizontal, vertical) para uma base `video`. O vertical é o horizontal
+/// girado (9:16 para 16:9), como sempre foi.
+pub fn canvas_sizes(video: &VideoSettings) -> ((u32, u32), (u32, u32)) {
+    let horiz = (video.base_width, video.base_height);
+    (horiz, (video.base_height, video.base_width))
 }
 
 #[cfg(test)]

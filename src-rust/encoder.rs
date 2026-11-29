@@ -7,7 +7,8 @@
 
 use crate::multistream::{run_ffmpeg_probe, PROBE_TIMEOUT};
 use crate::protocol::{
-    EncoderCodec, EncoderKind, EncoderPreset, EncoderProfile, EncoderSettings, RateControl,
+    ColorRange, ColorSpace, EncoderCodec, EncoderKind, EncoderPreset, EncoderProfile,
+    EncoderSettings, RateControl, ScaleFilter, VideoSettings,
 };
 
 /// Encoders do FFmpeg que valem a pena testar. Cobre software e todas as famílias de
@@ -301,7 +302,12 @@ fn preset_args(backend: Backend, preset: EncoderPreset) -> Vec<String> {
     }
 }
 
-fn profile_args(backend: Backend, out: OutCodec, profile: EncoderProfile) -> Vec<String> {
+fn profile_args(
+    backend: Backend,
+    out: OutCodec,
+    profile: EncoderProfile,
+    hdr: bool,
+) -> Vec<String> {
     if backend == Backend::OpenH264 {
         return Vec::new();
     }
@@ -311,29 +317,146 @@ fn profile_args(backend: Backend, out: OutCodec, profile: EncoderProfile) -> Vec
             EncoderProfile::Main => "main",
             EncoderProfile::High => "high",
         },
-        // HEVC sempre Main (o único perfil usado na transmissão).
+        // HEVC sempre Main; em HDR (10 bits) vira Main 10.
+        OutCodec::Hevc if hdr => "main10",
         OutCodec::Hevc => "main",
         OutCodec::Av1 => return Vec::new(),
     };
     vec!["-profile:v".to_string(), value.to_string()]
 }
 
-/// Argumentos de codificação de vídeo + áudio (`-c:v … -c:a aac …`) para `fps` e `bitrate_kbps`.
-///
-/// `detected` é o encoder H.264 que o probe achou (`h264_nvenc`, `libx264`, …); `settings`
-/// decide o encoder final (ver [`ffmpeg_encoder_name`]). `bitrate_kbps` é a taxa efetiva
-/// (vinda do grupo/ABR na transmissão); o pico de VBR é `max(settings.max_bitrate_kbps, bitrate_kbps)`.
-pub fn av_encoder_args(
+/// `true` para os espaços HDR (Rec.2100 PQ e HLG), que pedem 10 bits e HEVC/AV1.
+pub fn is_hdr(space: ColorSpace) -> bool {
+    matches!(space, ColorSpace::Rec2100Pq | ColorSpace::Rec2100Hlg)
+}
+
+/// Taxa de quadros como o FFmpeg aceita: `30` ou fração `30000/1001`.
+pub fn fps_string(num: u32, den: u32) -> String {
+    if den <= 1 {
+        num.to_string()
+    } else {
+        format!("{num}/{den}")
+    }
+}
+
+/// Espaço de cor efetivamente usado. H.264 não carrega HDR: cai para Rec.709 com aviso.
+pub fn effective_color_space(video: &VideoSettings, out_h264: bool) -> ColorSpace {
+    if out_h264 && is_hdr(video.color_space) {
+        log::warn!(
+            "[encoder] HDR exige HEVC ou AV1; H.264 usa Rec.709 em vez de {:?}",
+            video.color_space
+        );
+        return ColorSpace::Rec709;
+    }
+    video.color_space
+}
+
+fn scale_flags_name(filter: ScaleFilter) -> &'static str {
+    match filter {
+        ScaleFilter::Bilinear => "bilinear",
+        ScaleFilter::Area => "area",
+        ScaleFilter::Bicubic => "bicubic",
+        ScaleFilter::Lanczos => "lanczos",
+    }
+}
+
+fn matrix_name(space: ColorSpace) -> &'static str {
+    match space {
+        ColorSpace::Rec601 => "bt601",
+        ColorSpace::Rec709 => "bt709",
+        ColorSpace::Rec2100Pq | ColorSpace::Rec2100Hlg => "bt2020",
+    }
+}
+
+fn range_name(range: ColorRange) -> &'static str {
+    match range {
+        ColorRange::Limited => "tv",
+        ColorRange::Full => "pc",
+    }
+}
+
+/// Formato de pixel default (sem aceleração) para o espaço de cor: 8 ou 10 bits.
+fn default_pix_fmt(space: ColorSpace) -> &'static str {
+    if is_hdr(space) {
+        "yuv420p10le"
+    } else {
+        "yuv420p"
+    }
+}
+
+/// Cadeia `-vf` da saída: `scale` (tamanho, filtro, matriz e faixa de cor) seguido do formato
+/// de pixel. Sempre há conversão RGB→YUV, então a matriz precisa ir no `scale`; por isso o
+/// `format=` vem depois (ele faz o `scale` converter para YUV com a matriz escolhida).
+/// `format_tail` substitui o `format=` default (ex.: `format=nv12,hwupload` no VAAPI).
+pub fn video_filter_chain(video: &VideoSettings, format_tail: Option<&str>) -> String {
+    let tail = match format_tail {
+        Some(t) => t.to_string(),
+        None => format!("format={}", default_pix_fmt(video.color_space)),
+    };
+    format!(
+        "scale={}:{}:flags={}:out_color_matrix={}:out_range={},{}",
+        video.output_width,
+        video.output_height,
+        scale_flags_name(video.scale_filter),
+        matrix_name(video.color_space),
+        range_name(video.color_range),
+        tail,
+    )
+}
+
+/// Argumentos `-colorspace`/`-color_primaries`/`-color_trc`/`-color_range` (tags da saída).
+pub fn color_tag_args(space: ColorSpace, range: ColorRange) -> Vec<String> {
+    let (cs, prim, trc) = match space {
+        ColorSpace::Rec601 => ("smpte170m", "smpte170m", "smpte170m"),
+        ColorSpace::Rec709 => ("bt709", "bt709", "bt709"),
+        ColorSpace::Rec2100Pq => ("bt2020nc", "bt2020", "smpte2084"),
+        ColorSpace::Rec2100Hlg => ("bt2020nc", "bt2020", "arib-std-b67"),
+    };
+    let r = match range {
+        ColorRange::Limited => "tv",
+        ColorRange::Full => "pc",
+    };
+    [
+        ("-colorspace", cs),
+        ("-color_primaries", prim),
+        ("-color_trc", trc),
+        ("-color_range", r),
+    ]
+    .iter()
+    .flat_map(|(k, v)| [(*k).to_string(), (*v).to_string()])
+    .collect()
+}
+
+/// Pixel format de 10 bits para HDR: software (x265/SVT-AV1) usa `yuv420p10le`; hardware, `p010le`.
+fn pix_fmt_for(backend: Backend, hdr: bool) -> &'static str {
+    match (hdr, backend) {
+        (false, _) => "yuv420p",
+        (true, Backend::X265 | Backend::SvtAv1) => "yuv420p10le",
+        (true, _) => "p010le",
+    }
+}
+
+/// Núcleo do bloco de vídeo + áudio. `video = None` é o caminho WebM legado (sem escala, cor
+/// ou fração de FPS); `Some` aplica [`VideoSettings`] inteiro.
+fn encoder_args_core(
     settings: &EncoderSettings,
     detected: &str,
-    fps: u32,
+    fps_num: u32,
+    fps_den: u32,
+    video: Option<&VideoSettings>,
     bitrate_kbps: u32,
 ) -> Vec<String> {
     let name = ffmpeg_encoder_name(settings, detected);
     let (backend, out) = classify(&name);
-    let fps = fps.clamp(1, 240);
-    let gop = (fps * settings.keyint_sec.max(1)).to_string();
+    let fps_num = fps_num.max(1);
+    let fps_den = fps_den.max(1);
+    let fps_str = fps_string(fps_num, fps_den);
+    let fps_real = f64::from(fps_num) / f64::from(fps_den);
+    let gop = ((fps_real * f64::from(settings.keyint_sec.max(1))).round() as u32).max(1);
+    let gop_str = gop.to_string();
     let max_kbps = settings.max_bitrate_kbps.max(bitrate_kbps);
+    let color = video.map(|v| effective_color_space(v, out == OutCodec::H264));
+    let hdr = color.is_some_and(is_hdr);
 
     let mut args: Vec<String> = vec!["-c:v".into(), name.clone()];
     args.extend(rate_control_args(
@@ -344,7 +467,7 @@ pub fn av_encoder_args(
         max_kbps,
     ));
     args.extend(preset_args(backend, settings.preset));
-    args.extend(profile_args(backend, out, settings.profile));
+    args.extend(profile_args(backend, out, settings.profile, hdr));
 
     // Baseline e OpenH264 não suportam B-frames.
     let no_bframes = backend == Backend::OpenH264
@@ -352,16 +475,44 @@ pub fn av_encoder_args(
     let bframes = if no_bframes { 0 } else { settings.bframes };
     args.extend(["-bf".into(), bframes.to_string()]);
 
-    args.extend(["-g".into(), gop.clone(), "-keyint_min".into(), gop]);
+    args.extend(["-g".into(), gop_str.clone(), "-keyint_min".into(), gop_str]);
 
-    if backend == Backend::Vaapi {
-        // VAAPI exige frames NV12 no dispositivo de hardware.
-        args.extend(["-vf".into(), "format=nv12,hwupload".into()]);
-    } else {
-        args.extend(["-pix_fmt".into(), "yuv420p".into()]);
+    match (video, color) {
+        (Some(v), Some(space)) => {
+            let mut out_video = v.clone();
+            out_video.color_space = space;
+            // VAAPI exige o formato no dispositivo (NV12, ou P010 em HDR); o resto usa `-pix_fmt`.
+            let pix = if backend == Backend::Vaapi {
+                if hdr {
+                    "p010le"
+                } else {
+                    "nv12"
+                }
+            } else {
+                pix_fmt_for(backend, hdr)
+            };
+            let tail = if backend == Backend::Vaapi {
+                format!("format={pix},hwupload")
+            } else {
+                format!("format={pix}")
+            };
+            args.extend(["-vf".into(), video_filter_chain(&out_video, Some(&tail))]);
+            if backend != Backend::Vaapi {
+                args.extend(["-pix_fmt".into(), pix.into()]);
+            }
+            args.extend(color_tag_args(space, v.color_range));
+        }
+        _ => {
+            if backend == Backend::Vaapi {
+                // VAAPI exige frames NV12 no dispositivo de hardware.
+                args.extend(["-vf".into(), "format=nv12,hwupload".into()]);
+            } else {
+                args.extend(["-pix_fmt".into(), "yuv420p".into()]);
+            }
+        }
     }
 
-    args.extend(["-r".into(), fps.to_string()]);
+    args.extend(["-r".into(), fps_str]);
 
     args.extend([
         "-c:a".into(),
@@ -374,6 +525,39 @@ pub fn av_encoder_args(
         "2".into(),
     ]);
     args
+}
+
+/// Argumentos de codificação de vídeo + áudio (`-c:v … -c:a aac …`) para `fps` inteiro, sem
+/// escala nem tags de cor (caminho WebM legado).
+///
+/// `detected` é o encoder H.264 que o probe achou (`h264_nvenc`, `libx264`, …); `settings`
+/// decide o encoder final (ver [`ffmpeg_encoder_name`]). `bitrate_kbps` é a taxa efetiva
+/// (vinda do grupo/ABR na transmissão); o pico de VBR é `max(settings.max_bitrate_kbps, bitrate_kbps)`.
+pub fn av_encoder_args(
+    settings: &EncoderSettings,
+    detected: &str,
+    fps: u32,
+    bitrate_kbps: u32,
+) -> Vec<String> {
+    encoder_args_core(settings, detected, fps.clamp(1, 240), 1, None, bitrate_kbps)
+}
+
+/// Argumentos de vídeo + áudio para a saída descrita por [`VideoSettings`]: FPS fracionário
+/// (`-r 30000/1001`), GOP = round(fps × keyint), `-vf` de escala/cor e tags de cor.
+pub fn av_encoder_args_video(
+    settings: &EncoderSettings,
+    detected: &str,
+    video: &VideoSettings,
+    bitrate_kbps: u32,
+) -> Vec<String> {
+    encoder_args_core(
+        settings,
+        detected,
+        video.fps_num,
+        video.fps_den,
+        Some(video),
+        bitrate_kbps,
+    )
 }
 
 /// Testa cada encoder de [`ENCODER_CANDIDATES`] codificando 1 frame preto. Retorna os que funcionam,
@@ -909,5 +1093,223 @@ mod tests {
     async fn probe_missing_binary_returns_empty() {
         let found = probe_available_encoders("/nonexistent/prismcast-ffmpeg-xyz").await;
         assert!(found.is_empty());
+    }
+
+    fn video(
+        out: (u32, u32),
+        filter: ScaleFilter,
+        fps: (u32, u32),
+        space: ColorSpace,
+        range: ColorRange,
+    ) -> VideoSettings {
+        VideoSettings {
+            base_width: 1280,
+            base_height: 720,
+            output_width: out.0,
+            output_height: out.1,
+            scale_filter: filter,
+            fps_num: fps.0,
+            fps_den: fps.1,
+            color_space: space,
+            color_range: range,
+        }
+    }
+
+    #[test]
+    fn fps_string_accepts_fractions() {
+        assert_eq!(fps_string(30, 1), "30");
+        assert_eq!(fps_string(30000, 1001), "30000/1001");
+        assert_eq!(fps_string(60, 0), "60");
+    }
+
+    #[test]
+    fn filter_chain_scales_with_flags_matrix_and_range() {
+        let v = video(
+            (640, 360),
+            ScaleFilter::Lanczos,
+            (30, 1),
+            ColorSpace::Rec709,
+            ColorRange::Limited,
+        );
+        assert_eq!(
+            video_filter_chain(&v, None),
+            "scale=640:360:flags=lanczos:out_color_matrix=bt709:out_range=tv,format=yuv420p"
+        );
+        let full = video(
+            (1280, 720),
+            ScaleFilter::Area,
+            (30, 1),
+            ColorSpace::Rec601,
+            ColorRange::Full,
+        );
+        assert_eq!(
+            video_filter_chain(&full, Some("format=nv12,hwupload")),
+            "scale=1280:720:flags=area:out_color_matrix=bt601:out_range=pc,format=nv12,hwupload"
+        );
+    }
+
+    #[test]
+    fn filter_chain_flags_for_every_scale_filter() {
+        for (f, name) in [
+            (ScaleFilter::Bilinear, "bilinear"),
+            (ScaleFilter::Area, "area"),
+            (ScaleFilter::Bicubic, "bicubic"),
+            (ScaleFilter::Lanczos, "lanczos"),
+        ] {
+            let v = video((2, 2), f, (30, 1), ColorSpace::Rec709, ColorRange::Limited);
+            assert!(video_filter_chain(&v, None).contains(&format!("flags={name}")));
+        }
+    }
+
+    #[test]
+    fn color_tags_for_every_space_and_range() {
+        let cases = [
+            (ColorSpace::Rec601, "smpte170m", "smpte170m", "smpte170m"),
+            (ColorSpace::Rec709, "bt709", "bt709", "bt709"),
+            (ColorSpace::Rec2100Pq, "bt2020nc", "bt2020", "smpte2084"),
+            (ColorSpace::Rec2100Hlg, "bt2020nc", "bt2020", "arib-std-b67"),
+        ];
+        for (space, cs, prim, trc) in cases {
+            for (range, r) in [(ColorRange::Limited, "tv"), (ColorRange::Full, "pc")] {
+                let args = color_tag_args(space, range);
+                let expected = [
+                    "-colorspace",
+                    cs,
+                    "-color_primaries",
+                    prim,
+                    "-color_trc",
+                    trc,
+                    "-color_range",
+                    r,
+                ];
+                assert_eq!(args, expected, "space={space:?} range={range:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn hdr_is_rejected_for_h264_and_falls_back_to_rec709() {
+        let hdr = video(
+            (1280, 720),
+            ScaleFilter::Bicubic,
+            (30, 1),
+            ColorSpace::Rec2100Pq,
+            ColorRange::Limited,
+        );
+        assert_eq!(effective_color_space(&hdr, true), ColorSpace::Rec709);
+        assert_eq!(effective_color_space(&hdr, false), ColorSpace::Rec2100Pq);
+        let sdr = VideoSettings {
+            color_space: ColorSpace::Rec601,
+            ..hdr.clone()
+        };
+        assert_eq!(effective_color_space(&sdr, true), ColorSpace::Rec601);
+    }
+
+    #[test]
+    fn video_args_use_fractional_fps_gop_and_scale() {
+        let s = EncoderSettings {
+            kind: EncoderKind::X264,
+            codec: EncoderCodec::H264,
+            keyint_sec: 2,
+            ..EncoderSettings::default()
+        };
+        let v = video(
+            (640, 360),
+            ScaleFilter::Bicubic,
+            (30000, 1001),
+            ColorSpace::Rec709,
+            ColorRange::Limited,
+        );
+        let args = av_encoder_args_video(&s, "", &v, 4000);
+        assert!(has_pair(&args, "-r", "30000/1001"));
+        // 29,97 × 2 s = 59,94 → 60 quadros de GOP.
+        assert!(has_pair(&args, "-g", "60"));
+        assert!(has_pair(&args, "-keyint_min", "60"));
+        assert!(has_pair(&args, "-color_range", "tv"));
+        assert!(has_pair(&args, "-colorspace", "bt709"));
+        assert!(has_pair(&args, "-pix_fmt", "yuv420p"));
+        let vf = value_of(&args, "-vf").unwrap();
+        assert!(vf.starts_with("scale=640:360:flags=bicubic"), "{vf}");
+        assert!(has_token(&args, "-c:v"));
+    }
+
+    #[test]
+    fn hdr_hevc_uses_main10_and_10_bit_pixels() {
+        let hevc = EncoderSettings {
+            kind: EncoderKind::X264,
+            codec: EncoderCodec::Hevc,
+            ..EncoderSettings::default()
+        };
+        let v = video(
+            (1920, 1080),
+            ScaleFilter::Bicubic,
+            (60, 1),
+            ColorSpace::Rec2100Hlg,
+            ColorRange::Limited,
+        );
+        let args = av_encoder_args_video(&hevc, "", &v, 12000);
+        assert!(has_pair(&args, "-profile:v", "main10"));
+        assert!(has_pair(&args, "-pix_fmt", "yuv420p10le"));
+        assert!(has_pair(&args, "-color_trc", "arib-std-b67"));
+        let vf = value_of(&args, "-vf").unwrap();
+        assert!(vf.ends_with(",format=yuv420p10le"), "{vf}");
+        assert!(vf.contains("out_color_matrix=bt2020"));
+
+        let nvenc = EncoderSettings {
+            kind: EncoderKind::Nvenc,
+            codec: EncoderCodec::Hevc,
+            ..EncoderSettings::default()
+        };
+        let args = av_encoder_args_video(&nvenc, "", &v, 12000);
+        assert!(has_pair(&args, "-pix_fmt", "p010le"));
+    }
+
+    #[test]
+    fn hdr_h264_request_encodes_rec709_8_bit() {
+        let s = EncoderSettings {
+            kind: EncoderKind::X264,
+            codec: EncoderCodec::H264,
+            ..EncoderSettings::default()
+        };
+        let v = video(
+            (1280, 720),
+            ScaleFilter::Bicubic,
+            (30, 1),
+            ColorSpace::Rec2100Pq,
+            ColorRange::Full,
+        );
+        let args = av_encoder_args_video(&s, "", &v, 6000);
+        assert!(has_pair(&args, "-color_trc", "bt709"));
+        assert!(has_pair(&args, "-pix_fmt", "yuv420p"));
+        assert!(!args.iter().any(|a| a == "smpte2084"));
+    }
+
+    #[test]
+    fn vaapi_keeps_hwupload_chain_after_scale() {
+        let s = EncoderSettings {
+            kind: EncoderKind::Vaapi,
+            codec: EncoderCodec::H264,
+            ..EncoderSettings::default()
+        };
+        let v = video(
+            (640, 360),
+            ScaleFilter::Bilinear,
+            (30, 1),
+            ColorSpace::Rec709,
+            ColorRange::Limited,
+        );
+        let args = av_encoder_args_video(&s, "h264_vaapi", &v, 3000);
+        let vf = value_of(&args, "-vf").unwrap();
+        assert!(vf.starts_with("scale=640:360"), "{vf}");
+        assert!(vf.ends_with(",format=nv12,hwupload"), "{vf}");
+        assert!(!args.iter().any(|a| a == "-pix_fmt"));
+    }
+
+    #[test]
+    fn legacy_args_keep_integer_fps_without_scale_or_tags() {
+        let s = EncoderSettings::default();
+        let args = av_encoder_args(&s, "libx264", 60, 6000);
+        assert!(has_pair(&args, "-r", "60"));
+        assert!(!args.iter().any(|a| a == "-vf" || a == "-color_range"));
     }
 }

@@ -6,6 +6,8 @@ use super::*;
 // ------------------------------------------------------------------ Workspace do Estúdio
 
 pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    let h_aspect =
+        app.settings.video.base_width as f32 / app.settings.video.base_height.max(1) as f32;
     let ctx = ui.ctx().clone();
     let prism = ctx.prism_theme();
     // Modo ao vivo: durante a transmissão só Palco, Cenas e Chat ficam à vista.
@@ -260,6 +262,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     .as_ref()
                                     .or(app.tex_program_h.as_ref()),
                                 editing_scene.as_ref(),
+                                h_aspect,
                                 false,
                                 true,
                                 selected_id.as_deref(),
@@ -283,6 +286,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 theme::TALLY,
                                 app.tex_program_h.as_ref(),
                                 program_scene.as_ref(),
+                                h_aspect,
                                 false,
                                 false,
                                 None,
@@ -312,6 +316,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 },
                                 app.tex_program_h.as_ref(),
                                 editing_scene.as_ref(),
+                                h_aspect,
                                 false,
                                 !app.edit_vertical,
                                 selected_id.as_deref(),
@@ -333,6 +338,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 },
                                 app.tex_program_v.as_ref(),
                                 editing_scene.as_ref(),
+                                h_aspect,
                                 true,
                                 app.edit_vertical,
                                 selected_id.as_deref(),
@@ -357,6 +363,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             },
                             app.tex_program_h.as_ref(),
                             editing_scene.as_ref(),
+                            h_aspect,
                             false,
                             true,
                             selected_id.as_deref(),

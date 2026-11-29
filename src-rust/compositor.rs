@@ -1200,6 +1200,34 @@ impl<B: CompositorBackend> Compositor<B> {
         self.telemetry.target_fps = self.studio.fps;
     }
 
+    /// Muda o tamanho dos canvas horizontal (`horiz`) e vertical (`vert`) sem perder cenas nem
+    /// transições. Os buffers de trabalho são realocados; as cenas usam coordenadas normalizadas,
+    /// então os itens continuam no mesmo lugar relativo ao canvas. Sem efeito se o tamanho não mudou.
+    pub fn resize_canvas(&mut self, horiz: (u32, u32), vert: (u32, u32)) {
+        if self.program.width == horiz.0
+            && self.program.height == horiz.1
+            && self.vertical.width == vert.0
+            && self.vertical.height == vert.1
+        {
+            return;
+        }
+        self.program = FrameBuffer::new(horiz.0, horiz.1);
+        self.scratch_h = FrameBuffer::new(horiz.0, horiz.1);
+        self.scratch_in_h = FrameBuffer::new(horiz.0, horiz.1);
+        self.vertical = FrameBuffer::new(vert.0, vert.1);
+        self.scratch_v = FrameBuffer::new(vert.0, vert.1);
+        self.scratch_in_v = FrameBuffer::new(vert.0, vert.1);
+        self.next_tick_due_ms = None;
+    }
+
+    /// Tamanho atual do canvas horizontal (programa) e do vertical.
+    pub fn canvas_sizes(&self) -> ((u32, u32), (u32, u32)) {
+        (
+            (self.program.width, self.program.height),
+            (self.vertical.width, self.vertical.height),
+        )
+    }
+
     pub fn studio_settings(&self) -> &StudioCompositorSettings {
         &self.studio
     }

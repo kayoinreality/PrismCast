@@ -25,15 +25,6 @@ const FORMATS: [(&str, &str, RecordingFormat); 4] = [
     ("WebM", "webm", RecordingFormat::Webm),
 ];
 
-const RESOLUTIONS: [(&str, u32); 4] = [
-    ("720p", 720),
-    ("1080p", 1080),
-    ("1440p", 1440),
-    ("2160p", 2160),
-];
-
-const FPS_OPTIONS: [u32; 4] = [24, 30, 48, 60];
-
 /// Codec do preview remoto (WebRTC, `quality.codec`). Não é o codec do encoder de transmissão.
 const PREVIEW_CODECS: [(&str, &str, VideoCodec); 4] = [
     ("Auto", "auto", VideoCodec::Auto),
@@ -502,36 +493,12 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
             ui.add_space(12.0);
 
-            // ---- Resolução
-            field_label(ui, color, "Resolução");
-            let heights: Vec<u32> = RESOLUTIONS.iter().map(|(_, h)| *h).collect();
-            let res_labels: Vec<&str> = RESOLUTIONS.iter().map(|(l, _)| *l).collect();
-            let mut res_idx =
-                nearest_index(&heights, app.settings.quality.max_height.unwrap_or(1080));
-            if ui
-                .add(GlassSegmented::new(&mut res_idx, &res_labels).height(30.0))
-                .changed()
-            {
-                let h = RESOLUTIONS[res_idx].1;
-                app.settings.quality.max_height = Some(h);
-                app.persist_settings(json!({ "quality": { "maxHeight": h } }));
-            }
-
-            ui.add_space(12.0);
-
-            // ---- FPS
-            field_label(ui, color, "Quadros por segundo");
-            let fps_labels: Vec<String> = FPS_OPTIONS.iter().map(|f| f.to_string()).collect();
-            let fps_refs: Vec<&str> = fps_labels.iter().map(String::as_str).collect();
-            let mut fps_idx = nearest_index(&FPS_OPTIONS, app.settings.quality.fps);
-            if ui
-                .add(GlassSegmented::new(&mut fps_idx, &fps_refs).height(30.0))
-                .changed()
-            {
-                let fps = FPS_OPTIONS[fps_idx];
-                app.settings.quality.fps = fps;
-                app.persist_settings(json!({ "quality": { "fps": fps } }));
-            }
+            // Resolução e FPS da saída vêm do cartão VÍDEO (fonte única da verdade).
+            hint(
+                ui,
+                color,
+                tr("Resolução e FPS da saída: veja o cartão VÍDEO, acima."),
+            );
 
             ui.add_space(12.0);
 

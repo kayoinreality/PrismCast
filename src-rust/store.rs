@@ -640,6 +640,32 @@ fn migrate_v2_json(raw: &mut Map<String, Value>, vault: &SecretVault) -> bool {
     true
 }
 
+/// Mantém `video.fps` e `studio.fps` em sincronia (`studio.fps` é o campo legado, em inteiro).
+///
+/// - Carregamento (`prev = None`): se a taxa de `video` ainda é a padrão (30), herda o
+///   `studio.fps` salvo por versões antigas. Senão `video` manda e `studio.fps` acompanha.
+/// - Alteração: se `video` mudou, `studio.fps = round(fps)`; se só `studio.fps` mudou (tela
+///   antiga de FPS), `video` vira `studio.fps / 1`.
+pub fn sync_video_fps(prev: Option<&AppSettings>, next: &mut AppSettings) {
+    let video_fps_changed = prev.is_some_and(|p| {
+        p.video.fps_num != next.video.fps_num || p.video.fps_den != next.video.fps_den
+    });
+    let studio_fps_changed = prev.is_some_and(|p| p.studio.fps != next.studio.fps);
+    let video_is_default_fps = next.video.fps_num == 30 && next.video.fps_den == 1;
+
+    if prev.is_none() {
+        if video_is_default_fps && next.studio.fps != 30 {
+            next.video.fps_num = next.studio.fps;
+            next.video.fps_den = 1;
+        }
+    } else if studio_fps_changed && !video_fps_changed {
+        next.video.fps_num = next.studio.fps;
+        next.video.fps_den = 1;
+    }
+    next.video.normalize();
+    next.studio.fps = (next.video.fps().round() as u32).clamp(1, 240);
+}
+
 fn validate_and_normalize(mut settings: AppSettings, vault: &SecretVault) -> AppSettings {
     if settings.destinations.is_empty() {
         settings.destinations = default_destinations();
@@ -673,6 +699,7 @@ fn validate_and_normalize(mut settings: AppSettings, vault: &SecretVault) -> App
     }
 
     settings.normalize();
+    sync_video_fps(None, &mut settings);
     settings
 }
 
@@ -808,7 +835,9 @@ impl SettingsStore {
                         }
                     }
                 }
-                *guard = validate_and_normalize(updated, &self.vault);
+                let mut next = validate_and_normalize(updated, &self.vault);
+                sync_video_fps(Some(&prev), &mut next);
+                *guard = next;
             }
         }
 
@@ -1097,5 +1126,46 @@ mod tests {
         let reloaded = SettingsStore::with_dir(dir.clone()).snapshot();
         assert_eq!(reloaded.live_info.title, "Jogando ao vivo");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fps_migrates_from_studio_on_load_when_video_is_default() {
+        let mut s = AppSettings::default();
+        s.studio.fps = 60;
+        sync_video_fps(None, &mut s);
+        assert_eq!((s.video.fps_num, s.video.fps_den), (60, 1));
+        assert_eq!(s.studio.fps, 60);
+    }
+
+    #[test]
+    fn fps_on_load_keeps_custom_video_rate_and_updates_studio() {
+        let mut s = AppSettings::default();
+        s.studio.fps = 60;
+        s.video.fps_num = 30000;
+        s.video.fps_den = 1001;
+        sync_video_fps(None, &mut s);
+        assert_eq!((s.video.fps_num, s.video.fps_den), (30000, 1001));
+        assert_eq!(s.studio.fps, 30);
+    }
+
+    #[test]
+    fn fps_change_on_video_writes_rounded_studio_fps() {
+        let prev = AppSettings::default();
+        let mut next = prev.clone();
+        next.video.fps_num = 60000;
+        next.video.fps_den = 1001;
+        sync_video_fps(Some(&prev), &mut next);
+        assert_eq!(next.studio.fps, 60);
+        assert_eq!((next.video.fps_num, next.video.fps_den), (60000, 1001));
+    }
+
+    #[test]
+    fn legacy_studio_fps_change_drives_video() {
+        let prev = AppSettings::default();
+        let mut next = prev.clone();
+        next.studio.fps = 24;
+        sync_video_fps(Some(&prev), &mut next);
+        assert_eq!((next.video.fps_num, next.video.fps_den), (24, 1));
+        assert_eq!(next.studio.fps, 24);
     }
 }

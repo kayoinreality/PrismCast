@@ -15,9 +15,9 @@
 //!
 //! O áudio chega ao FFmpeg pela bridge TCP loopback usada na transmissão (uma por processo).
 
-use crate::encoder::av_encoder_args;
+use crate::encoder::{av_encoder_args_video, fps_string, video_filter_chain};
 use crate::multistream::{resolve_ffmpeg_bin, start_native_audio_bridge, MultistreamInputMode};
-use crate::protocol::{EncoderSettings, RecordingFormat};
+use crate::protocol::{EncoderSettings, RecordingFormat, VideoSettings};
 use crate::recorder::recording_extension;
 use chrono::{DateTime, Local};
 use std::collections::{HashSet, VecDeque};
@@ -64,9 +64,11 @@ pub struct NativeRecorderConfig {
     /// Encoder H.264 detectado pelo probe do FFmpeg (vazio ou `nenhum` = libx264).
     pub detected_encoder: String,
     pub ffmpeg_path: Option<String>,
+    /// Tamanho do canvas de entrada (base); a saída é escalada por `video`.
     pub width: u32,
     pub height: u32,
-    pub fps: u32,
+    /// Saída de vídeo (resolução, FPS fracionário, filtro de escala, cor).
+    pub video: VideoSettings,
     /// Padrão strftime do nome, sem extensão (vazio usa [`DEFAULT_FILENAME_PATTERN`]).
     pub filename_pattern: String,
     /// Divide a gravação a cada N segundos (0 = desligado).
@@ -243,12 +245,12 @@ pub fn build_recorder_args(
     detected_encoder: &str,
     width: u32,
     height: u32,
-    fps: u32,
+    video: &VideoSettings,
     audio: &[RecorderAudio<'_>],
     output: &Path,
     segment_secs: u64,
 ) -> Vec<String> {
-    let fps = fps.clamp(1, 240);
+    let fps = fps_string(video.fps_num, video.fps_den);
     let detected = if detected_encoder == NO_ENCODER {
         ""
     } else {
@@ -281,7 +283,7 @@ pub fn build_recorder_args(
             "-video_size",
             &format!("{width}x{height}"),
             "-framerate",
-            &fps.to_string(),
+            &fps,
             "-i",
             "pipe:0",
         ]
@@ -351,19 +353,20 @@ pub fn build_recorder_args(
     let bitrate = encoder.bitrate_kbps.max(500);
     match format {
         RecordingFormat::Webm => {
-            let gop = (fps * encoder.keyint_sec.max(1)).to_string();
+            let fps_real = f64::from(video.fps_num.max(1)) / f64::from(video.fps_den.max(1));
+            let gop = ((fps_real * f64::from(encoder.keyint_sec.max(1))).round() as u32).max(1);
             args.extend(
                 [
                     "-c:v",
                     "libvpx-vp9",
                     "-b:v",
                     &format!("{bitrate}k"),
-                    "-pix_fmt",
-                    "yuv420p",
+                    "-vf",
+                    &video_filter_chain(video, None),
                     "-r",
-                    &fps.to_string(),
+                    &fps,
                     "-g",
-                    &gop,
+                    &gop.to_string(),
                     "-c:a",
                     "libopus",
                     "-b:a",
@@ -378,7 +381,7 @@ pub fn build_recorder_args(
             );
         }
         RecordingFormat::Mp4 | RecordingFormat::Mov => {
-            args.extend(av_encoder_args(encoder, detected, fps, bitrate));
+            args.extend(av_encoder_args_video(encoder, detected, video, bitrate));
             // Com segmentos, o movflags vai para `-segment_format_options` (abaixo).
             if segment_secs == 0 {
                 args.extend(
@@ -389,7 +392,7 @@ pub fn build_recorder_args(
             }
         }
         RecordingFormat::Mkv => {
-            args.extend(av_encoder_args(encoder, detected, fps, bitrate));
+            args.extend(av_encoder_args_video(encoder, detected, video, bitrate));
         }
     }
 
@@ -659,7 +662,7 @@ async fn spawn_segment(
             &cfg.detected_encoder,
             cfg.width,
             cfg.height,
-            cfg.fps,
+            &cfg.video,
             &audio,
             &output,
             cfg.split_secs,
@@ -1074,7 +1077,7 @@ mod tests {
             "libx264",
             1920,
             1080,
-            30,
+            &VideoSettings::default(),
             &[RecorderAudio {
                 track: 1,
                 source: audio,
@@ -1091,7 +1094,7 @@ mod tests {
             "libx264",
             1920,
             1080,
-            30,
+            &VideoSettings::default(),
             &[RecorderAudio {
                 track: 1,
                 source: Some("tcp://127.0.0.1:9"),
@@ -1179,7 +1182,7 @@ mod tests {
             NO_ENCODER,
             640,
             480,
-            30,
+            &VideoSettings::default(),
             &[RecorderAudio {
                 track: 1,
                 source: None,
@@ -1325,7 +1328,7 @@ mod tests {
             ffmpeg_path: Some("/nonexistent/ffmpeg-prismcast-test".to_string()),
             width: 64,
             height: 64,
-            fps: 30,
+            video: VideoSettings::default(),
             filename_pattern: DEFAULT_FILENAME_PATTERN.to_string(),
             split_secs: 0,
             split_bytes: 0,
@@ -1385,7 +1388,13 @@ mod tests {
             ffmpeg_path: None,
             width: size,
             height: size,
-            fps: 30,
+            video: VideoSettings {
+                base_width: size,
+                base_height: size,
+                output_width: size,
+                output_height: size,
+                ..VideoSettings::default()
+            },
             filename_pattern: DEFAULT_FILENAME_PATTERN.to_string(),
             split_secs,
             split_bytes,
@@ -1653,7 +1662,7 @@ mod tests {
             "libx264",
             640,
             480,
-            30,
+            &VideoSettings::default(),
             &audio,
             Path::new("/tmp/multi.mkv"),
             0,
@@ -1687,7 +1696,7 @@ mod tests {
             "libx264",
             640,
             480,
-            30,
+            &VideoSettings::default(),
             &audio,
             Path::new("/tmp/one.mp4"),
             0,

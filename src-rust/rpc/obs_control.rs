@@ -87,6 +87,10 @@ impl AppEngine {
 }
 
 impl ObsControlHost for AppEngine {
+    fn video_settings(&self) -> crate::protocol::VideoSettings {
+        self.store.snapshot().video
+    }
+
     fn get_stats(&self) -> ObsFuture<'_, ObsResult<ObsStats>> {
         Box::pin(async move {
             let stats = self.collect_telemetry().await;
@@ -566,7 +570,11 @@ impl ObsControlHost for AppEngine {
                 .multistream
                 .lock()
                 .await
-                .start_destinations(&dests_with_keys, settings.studio.fps, settings.ffmpeg_path)
+                .start_destinations(
+                    &dests_with_keys,
+                    settings.video.clone(),
+                    settings.ffmpeg_path,
+                )
                 .await;
             match res {
                 Ok(status) => {
