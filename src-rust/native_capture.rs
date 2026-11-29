@@ -13,6 +13,7 @@ use crate::compositor::capture_key_for_item;
 use crate::media_source::{MediaRuntime, MediaTarget};
 use crate::protocol::{CanvasOrientation, Scene, SourceKind, SourceType};
 use crate::rpc::AppEngine;
+use crate::text_source::{TextRuntime, TextTarget};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -183,6 +184,7 @@ fn collect_active_scenes(engine: &AppEngine) -> (Vec<Scene>, f64, bool, bool) {
 fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: Arc<AtomicBool>) {
     let mut loaded_images: HashMap<String, u64> = HashMap::new();
     let mut media = MediaRuntime::new(crate::multistream::resolve_ffmpeg_bin(None));
+    let mut text = TextRuntime::new();
     let mut last_recovery_check = Instant::now();
     let mut frame_seq: u64 = 0;
 
@@ -268,6 +270,19 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
             })
             .collect();
         active_keys.extend(media.tick(&media_targets, &engine.capture, &engine.audio_mixer, ts_ms));
+        // Fontes de texto: renderizam só quando o estilo ou o texto do arquivo mudam.
+        let text_targets: Vec<TextTarget<'_>> = scenes
+            .iter()
+            .flat_map(|sc| sc.items.iter())
+            .filter(|it| it.source_type == SourceType::TextSource)
+            .map(|it| TextTarget {
+                id: &it.id,
+                settings: &it.settings,
+                visible: it.visible,
+                file_text: media.text_for_item(&it.id),
+            })
+            .collect();
+        active_keys.extend(text.tick(&text_targets, &engine.capture, ts_ms));
 
         // Remove buffers antigos de fontes que saíram da cena
         if let Ok(mut cm) = engine.capture.lock() {

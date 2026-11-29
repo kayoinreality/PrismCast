@@ -567,6 +567,8 @@ pub fn capture_key_for_item(item: &SceneItem) -> Option<String> {
         // Fontes de arquivo/slideshow publicam quadros próprios no CaptureManager (ver `media_source`).
         SourceType::MediaSource => Some(crate::media_source::media_capture_key(&item.id)),
         SourceType::ImageSlideshow => Some(crate::media_source::slideshow_capture_key(&item.id)),
+        // Fontes de texto publicam quadros BGRA renderizados por `text_source`.
+        SourceType::TextSource => Some(crate::text_source::text_capture_key(&item.id)),
         _ => None,
     }
 }

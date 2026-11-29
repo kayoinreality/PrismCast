@@ -51,6 +51,8 @@ env_logger = "0.11"
 dirs = "6.0"
 hostname = "0.4"
 base64 = "0.22"
+fontdue = "0.9"
+epaint_default_fonts = "0.37"
 libloading = "0.8"
 sha2 = "0.10"
 bytemuck = { version = "1.21", features = ["derive"] }

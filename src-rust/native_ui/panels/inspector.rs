@@ -2,7 +2,8 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::protocol::{BlendMode, SourceTransform};
+use crate::protocol::{BlendMode, SourceSettings, SourceTransform};
+use crate::text_source::{parse_rgba, text_capture_key};
 
 // ------------------------------------------------------------------ Sidebar Direita: Propriedades
 
@@ -68,6 +69,18 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     // Mudanças de transformação aplicadas após o palco (com desfazer) e troca de cena de origem.
     let mut pending_tf: Option<(SourceTransform, bool)> = None;
     let mut pending_scene: Option<String> = None;
+    // Texto da fonte: cópia alterada das configurações e se a mudança entra no desfazer.
+    let mut pending_text: Option<(SourceSettings, bool)> = None;
+    let mut pending_fit_text = false;
+    // Quadro atual do texto renderizado (para ajustar a caixa), lido antes do painel.
+    let text_frame_px = (item_snapshot.source_type == SourceType::TextSource)
+        .then(|| {
+            app.engine.capture.lock().ok().and_then(|cm| {
+                cm.get_frame(&text_capture_key(&sel_id))
+                    .map(|f| (f.width, f.height))
+            })
+        })
+        .flatten();
     let editing_id = app.editing_scene().map(|s| s.id.clone());
     let scene_options: Vec<(String, String)> = app
         .settings
@@ -273,7 +286,14 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         ui.add_space(8.0);
                     }
                     if it.source_type == SourceType::TextSource {
-                        dirty |= show_text_file_props(ui, it, &prism);
+                        let mut work = it.settings.clone();
+                        let outcome = show_text_props(ui, &mut work, &prism, text_frame_px);
+                        if outcome.changed {
+                            pending_text = Some((work, outcome.record_undo));
+                        }
+                        if outcome.fit_box {
+                            pending_fit_text = true;
+                        }
                         ui.add_space(8.0);
                     }
 
@@ -685,6 +705,36 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             }
         });
 
+    if let Some((new_settings, record_undo)) = pending_text {
+        if record_undo {
+            app.push_undo();
+        }
+        if let Some(sc) = app.editing_scene_mut() {
+            if let Some(it) = sc.items.iter_mut().find(|i| i.id == sel_id) {
+                it.settings = new_settings;
+                dirty = true;
+            }
+        }
+    }
+    if pending_fit_text {
+        if let (Some((fw, fh)), Some(base)) = (text_frame_px, app.editing_scene()) {
+            if let Some(it) = base.items.iter().find(|i| i.id == sel_id) {
+                let mut ntf = if vertical {
+                    it.vertical_transform.clone()
+                } else {
+                    it.transform.clone()
+                };
+                let (cw, ch) = if vertical {
+                    (base_h, base_w)
+                } else {
+                    (base_w, base_h)
+                };
+                ntf.width = fw as f32 / cw;
+                ntf.height = fh as f32 / ch;
+                pending_tf = Some((ntf, true));
+            }
+        }
+    }
     if let Some((transform, commit_undo)) = pending_tf {
         app.apply_stage_actions(vec![StageAction::UpdateTransform {
             item_id: sel_id.clone(),
@@ -1017,11 +1067,66 @@ fn show_slideshow_props(
 }
 
 /// Cartão do texto: "Ler de arquivo" faz o texto acompanhar um arquivo (ex.: "tocando agora").
-fn show_text_file_props(
+/// Resultado da seção TEXTO: mudança nos ajustes, se deve gerar um passo de desfazer e
+/// pedido para ajustar a caixa da fonte ao tamanho do texto.
+#[derive(Default)]
+struct TextPropsOutcome {
+    changed: bool,
+    record_undo: bool,
+    fit_box: bool,
+}
+
+/// Cor `#rrggbb` de um campo de `extra`, ou o padrão quando ausente/inválido.
+fn text_extra_color(s: &SourceSettings, key: &str, default: [u8; 4]) -> [u8; 4] {
+    s.extra
+        .get(key)
+        .and_then(Value::as_str)
+        .and_then(parse_rgba)
+        .unwrap_or(default)
+}
+
+fn text_extra_f32(s: &SourceSettings, key: &str, default: f32) -> f32 {
+    s.extra
+        .get(key)
+        .and_then(Value::as_f64)
+        .map_or(default, |v| v as f32)
+}
+
+fn hex_rgb(c: egui::Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
+
+/// Botão de cor que grava `#rrggbb` em `extra[key]`.
+fn text_extra_color_button(
     ui: &mut Ui,
-    it: &mut SceneItem,
-    prism: &egui_prismglass::PrismTheme,
+    s: &mut SourceSettings,
+    key: &str,
+    default: [u8; 4],
 ) -> bool {
+    let [r, g, b, _] = text_extra_color(s, key, default);
+    let mut col = egui::Color32::from_rgb(r, g, b);
+    if ui.color_edit_button_srgba(&mut col).changed() {
+        s.extra.insert(key.to_string(), json!(hex_rgb(col)));
+        return true;
+    }
+    false
+}
+
+/// Seção TEXTO de fontes de texto: conteúdo (fixo ou de arquivo), fonte, estilo, caixa e quebra.
+/// Trabalha sobre uma cópia das configurações; quem chama aplica e grava o desfazer.
+fn show_text_props(
+    ui: &mut Ui,
+    s: &mut SourceSettings,
+    prism: &egui_prismglass::PrismTheme,
+    frame_px: Option<(u32, u32)>,
+) -> TextPropsOutcome {
+    let ctx = ui.ctx().clone();
+    // Uma sessão de edição (digitação ou arrasto de controle) gera um único passo de desfazer.
+    let session = egui::Id::NULL.with("text_props_undo_session");
+    if !ctx.egui_is_using_pointer() && ctx.memory(|m| m.focused().is_none()) {
+        ctx.data_mut(|d| d.remove::<bool>(session));
+    }
+    let mut out = TextPropsOutcome::default();
     let mut changed = false;
     GlassCard::new()
         .elevation(GlassElevation::Subtle)
@@ -1030,8 +1135,25 @@ fn show_text_file_props(
         .show(ui, |ui| {
             theme::section_heading(ui, tr("TEXTO"), prism);
             ui.add_space(6.0);
-            let current = it
-                .settings
+
+            // Conteúdo digitado (usado quando não há arquivo lido com sucesso).
+            let mut text = s.text.clone().unwrap_or_default();
+            if ui
+                .add(
+                    egui::TextEdit::multiline(&mut text)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(tr("Digite o texto…")),
+                )
+                .changed()
+            {
+                s.text = Some(text);
+                changed = true;
+            }
+            ui.add_space(4.0);
+
+            // Texto de arquivo (tem precedência sobre o texto digitado quando lido com sucesso).
+            let current = s
                 .extra
                 .get("textFile")
                 .and_then(Value::as_str)
@@ -1057,7 +1179,7 @@ fn show_text_file_props(
                     );
                 }
             }
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             if theme::button(
                 ui,
                 tr("Ler de arquivo…"),
@@ -1072,15 +1194,13 @@ fn show_text_file_props(
                     .add_filter(tr("Texto"), &["txt", "md", "csv", "log"])
                     .pick_file()
                 {
-                    it.settings
-                        .extra
+                    s.extra
                         .insert("textFile".to_string(), json!(p.to_string_lossy()));
                     changed = true;
                 }
             }
-            if current.is_some() {
-                ui.add_space(4.0);
-                if theme::button(
+            if current.is_some()
+                && theme::button(
                     ui,
                     tr("Usar texto fixo"),
                     BtnOpts::new(Btn::Ghost)
@@ -1088,13 +1208,326 @@ fn show_text_file_props(
                         .min_width(ui.available_width()),
                 )
                 .clicked()
+            {
+                s.extra.remove("textFile");
+                changed = true;
+            }
+
+            // Fonte: arquivo escolhido pelo usuário ou a embutida.
+            ui.add_space(8.0);
+            let font_name = s
+                .extra
+                .get("fontPath")
+                .and_then(Value::as_str)
+                .filter(|p| !p.trim().is_empty())
+                .map(file_name_of);
+            ui.label(
+                RichText::new(format!(
+                    "{}: {}",
+                    tr("Fonte"),
+                    font_name.unwrap_or_else(|| tr("Padrão embutida").to_string())
+                ))
+                .size(11.0)
+                .color(prism.palette.text_secondary),
+            );
+            ui.horizontal(|ui| {
+                if theme::button(
+                    ui,
+                    tr("Escolher fonte…"),
+                    BtnOpts::new(Btn::Secondary).icon(Icon::Text).small(),
+                )
+                .clicked()
                 {
-                    it.settings.extra.remove("textFile");
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter(tr("Fontes"), &["ttf", "otf", "ttc"])
+                        .pick_file()
+                    {
+                        s.extra
+                            .insert("fontPath".to_string(), json!(p.to_string_lossy()));
+                        changed = true;
+                    }
+                }
+                if s.extra.contains_key("fontPath")
+                    && theme::button(ui, tr("Fonte padrão"), BtnOpts::new(Btn::Ghost).small())
+                        .clicked()
+                {
+                    s.extra.remove("fontPath");
                     changed = true;
+                }
+            });
+
+            // Estilo: tamanho, cor, opacidade e espaçamento.
+            ui.add_space(8.0);
+            egui::Grid::new("text_style_grid")
+                .num_columns(2)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label(tr("Tamanho"));
+                    let mut size = s.font_size.unwrap_or(48);
+                    if ui
+                        .add(egui::DragValue::new(&mut size).range(4..=400).suffix(" px"))
+                        .changed()
+                    {
+                        s.font_size = Some(size);
+                        changed = true;
+                    }
+                    ui.end_row();
+
+                    ui.label(tr("Cor do texto"));
+                    let [r, g, b, _] = s
+                        .color
+                        .as_deref()
+                        .and_then(parse_rgba)
+                        .unwrap_or([0xf1, 0xed, 0xe4, 0xff]);
+                    let mut col = egui::Color32::from_rgb(r, g, b);
+                    if ui.color_edit_button_srgba(&mut col).changed() {
+                        s.color = Some(hex_rgb(col));
+                        changed = true;
+                    }
+                    ui.end_row();
+
+                    ui.label(tr("Opacidade"));
+                    let mut op = text_extra_f32(s, "textOpacity", 1.0);
+                    if ui.add(egui::Slider::new(&mut op, 0.0..=1.0)).changed() {
+                        s.extra.insert("textOpacity".to_string(), json!(op));
+                        changed = true;
+                    }
+                    ui.end_row();
+
+                    ui.label(tr("Espaçamento entre linhas"));
+                    let mut ls = text_extra_f32(s, "lineSpacing", 1.0);
+                    if ui.add(egui::Slider::new(&mut ls, 0.5..=3.0)).changed() {
+                        s.extra.insert("lineSpacing".to_string(), json!(ls));
+                        changed = true;
+                    }
+                    ui.end_row();
+                });
+
+            // Alinhamento do texto na caixa (horizontal e vertical).
+            ui.add_space(6.0);
+            ui.label(tr("Alinhamento"));
+            let cur_align = s
+                .extra
+                .get("align")
+                .and_then(Value::as_str)
+                .unwrap_or("left")
+                .to_string();
+            ui.horizontal(|ui| {
+                for (val, label) in [
+                    ("left", tr("Esquerda")),
+                    ("center", tr("Centro")),
+                    ("right", tr("Direita")),
+                ] {
+                    if theme::button(
+                        ui,
+                        label,
+                        BtnOpts::new(Btn::Ghost).small().selected(cur_align == val),
+                    )
+                    .clicked()
+                    {
+                        s.extra.insert("align".to_string(), json!(val));
+                        changed = true;
+                    }
+                }
+            });
+            let cur_valign = s
+                .extra
+                .get("valign")
+                .and_then(Value::as_str)
+                .unwrap_or("top")
+                .to_string();
+            ui.horizontal(|ui| {
+                for (val, label) in [
+                    ("top", tr("Topo")),
+                    ("middle", tr("Meio")),
+                    ("bottom", tr("Base")),
+                ] {
+                    if theme::button(
+                        ui,
+                        label,
+                        BtnOpts::new(Btn::Ghost).small().selected(cur_valign == val),
+                    )
+                    .clicked()
+                    {
+                        s.extra.insert("valign".to_string(), json!(val));
+                        changed = true;
+                    }
+                }
+            });
+
+            // Quebra de linha, reticências e altura da caixa.
+            ui.add_space(6.0);
+            egui::Grid::new("text_wrap_grid")
+                .num_columns(2)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label(tr("Largura máxima (0 = sem quebra)"));
+                    let mut wrap = s
+                        .extra
+                        .get("wrapWidth")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as u32;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut wrap)
+                                .range(0..=4096)
+                                .suffix(" px"),
+                        )
+                        .changed()
+                    {
+                        s.extra.insert("wrapWidth".to_string(), json!(wrap));
+                        changed = true;
+                    }
+                    ui.end_row();
+
+                    ui.label(tr("Altura da caixa (0 = automática)"));
+                    let mut fh = s
+                        .extra
+                        .get("frameHeight")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as u32;
+                    if ui
+                        .add(egui::DragValue::new(&mut fh).range(0..=4096).suffix(" px"))
+                        .changed()
+                    {
+                        s.extra.insert("frameHeight".to_string(), json!(fh));
+                        changed = true;
+                    }
+                    ui.end_row();
+
+                    ui.label("");
+                    let mut ell = s
+                        .extra
+                        .get("ellipsis")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if ui
+                        .add_enabled(
+                            wrap > 0,
+                            egui::Checkbox::new(&mut ell, tr("Cortar com reticências")),
+                        )
+                        .changed()
+                    {
+                        s.extra.insert("ellipsis".to_string(), json!(ell));
+                        changed = true;
+                    }
+                    ui.end_row();
+                });
+
+            // Fundo, contorno e sombra: cada um liga/desliga e mostra seus controles.
+            ui.add_space(8.0);
+            let mut bg_on = s.extra.contains_key("backgroundColor");
+            if ui.checkbox(&mut bg_on, tr("Fundo")).changed() {
+                if bg_on {
+                    s.extra
+                        .insert("backgroundColor".to_string(), json!("#000000"));
+                } else {
+                    s.extra.remove("backgroundColor");
+                }
+                changed = true;
+            }
+            if bg_on {
+                ui.horizontal(|ui| {
+                    changed |= text_extra_color_button(ui, s, "backgroundColor", [0, 0, 0, 255]);
+                    ui.label(tr("Cor do fundo"));
+                });
+                let mut bo = text_extra_f32(s, "backgroundOpacity", 1.0);
+                if ui
+                    .add(egui::Slider::new(&mut bo, 0.0..=1.0).text(tr("Opacidade do fundo")))
+                    .changed()
+                {
+                    s.extra.insert("backgroundOpacity".to_string(), json!(bo));
+                    changed = true;
+                }
+                let mut pad = s.extra.get("padding").and_then(Value::as_u64).unwrap_or(0) as u32;
+                if ui
+                    .add(egui::DragValue::new(&mut pad).range(0..=512).suffix(" px"))
+                    .changed()
+                {
+                    s.extra.insert("padding".to_string(), json!(pad));
+                    changed = true;
+                }
+                ui.label(tr("Preenchimento"));
+            }
+
+            let mut outline_on = text_extra_f32(s, "outlineWidth", 0.0) > 0.0;
+            if ui.checkbox(&mut outline_on, tr("Contorno")).changed() {
+                let w = if outline_on { 2.0 } else { 0.0 };
+                s.extra.insert("outlineWidth".to_string(), json!(w));
+                changed = true;
+            }
+            if outline_on {
+                ui.horizontal(|ui| {
+                    let mut w = text_extra_f32(s, "outlineWidth", 2.0);
+                    if ui
+                        .add(egui::DragValue::new(&mut w).range(0.5..=16.0).suffix(" px"))
+                        .changed()
+                    {
+                        s.extra.insert("outlineWidth".to_string(), json!(w));
+                        changed = true;
+                    }
+                    changed |= text_extra_color_button(ui, s, "outlineColor", [0, 0, 0, 255]);
+                    ui.label(tr("Espessura e cor"));
+                });
+            }
+
+            let mut shadow_on = text_extra_f32(s, "shadowX", 0.0) != 0.0
+                || text_extra_f32(s, "shadowY", 0.0) != 0.0;
+            if ui.checkbox(&mut shadow_on, tr("Sombra")).changed() {
+                let d = if shadow_on { 2.0 } else { 0.0 };
+                s.extra.insert("shadowX".to_string(), json!(d));
+                s.extra.insert("shadowY".to_string(), json!(d));
+                changed = true;
+            }
+            if shadow_on {
+                ui.horizontal(|ui| {
+                    let mut dx = text_extra_f32(s, "shadowX", 2.0).round() as i32;
+                    let mut dy = text_extra_f32(s, "shadowY", 2.0).round() as i32;
+                    ui.label("X");
+                    if ui
+                        .add(egui::DragValue::new(&mut dx).range(-256..=256))
+                        .changed()
+                    {
+                        s.extra.insert("shadowX".to_string(), json!(dx));
+                        changed = true;
+                    }
+                    ui.label("Y");
+                    if ui
+                        .add(egui::DragValue::new(&mut dy).range(-256..=256))
+                        .changed()
+                    {
+                        s.extra.insert("shadowY".to_string(), json!(dy));
+                        changed = true;
+                    }
+                    changed |= text_extra_color_button(ui, s, "shadowColor", [0, 0, 0, 255]);
+                });
+            }
+
+            // Ajusta a caixa da fonte ao tamanho atual do texto (escala 1:1 com o quadro).
+            if frame_px.is_some() {
+                ui.add_space(8.0);
+                if theme::button(
+                    ui,
+                    tr("Ajustar caixa ao texto"),
+                    BtnOpts::new(Btn::Secondary)
+                        .icon(Icon::Layers)
+                        .small()
+                        .min_width(ui.available_width()),
+                )
+                .clicked()
+                {
+                    out.fit_box = true;
                 }
             }
         });
-    changed
+
+    out.changed = changed;
+    if changed {
+        let open = ctx.data(|d| d.get_temp::<bool>(session)).unwrap_or(false);
+        out.record_undo = !open;
+        ctx.data_mut(|d| d.insert_temp(session, true));
+    }
+    out
 }
 
 // ------------------------------------------------------------------ Sidebar Direita: Multichat
