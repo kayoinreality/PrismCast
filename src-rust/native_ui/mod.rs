@@ -75,6 +75,13 @@ pub struct ToastNotice {
     pub action: Option<errors::FriendlyAction>,
 }
 
+/// Encoders de vídeo que o FFmpeg deste PC oferece (nomes do FFmpeg, ex.: `h264_nvenc`).
+#[derive(Debug, Clone)]
+pub struct EncoderProbe {
+    pub encoders: Vec<String>,
+    pub detected: String,
+}
+
 #[derive(Debug)]
 pub enum BgUiMsg {
     Toast {
@@ -99,6 +106,7 @@ pub enum BgUiMsg {
     LanHostStopped,
     DiscoveredHosts(Vec<DiscoveredHost>),
     FirewallChecked(bool),
+    EncoderList(Option<EncoderProbe>),
     ExitRequested,
 }
 
@@ -161,6 +169,9 @@ pub struct PrismCastNativeApp {
     pub lan_pin: Option<String>,
     pub lan_hosts: Vec<DiscoveredHost>,
     pub firewall_ok: Option<bool>,
+    /// `None` = ainda não consultado (ou o motor não respondeu com a lista).
+    pub encoder_probe: Option<EncoderProbe>,
+    pub encoder_probe_requested: bool,
 
     // Campos de edição temporários (chaves/senhas nunca exibidas em texto puro)
     pub dest_key_inputs: HashMap<String, String>,
@@ -326,6 +337,8 @@ impl PrismCastNativeApp {
             lan_pin: None,
             lan_hosts: Vec::new(),
             firewall_ok: None,
+            encoder_probe: None,
+            encoder_probe_requested: false,
             dest_key_inputs: HashMap::new(),
             obs_password_input: String::new(),
             new_scene_name: String::new(),
@@ -825,6 +838,34 @@ impl PrismCastNativeApp {
                 .await;
             let info = serde_json::from_value::<KitInfo>(res).ok();
             let _ = tx.send(BgUiMsg::KitLoaded(info));
+        });
+    }
+
+    /// Pede ao motor a lista de encoders do FFmpeg (uma vez; a tela de ajustes mostra só o que existe).
+    pub fn request_encoder_list(&mut self) {
+        self.encoder_probe_requested = true;
+        let engine = self.engine.clone();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            let res = engine.handle_command("encoder_list", Value::Null).await;
+            let probe = if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                res.get("encoders")
+                    .and_then(Value::as_array)
+                    .map(|list| EncoderProbe {
+                        encoders: list
+                            .iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect(),
+                        detected: res
+                            .get("detected")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                    })
+            } else {
+                None
+            };
+            let _ = tx.send(BgUiMsg::EncoderList(probe));
         });
     }
 
@@ -1390,6 +1431,7 @@ impl PrismCastNativeApp {
                 }
                 BgUiMsg::DiscoveredHosts(hosts) => self.lan_hosts = hosts,
                 BgUiMsg::FirewallChecked(ok) => self.firewall_ok = Some(ok),
+                BgUiMsg::EncoderList(probe) => self.encoder_probe = probe,
                 BgUiMsg::ExitRequested => {
                     self.force_close = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
