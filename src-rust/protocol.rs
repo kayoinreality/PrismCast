@@ -586,6 +586,108 @@ pub struct SceneItem {
     pub show_on_horizontal: bool,
     pub show_on_vertical: bool,
     pub settings: SourceSettings,
+    /// Filtros de vídeo aplicados, em ordem, aos quadros desta fonte antes da composição.
+    pub video_filters: Vec<VideoFilter>,
+    /// Grupo ao qual o item pertence (`Scene.groups`), se houver.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+}
+
+/// Um filtro de vídeo da cadeia de uma fonte (equivalente aos Filtros de efeito do OBS).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VideoFilter {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub kind: VideoFilterKind,
+}
+
+impl Default for VideoFilter {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            enabled: true,
+            kind: VideoFilterKind::ColorCorrection {
+                gamma: 0.0,
+                contrast: 0.0,
+                brightness: 0.0,
+                saturation: 0.0,
+                hue_shift: 0.0,
+                opacity: 1.0,
+            },
+        }
+    }
+}
+
+/// Tipo e parâmetros de cada filtro. Cores em `#RRGGBB`; frações em `0..1` salvo indicação.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum VideoFilterKind {
+    /// Remove um fundo de cor (verde/azul) com bordas suaves e supressão de vazamento.
+    ChromaKey {
+        key_color: String,
+        similarity: f32,
+        smoothness: f32,
+        spill: f32,
+    },
+    /// Torna transparente uma cor exata (com tolerância), sem supressão de vazamento.
+    ColorKey {
+        key_color: String,
+        similarity: f32,
+        smoothness: f32,
+    },
+    /// Gama, contraste, brilho e saturação em `-1..1`; matiz em graus `-180..180`; opacidade `0..1`.
+    ColorCorrection {
+        gamma: f32,
+        contrast: f32,
+        brightness: f32,
+        saturation: f32,
+        hue_shift: f32,
+        opacity: f32,
+    },
+    /// Tabela de cores `.cube` (3D) ou PNG (OBS), com intensidade `0..1`.
+    Lut { path: String, amount: f32 },
+    /// Máscara por imagem: alfa (canal alfa da imagem) ou luminância.
+    ImageMask {
+        path: String,
+        use_luma: bool,
+        invert: bool,
+    },
+    /// Nitidez (unsharp mask), `0..1`.
+    Sharpen { amount: f32 },
+    /// Rolagem contínua em pixels por segundo, com repetição.
+    Scroll { speed_x: f32, speed_y: f32 },
+    /// Atraso dos quadros desta fonte, em milissegundos (útil para sincronizar câmera e áudio).
+    RenderDelay { delay_ms: u32 },
+}
+
+/// Grupo de itens dentro de uma cena (organização, visibilidade e trava em conjunto).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SceneGroup {
+    pub id: String,
+    pub name: String,
+    pub visible: bool,
+    pub locked: bool,
+    pub collapsed: bool,
+}
+
+impl Default for SceneGroup {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            visible: true,
+            locked: false,
+            collapsed: false,
+        }
+    }
 }
 
 impl SceneItem {
@@ -604,6 +706,9 @@ pub struct Scene {
     pub created_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transition_override: Option<SceneTransitionOverride>,
+    /// Grupos de itens desta cena (itens apontam para eles via `SceneItem.group_id`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<SceneGroup>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2680,5 +2785,33 @@ mod audio_track_defaults_tests {
         assert_eq!(ch.tracks, 1);
         assert_eq!(RecordingSettings::default().audio_tracks, 1);
         assert_eq!(EncoderSettings::default().audio_track, 1);
+    }
+}
+
+#[cfg(test)]
+mod video_filter_serde_tests {
+    use super::*;
+
+    #[test]
+    fn video_filter_round_trips_with_tagged_kind() {
+        let f = VideoFilter {
+            id: "f1".into(),
+            name: "Chroma".into(),
+            enabled: true,
+            kind: VideoFilterKind::ChromaKey {
+                key_color: "#00ff00".into(),
+                similarity: 0.4,
+                smoothness: 0.08,
+                spill: 0.1,
+            },
+        };
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!(v["kind"]["type"], "chroma-key");
+        assert_eq!(v["kind"]["keyColor"], "#00ff00");
+        let back: VideoFilter = serde_json::from_value(v).unwrap();
+        assert_eq!(back, f);
+        // Itens antigos, sem filtros nem grupo, continuam carregando.
+        let item: SceneItem = serde_json::from_str(r#"{"id":"a","type":"color_source"}"#).unwrap();
+        assert!(item.video_filters.is_empty() && item.group_id.is_none());
     }
 }

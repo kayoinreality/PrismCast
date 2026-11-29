@@ -172,6 +172,7 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             items: Vec::new(),
                             created_at: crate::native_ui::now_ms(),
                             transition_override: None,
+                            groups: Vec::new(),
                         });
                         if studio_mode {
                             app.settings.scenes.preview_scene_id = new_id;

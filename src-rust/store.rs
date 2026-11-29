@@ -358,6 +358,8 @@ fn default_main_scene(include_mic: bool) -> Scene {
         show_on_horizontal: true,
         show_on_vertical: true,
         settings: SourceSettings::default(),
+        video_filters: Vec::new(),
+        group_id: None,
     }];
 
     if include_mic {
@@ -382,6 +384,8 @@ fn default_main_scene(include_mic: bool) -> Scene {
                 audio_channel_id: Some("mic".to_string()),
                 ..Default::default()
             },
+            video_filters: Vec::new(),
+            group_id: None,
         });
     }
 
@@ -391,6 +395,7 @@ fn default_main_scene(include_mic: bool) -> Scene {
         items,
         created_at: now_ms(),
         transition_override: None,
+        groups: Vec::new(),
     }
 }
 
@@ -604,6 +609,8 @@ fn migrate_v2_json(raw: &mut Map<String, Value>, vault: &SecretVault) -> bool {
                             audio_channel_id: Some("mic".to_string()),
                             ..Default::default()
                         },
+                        video_filters: Vec::new(),
+                        group_id: None,
                     });
                 }
                 scenes_state.scenes.push(scene);

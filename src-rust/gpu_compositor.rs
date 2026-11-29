@@ -2237,6 +2237,8 @@ mod tests {
                 color: Some(color.to_string()),
                 ..Default::default()
             },
+            video_filters: Vec::new(),
+            group_id: None,
         };
         let captures = CaptureManager::new(60);
         let studio = StudioCompositorSettings::default();
@@ -2252,6 +2254,7 @@ mod tests {
                     ],
                     created_at: 0,
                     transition_override: None,
+                    groups: Vec::new(),
                 };
                 let mut cpu = FrameBuffer::new(4, 4);
                 let mut gpu_out = FrameBuffer::new(4, 4);

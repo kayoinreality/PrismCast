@@ -1049,6 +1049,8 @@ impl PrismCastNativeApp {
                         capture_name: Some(sel.source_name.clone()),
                         ..Default::default()
                     },
+                    video_filters: Vec::new(),
+                    group_id: None,
                 };
                 if let Some(sc) = self.editing_scene_mut() {
                     sc.items.push(item);
@@ -1312,6 +1314,8 @@ impl PrismCastNativeApp {
             show_on_horizontal: true,
             show_on_vertical: true,
             settings,
+            video_filters: Vec::new(),
+            group_id: None,
         };
         if let Some(sc) = self.editing_scene_mut() {
             sc.items.push(item);
@@ -1906,6 +1910,8 @@ fn ensure_default_scene(settings: &mut AppSettings) {
                 capture_name: Some("Tela 1".to_string()),
                 ..Default::default()
             },
+            video_filters: Vec::new(),
+            group_id: None,
         };
         settings.scenes.scenes.push(Scene {
             id: scene_id.clone(),
@@ -1913,6 +1919,7 @@ fn ensure_default_scene(settings: &mut AppSettings) {
             items: vec![default_screen],
             created_at: now_ms(),
             transition_override: None,
+            groups: Vec::new(),
         });
         settings.scenes.active_scene_id = scene_id.clone();
         settings.scenes.preview_scene_id = scene_id;

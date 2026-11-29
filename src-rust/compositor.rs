@@ -1974,6 +1974,8 @@ mod tests {
                 color: Some(color.to_string()),
                 ..Default::default()
             },
+            video_filters: Vec::new(),
+            group_id: None,
         }
     }
 
@@ -1984,6 +1986,7 @@ mod tests {
             items: vec![make_color_item(id, color, 0, 0)],
             created_at: 0,
             transition_override: None,
+            groups: Vec::new(),
         }
     }
 
@@ -2001,6 +2004,7 @@ mod tests {
             items: vec![make_color_item("bg", "#ff0000", 0, 0)],
             created_at: 0,
             transition_override: None,
+            groups: Vec::new(),
         };
         let scene_b = Scene {
             id: "b".to_string(),
@@ -2008,6 +2012,7 @@ mod tests {
             items: vec![make_color_item("bg2", "#0000ff", 0, 0)],
             created_at: 0,
             transition_override: None,
+            groups: Vec::new(),
         };
 
         comp.set_live_vertical(true);
@@ -2073,6 +2078,8 @@ mod tests {
             show_on_horizontal: true,
             show_on_vertical: true,
             settings: SourceSettings::default(),
+            video_filters: Vec::new(),
+            group_id: None,
         };
 
         let scene = Scene {
@@ -2081,6 +2088,7 @@ mod tests {
             items: vec![cam],
             created_at: 0,
             transition_override: None,
+            groups: Vec::new(),
         };
         comp.set_scenes(Some(scene), None, TransitionType::Cut, 200, 0);
         comp.tick(&captures, 16, Some(1.0));
@@ -2103,6 +2111,7 @@ mod tests {
             items: vec![make_color_item("w", "#ffffff", 0, 0)],
             created_at: 0,
             transition_override: None,
+            groups: Vec::new(),
         };
         let s_red = Scene {
             id: "r".to_string(),
@@ -2110,6 +2119,7 @@ mod tests {
             items: vec![make_color_item("r", "#ff0000", 0, 0)],
             created_at: 0,
             transition_override: None,
+            groups: Vec::new(),
         };
         let s_green = Scene {
             id: "g".to_string(),
@@ -2117,6 +2127,7 @@ mod tests {
             items: vec![make_color_item("g", "#00ff00", 0, 0)],
             created_at: 0,
             transition_override: None,
+            groups: Vec::new(),
         };
 
         // 1. Inicia FadeToBlack de White -> Red (dur 1000ms). Em t=500ms deve estar preto!
@@ -2160,6 +2171,7 @@ mod tests {
             ],
             created_at: 0,
             transition_override: None,
+            groups: Vec::new(),
         };
         normalize_z(&mut scene, true);
         assert_eq!(scene.items[0].vertical_transform.z_index, 1);
@@ -2455,6 +2467,8 @@ mod tests {
             show_on_horizontal: true,
             show_on_vertical: true,
             settings,
+            video_filters: Vec::new(),
+            group_id: None,
         }
     }
 
@@ -2482,6 +2496,7 @@ mod tests {
             items,
             created_at: 0,
             transition_override: None,
+            groups: Vec::new(),
         }
     }
 
