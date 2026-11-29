@@ -221,6 +221,7 @@ impl AppEngine {
 
         let mut multistream = MultistreamEngine::new();
         multistream.set_ffmpeg_path(initial.ffmpeg_path.clone());
+        multistream.set_encoder_settings(initial.stream_encoder.clone());
         multistream.set_dynamic_bitrate(initial.dynamic_bitrate.clone());
 
         let audio_mixer = Arc::new(Mutex::new(AudioMixerEngine::new(
@@ -726,6 +727,12 @@ impl AppEngine {
                 .lock()
                 .await
                 .set_ffmpeg_path(next.ffmpeg_path.clone());
+        }
+        if next.stream_encoder != prev.stream_encoder {
+            self.multistream
+                .lock()
+                .await
+                .set_encoder_settings(next.stream_encoder.clone());
         }
         if serde_json::to_string(&next.audio_mixer).ok()
             != serde_json::to_string(&prev.audio_mixer).ok()
@@ -1944,8 +1951,15 @@ impl AppEngine {
                 let settings = self.store.snapshot();
                 let mut ms = self.multistream.lock().await;
                 ms.set_ffmpeg_path(settings.ffmpeg_path.clone());
+                ms.set_encoder_settings(settings.stream_encoder.clone());
                 let res = ms.refresh_probe().await;
                 json!({ "ffmpegFound": res.ffmpeg_found, "encoder": res.encoder })
+            }
+            "encoder.list" | "encoder_list" => {
+                let mut ms = self.multistream.lock().await;
+                let encoders = ms.available_encoders().await;
+                let detected = ms.detected_encoder().to_string();
+                json!({ "ok": true, "encoders": encoders, "detected": detected })
             }
             "multistream.start" | "multistream_start" => {
                 let settings = self.store.snapshot();

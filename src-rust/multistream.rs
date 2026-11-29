@@ -1,8 +1,9 @@
 use crate::abr::{CongestionSample, DynamicBitrateController};
+use crate::encoder::{av_encoder_args, needs_vaapi_device, probe_available_encoders};
 use crate::protocol::{
     AbrDestinationTelemetry, CanvasOrientation, Destination, DestinationStatus,
-    DynamicBitrateSettings, MultistreamEngineStatus, MultistreamStatus, MultistreamTarget,
-    MultistreamTargetStatus,
+    DynamicBitrateSettings, EncoderSettings, MultistreamEngineStatus, MultistreamStatus,
+    MultistreamTarget, MultistreamTargetStatus,
 };
 use crate::rtmp_publisher::{
     FlvDemuxer, FlvTag, PersistentRtmpSession, TimestampRebaser, FLV_TAG_SCRIPT_DATA, FLV_TAG_VIDEO,
@@ -24,7 +25,7 @@ const AUDIO_QUEUE_CAP: usize = 64;
 const ENCODER_STDIN_QUEUE_CAP: usize = 16;
 const FLV_TAG_QUEUE_CAP: usize = 128;
 const STDERR_RING_CAP: usize = 60;
-const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const STOP_GRACE: Duration = Duration::from_millis(1500);
 const RECONNECT_BACKOFF_SECS: [u64; 5] = [1, 2, 4, 8, 15];
 const DEFAULT_CANVAS_H: (u32, u32) = (1920, 1080);
@@ -154,7 +155,11 @@ pub struct ProbeResult {
 }
 
 /// Executa um comando FFmpeg com timeout estrito, sem vazar processo em caso de timeout.
-async fn run_ffmpeg_probe(bin: &str, args: &[&str], timeout: Duration) -> Result<bool, String> {
+pub(crate) async fn run_ffmpeg_probe(
+    bin: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<bool, String> {
     let mut cmd = Command::new(bin);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -376,108 +381,16 @@ fn escape_tee_target(url: &str) -> String {
     out
 }
 
+/// Anexa os argumentos de vídeo + áudio do encoder final (ver [`av_encoder_args`]).
+/// `encoder` é o H.264 detectado pelo probe; `settings` escolhe o encoder final e os ajustes.
 fn append_video_and_audio_encoder_args(
     args: &mut Vec<String>,
     encoder: &str,
+    settings: &EncoderSettings,
     fps_clamped: u32,
     kbps: u32,
 ) {
-    let gop = (fps_clamped * 2).to_string();
-    let rate = [
-        "-b:v".to_string(),
-        format!("{kbps}k"),
-        "-maxrate".to_string(),
-        format!("{kbps}k"),
-        "-bufsize".to_string(),
-        format!("{}k", kbps * 2),
-    ];
-
-    match encoder {
-        "h264_nvenc" => {
-            args.extend([
-                "-c:v".to_string(),
-                "h264_nvenc".to_string(),
-                "-preset".to_string(),
-                "p5".to_string(),
-                "-tune".to_string(),
-                "ll".to_string(),
-                "-rc".to_string(),
-                "cbr".to_string(),
-            ]);
-            args.extend(rate);
-            args.extend([
-                "-bf".to_string(),
-                "2".to_string(),
-                "-pix_fmt".to_string(),
-                "yuv420p".to_string(),
-            ]);
-        }
-        "h264_amf" => {
-            args.extend([
-                "-c:v".to_string(),
-                "h264_amf".to_string(),
-                "-quality".to_string(),
-                "balanced".to_string(),
-                "-rc".to_string(),
-                "cbr".to_string(),
-            ]);
-            args.extend(rate);
-            args.extend(["-pix_fmt".to_string(), "yuv420p".to_string()]);
-        }
-        "h264_qsv" => {
-            args.extend([
-                "-c:v".to_string(),
-                "h264_qsv".to_string(),
-                "-preset".to_string(),
-                "veryfast".to_string(),
-            ]);
-            args.extend(rate);
-            args.extend(["-pix_fmt".to_string(), "yuv420p".to_string()]);
-        }
-        "h264_vaapi" => {
-            args.extend([
-                "-vf".to_string(),
-                "format=nv12,hwupload".to_string(),
-                "-c:v".to_string(),
-                "h264_vaapi".to_string(),
-            ]);
-            args.extend(rate);
-        }
-        _ => {
-            args.extend([
-                "-c:v".to_string(),
-                "libx264".to_string(),
-                "-preset".to_string(),
-                "veryfast".to_string(),
-                "-tune".to_string(),
-                "zerolatency".to_string(),
-            ]);
-            args.extend(rate);
-            args.extend([
-                "-x264-params".to_string(),
-                "nal-hrd=cbr".to_string(),
-                "-pix_fmt".to_string(),
-                "yuv420p".to_string(),
-            ]);
-        }
-    }
-
-    args.extend([
-        "-r".to_string(),
-        fps_clamped.to_string(),
-        "-g".to_string(),
-        gop.clone(),
-        "-keyint_min".to_string(),
-        gop,
-        "-c:a".to_string(),
-        "aac".to_string(),
-        "-b:a".to_string(),
-        "160k".to_string(),
-        "-ar".to_string(),
-        "48000".to_string(),
-        "-ac".to_string(),
-        "2".to_string(),
-    ]);
+    args.extend(av_encoder_args(settings, encoder, fps_clamped, kbps));
 }
 
 fn append_rtmp_or_flv_output_args(args: &mut Vec<String>, flv_stdout: bool, endpoints: &[String]) {
@@ -513,6 +426,7 @@ fn append_rtmp_or_flv_output_args(args: &mut Vec<String>, flv_stdout: bool, endp
 /// Quando há 2+ destinos no mesmo grupo, usa o muxer `tee` para evitar codificação H.264/AAC duplicada.
 pub fn build_ffmpeg_args(
     encoder: &str,
+    settings: &EncoderSettings,
     endpoints: &[String],
     fps: u32,
     bitrate_kbps: u32,
@@ -534,7 +448,7 @@ pub fn build_ffmpeg_args(
         "+genpts".to_string(),
     ];
 
-    if encoder == "h264_vaapi" {
+    if needs_vaapi_device(settings, encoder) {
         args.extend([
             "-vaapi_device".to_string(),
             "/dev/dri/renderD128".to_string(),
@@ -550,7 +464,7 @@ pub fn build_ffmpeg_args(
         "0:a:0?".to_string(),
     ]);
 
-    append_video_and_audio_encoder_args(&mut args, encoder, fps_clamped, kbps);
+    append_video_and_audio_encoder_args(&mut args, encoder, settings, fps_clamped, kbps);
     append_rtmp_or_flv_output_args(&mut args, false, endpoints);
     args
 }
@@ -558,7 +472,12 @@ pub fn build_ffmpeg_args(
 /// Monta argumentos FFmpeg para o modo **Zero-Disconnect ABR**:
 /// recebe WebM/Matroska via `pipe:0` e emite tags FLV contínuos em `pipe:1` (`-f flv pipe:1`)
 /// para publicação pela sessão RTMP/RTMPS persistente em Rust.
-pub fn build_ffmpeg_flv_pipe_args(encoder: &str, fps: u32, bitrate_kbps: u32) -> Vec<String> {
+pub fn build_ffmpeg_flv_pipe_args(
+    encoder: &str,
+    settings: &EncoderSettings,
+    fps: u32,
+    bitrate_kbps: u32,
+) -> Vec<String> {
     let kbps = bitrate_kbps.clamp(500, 25_000);
     let fps_clamped = fps.clamp(15, 60);
 
@@ -576,7 +495,7 @@ pub fn build_ffmpeg_flv_pipe_args(encoder: &str, fps: u32, bitrate_kbps: u32) ->
         "+genpts".to_string(),
     ];
 
-    if encoder == "h264_vaapi" {
+    if needs_vaapi_device(settings, encoder) {
         args.extend([
             "-vaapi_device".to_string(),
             "/dev/dri/renderD128".to_string(),
@@ -592,7 +511,7 @@ pub fn build_ffmpeg_flv_pipe_args(encoder: &str, fps: u32, bitrate_kbps: u32) ->
         "0:a:0?".to_string(),
     ]);
 
-    append_video_and_audio_encoder_args(&mut args, encoder, fps_clamped, kbps);
+    append_video_and_audio_encoder_args(&mut args, encoder, settings, fps_clamped, kbps);
     append_rtmp_or_flv_output_args(&mut args, true, &[]);
     args
 }
@@ -603,6 +522,7 @@ pub fn build_ffmpeg_flv_pipe_args(encoder: &str, fps: u32, bitrate_kbps: u32) ->
 #[allow(clippy::too_many_arguments)]
 pub fn build_ffmpeg_native_args(
     encoder: &str,
+    settings: &EncoderSettings,
     width: u32,
     height: u32,
     fps: u32,
@@ -626,7 +546,7 @@ pub fn build_ffmpeg_native_args(
         "+genpts".to_string(),
     ];
 
-    if encoder == "h264_vaapi" {
+    if needs_vaapi_device(settings, encoder) {
         args.extend([
             "-vaapi_device".to_string(),
             "/dev/dri/renderD128".to_string(),
@@ -679,7 +599,7 @@ pub fn build_ffmpeg_native_args(
         "1:a:0".to_string(),
     ]);
 
-    append_video_and_audio_encoder_args(&mut args, encoder, fps_clamped, kbps);
+    append_video_and_audio_encoder_args(&mut args, encoder, settings, fps_clamped, kbps);
     append_rtmp_or_flv_output_args(&mut args, flv_stdout, endpoints);
     args
 }
@@ -834,6 +754,9 @@ struct PipelineGroup {
 /// - `impl Drop` garantindo encerramento limpo de processos filhos sem órfãos.
 pub struct MultistreamEngine {
     encoder: String,
+    encoder_settings: EncoderSettings,
+    /// Cache do teste de encoders disponíveis (só guardado quando o probe achou algum).
+    available_encoders: Option<Vec<String>>,
     ffmpeg_found: bool,
     ffmpeg_path: Option<String>,
     dynamic_bitrate: DynamicBitrateSettings,
@@ -851,6 +774,8 @@ impl MultistreamEngine {
     pub fn new() -> Self {
         Self {
             encoder: "libx264".to_string(),
+            encoder_settings: EncoderSettings::default(),
+            available_encoders: None,
             ffmpeg_found: true,
             ffmpeg_path: None,
             dynamic_bitrate: DynamicBitrateSettings::default(),
@@ -870,7 +795,34 @@ impl MultistreamEngine {
     }
 
     pub fn set_ffmpeg_path(&mut self, path: Option<String>) {
-        self.ffmpeg_path = path.filter(|s| !s.trim().is_empty());
+        let next = path.filter(|s| !s.trim().is_empty());
+        if next != self.ffmpeg_path {
+            self.available_encoders = None;
+        }
+        self.ffmpeg_path = next;
+    }
+
+    /// Configura os ajustes do encoder de transmissão (tipo, codec, controle de taxa, preset, perfil…).
+    pub fn set_encoder_settings(&mut self, mut settings: EncoderSettings) {
+        settings.normalize();
+        self.encoder_settings = settings;
+    }
+
+    pub fn encoder_settings(&self) -> &EncoderSettings {
+        &self.encoder_settings
+    }
+
+    /// Encoders disponíveis no FFmpeg atual. O teste roda uma vez e fica em cache.
+    pub async fn available_encoders(&mut self) -> Vec<String> {
+        if let Some(cached) = &self.available_encoders {
+            return cached.clone();
+        }
+        let bin = resolve_ffmpeg_bin(self.ffmpeg_path.as_deref());
+        let found = probe_available_encoders(&bin).await;
+        if !found.is_empty() {
+            self.available_encoders = Some(found.clone());
+        }
+        found
     }
 
     /// Configura a política de Bitrate Dinâmico (ABR) e propaga alterações ao vivo aos grupos ativos.
@@ -1094,6 +1046,7 @@ impl MultistreamEngine {
 
         let bin = resolve_ffmpeg_bin(self.ffmpeg_path.as_deref());
         let encoder = self.encoder.clone();
+        let encoder_settings = self.encoder_settings.clone();
 
         for ((ori_key, bitrate_kbps), group_targets) in grouped {
             let orientation = if ori_key == 0 {
@@ -1142,6 +1095,7 @@ impl MultistreamEngine {
             let task = tokio::spawn(run_pipeline_supervisor(
                 bin.clone(),
                 encoder.clone(),
+                encoder_settings.clone(),
                 fps,
                 bitrate_kbps,
                 canvas_size,
@@ -1454,6 +1408,7 @@ async fn terminate_child(child: &mut Child) {
 struct SupervisorConfig {
     bin: String,
     encoder: String,
+    encoder_settings: EncoderSettings,
     fps: u32,
     canvas_size: (u32, u32),
     input_mode: MultistreamInputMode,
@@ -1667,11 +1622,15 @@ async fn run_persistent_rtmp_group(
             start_native_audio_bridge(cfg.input_mode).await;
 
         let args = match cfg.input_mode {
-            MultistreamInputMode::WebmChunks => {
-                build_ffmpeg_flv_pipe_args(&cfg.encoder, cfg.fps, *current_bitrate_kbps)
-            }
+            MultistreamInputMode::WebmChunks => build_ffmpeg_flv_pipe_args(
+                &cfg.encoder,
+                &cfg.encoder_settings,
+                cfg.fps,
+                *current_bitrate_kbps,
+            ),
             MultistreamInputMode::NativeRaw => build_ffmpeg_native_args(
                 &cfg.encoder,
+                &cfg.encoder_settings,
                 cfg.canvas_size.0,
                 cfg.canvas_size.1,
                 cfg.fps,
@@ -2006,11 +1965,16 @@ async fn run_classic_ffmpeg_cycle(
         start_native_audio_bridge(cfg.input_mode).await;
 
     let args = match cfg.input_mode {
-        MultistreamInputMode::WebmChunks => {
-            build_ffmpeg_args(&cfg.encoder, &cfg.endpoints, cfg.fps, current_bitrate_kbps)
-        }
+        MultistreamInputMode::WebmChunks => build_ffmpeg_args(
+            &cfg.encoder,
+            &cfg.encoder_settings,
+            &cfg.endpoints,
+            cfg.fps,
+            current_bitrate_kbps,
+        ),
         MultistreamInputMode::NativeRaw => build_ffmpeg_native_args(
             &cfg.encoder,
+            &cfg.encoder_settings,
             cfg.canvas_size.0,
             cfg.canvas_size.1,
             cfg.fps,
@@ -2204,6 +2168,7 @@ async fn run_classic_ffmpeg_cycle(
 async fn run_pipeline_supervisor(
     bin: String,
     encoder: String,
+    encoder_settings: EncoderSettings,
     fps: u32,
     configured_bitrate_kbps: u32,
     canvas_size: (u32, u32),
@@ -2227,6 +2192,7 @@ async fn run_pipeline_supervisor(
     let cfg = SupervisorConfig {
         bin,
         encoder,
+        encoder_settings,
         fps,
         canvas_size,
         input_mode,
@@ -2393,6 +2359,7 @@ mod tests {
     fn test_build_ffmpeg_args_tee_and_single() {
         let single = build_ffmpeg_args(
             "h264_nvenc",
+            &EncoderSettings::default(),
             &["rtmp://live.twitch.tv/app/secret".to_string()],
             60,
             6000,
@@ -2404,6 +2371,7 @@ mod tests {
 
         let multi = build_ffmpeg_args(
             "libx264",
+            &EncoderSettings::default(),
             &[
                 "rtmp://live.twitch.tv/app/k1".to_string(),
                 "rtmps://a.rtmp.youtube.com/live2/k2".to_string(),
@@ -2420,7 +2388,7 @@ mod tests {
 
     #[test]
     fn test_build_ffmpeg_flv_pipe_args() {
-        let args = build_ffmpeg_flv_pipe_args("h264_nvenc", 60, 4500);
+        let args = build_ffmpeg_flv_pipe_args("h264_nvenc", &EncoderSettings::default(), 60, 4500);
         assert!(args.contains(&"pipe:0".to_string()));
         assert!(args.contains(&"pipe:1".to_string()));
         assert!(args.contains(&"pipe:2".to_string()));
@@ -2432,9 +2400,32 @@ mod tests {
     }
 
     #[test]
+    fn test_build_ffmpeg_args_respects_encoder_settings() {
+        let settings = EncoderSettings {
+            kind: crate::protocol::EncoderKind::X264,
+            codec: crate::protocol::EncoderCodec::Hevc,
+            ..EncoderSettings::default()
+        };
+        let args = build_ffmpeg_args(
+            "h264_nvenc",
+            &settings,
+            &["rtmp://live.twitch.tv/app/secret".to_string()],
+            60,
+            5000,
+        );
+        let cv = args.iter().position(|a| a == "-c:v").expect("-c:v");
+        assert_eq!(args[cv + 1], "libx265");
+        assert!(!args.contains(&"h264_nvenc".to_string()));
+        assert!(!args.contains(&"-crf".to_string()));
+        assert!(args.contains(&"5000k".to_string()));
+        assert!(args.contains(&"120".to_string()));
+    }
+
+    #[test]
     fn test_build_ffmpeg_native_args() {
         let flv_args = build_ffmpeg_native_args(
             "libx264",
+            &EncoderSettings::default(),
             1920,
             1080,
             60,
@@ -2453,6 +2444,7 @@ mod tests {
 
         let direct_args = build_ffmpeg_native_args(
             "h264_qsv",
+            &EncoderSettings::default(),
             1080,
             1920,
             30,
