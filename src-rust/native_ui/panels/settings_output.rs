@@ -412,6 +412,24 @@ fn encoder_controls(
                 enc.audio_bitrate_kbps = AUDIO_BITRATES[audio_idx];
             }
             hint(ui, color, "160 kbps é bom para voz e música. Use 256 ou 320 para música com mais detalhe.");
+
+            if matches!(target, EncoderTarget::Stream) {
+                ui.add_space(8.0);
+                field_label(ui, color, tr("Faixa de áudio da transmissão"));
+                const TRACK_LABELS: [&str; 6] = ["1", "2", "3", "4", "5", "6"];
+                let mut track_idx = usize::from(enc.audio_track.clamp(1, 6)) - 1;
+                if ui
+                    .add(GlassSegmented::new(&mut track_idx, &TRACK_LABELS).height(30.0))
+                    .changed()
+                {
+                    enc.audio_track = track_idx as u8 + 1;
+                }
+                hint(
+                    ui,
+                    color,
+                    tr("A faixa 1 é a mixagem padrão. Escolha outra para transmitir uma mix diferente."),
+                );
+            }
         });
     }
 
@@ -435,6 +453,12 @@ fn encoder_controls(
             "audioBitrateKbps",
             &original.audio_bitrate_kbps,
             &enc.audio_bitrate_kbps,
+        );
+        push_if_changed(
+            &mut discrete,
+            "audioTrack",
+            &original.audio_track,
+            &enc.audio_track,
         );
     }
     commits.extend(discrete);
@@ -686,6 +710,32 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 ui,
                 color,
                 tr("0 desliga a divisão. Cada trecho é um arquivo; a divisão acontece em quadros-chave."),
+            );
+
+            ui.add_space(12.0);
+
+            // ---- Faixas de áudio gravadas no arquivo (pelo menos uma fica ligada)
+            field_label(ui, color, tr("Faixas de áudio no arquivo"));
+            ui.horizontal(|ui| {
+                let mask = app.settings.recording.audio_tracks;
+                for track in 0..6u8 {
+                    let bit = 1u8 << track;
+                    if ui
+                        .selectable_label(mask & bit != 0, (track + 1).to_string())
+                        .clicked()
+                    {
+                        let next = mask ^ bit;
+                        if next != 0 {
+                            app.settings.recording.audio_tracks = next;
+                            app.persist_settings(json!({ "recording": { "audioTracks": next } }));
+                        }
+                    }
+                }
+            });
+            hint(
+                ui,
+                color,
+                tr("Útil para editar depois: ex. faixa 1 = tudo, faixa 2 = só o microfone"),
             );
 
             ui.add_space(12.0);

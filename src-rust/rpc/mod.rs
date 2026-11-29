@@ -13,7 +13,7 @@
 //!   - `0x03` = chunk WebM (`recorder`)
 //!   - `0x10` = PCM f32le externo `[0x10][u16_be id_len][id_utf8][pcm_bytes...]`
 
-use crate::audio_mixer::AudioMixerEngine;
+use crate::audio_mixer::{AudioMixerEngine, AUDIO_TRACKS};
 use crate::audio_runtime::AudioRuntime;
 use crate::auth_twitch::{validate_stream_key, TokenVault, TwitchApi, TwitchDeviceLoginManager};
 use crate::capture::{self, CaptureManager, DirtyRect};
@@ -58,7 +58,7 @@ use rand::{Rng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
@@ -155,6 +155,42 @@ impl TokenVault for StoreTokenVault {
     }
 }
 
+/// Tarefa que entrega uma faixa do AudioRuntime ao gravador nativo e, quando ela é a faixa da
+/// transmissão, ao encoder nativo. Para quando o token é cancelado ou o runtime fecha.
+fn spawn_track_feed(
+    track: u8,
+    mut rx: broadcast::Receiver<Arc<Vec<f32>>>,
+    cancel: CancellationToken,
+    recorder: Arc<AsyncMutex<NativeRecorder>>,
+    multistream: Arc<AsyncMutex<MultistreamEngine>>,
+    stream_track: Arc<AtomicU8>,
+) {
+    tokio::spawn(async move {
+        loop {
+            let pkt = tokio::select! {
+                _ = cancel.cancelled() => break,
+                res = rx.recv() => res,
+            };
+            match pkt {
+                Ok(pcm) => {
+                    if let Ok(nr) = recorder.try_lock() {
+                        nr.push_track_pcm(track, &pcm);
+                    }
+                    if stream_track.load(Ordering::Relaxed) == track {
+                        if let Ok(mut ms) = multistream.try_lock() {
+                            if ms.is_native_mode() {
+                                ms.push_native_audio_pcm(&pcm);
+                            }
+                        }
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
 /// Estado autoritativo único do PrismCast Studio em Rust.
 pub struct AppEngine {
     pub store: Arc<SettingsStore>,
@@ -167,6 +203,11 @@ pub struct AppEngine {
     pub native_recorder: Arc<AsyncMutex<NativeRecorder>>,
     pub audio_mixer: Arc<Mutex<AudioMixerEngine>>,
     pub audio_runtime: Arc<AudioRuntime>,
+    /// Uma tarefa de encaminhamento por faixa de áudio em uso (gravação ou transmissão).
+    /// `Some(token)` = tarefa ativa; cancelar o token a encerra e solta a assinatura da faixa.
+    audio_feeds: Mutex<Vec<Option<CancellationToken>>>,
+    /// Faixa (1–6) que a transmissão nativa envia, lida pelas tarefas de encaminhamento.
+    stream_audio_track: Arc<AtomicU8>,
     pub capture: Arc<Mutex<CaptureManager>>,
     pub gpu_capture: Arc<Mutex<GpuCaptureEngine>>,
     pub compositor: Arc<Mutex<Compositor>>,
@@ -289,6 +330,8 @@ impl AppEngine {
             native_recorder: Arc::new(AsyncMutex::new(NativeRecorder::new())),
             audio_mixer,
             audio_runtime,
+            audio_feeds: Mutex::new(vec![None; AUDIO_TRACKS]),
+            stream_audio_track: Arc::new(AtomicU8::new(1)),
             capture: Arc::new(Mutex::new(capture)),
             gpu_capture: Arc::new(Mutex::new(gpu_capture)),
             compositor: Arc::new(Mutex::new(compositor)),
@@ -315,34 +358,20 @@ impl AppEngine {
             }
         });
 
-        // Encaminha PCM mixado do Program Bus (48 kHz f32le) para o encoder nativo quando ativo
-        let mut pcm_rx = engine.audio_runtime.subscribe_program_pcm();
-        let eng_pcm = Arc::downgrade(&engine);
-        let cancel_pcm = engine.bg_cancel.clone();
+        // Mantém as faixas de áudio alinhadas ao que a gravação e a transmissão usam. Início e
+        // parada também chamam a reconciliação direto; este laço cobre trocas de configuração.
+        let eng_feed = Arc::downgrade(&engine);
+        let cancel_feed = engine.bg_cancel.clone();
         tokio::spawn(async move {
             loop {
-                let pkt = tokio::select! {
-                    _ = cancel_pcm.cancelled() => break,
-                    res = pcm_rx.recv() => res,
-                };
-                match pkt {
-                    Ok(pcm) => {
-                        let Some(eng) = eng_pcm.upgrade() else {
-                            break;
-                        };
-                        if let Ok(mut ms) = eng.multistream.try_lock() {
-                            if ms.is_native_mode() {
-                                ms.push_native_audio_pcm(&pcm);
-                            }
-                        };
-                        let rec_guard = eng.native_recorder.try_lock();
-                        if let Ok(nr) = rec_guard {
-                            nr.push_pcm(&pcm);
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => break,
+                tokio::select! {
+                    _ = cancel_feed.cancelled() => break,
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => {}
                 }
+                let Some(eng) = eng_feed.upgrade() else {
+                    break;
+                };
+                eng.reconcile_audio_feeds().await;
             }
         });
 
@@ -635,6 +664,65 @@ impl AppEngine {
         st
     }
 
+    /// Liga e desliga as tarefas de encaminhamento de áudio conforme a gravação e a transmissão
+    /// precisam de cada faixa. Faixa sem uso não é mais mixada (sem custo de CPU).
+    pub async fn reconcile_audio_feeds(&self) {
+        let rec_mask = self.native_recorder.lock().await.audio_track_mask();
+        let (stream_mask, stream_track) = {
+            let ms = self.multistream.lock().await;
+            if ms.is_native_mode() && ms.engine_status().active {
+                let track = self
+                    .store
+                    .snapshot()
+                    .stream_encoder
+                    .audio_track
+                    .clamp(1, AUDIO_TRACKS as u8);
+                (1u8 << (track - 1), track)
+            } else {
+                (0, 1)
+            }
+        };
+        self.stream_audio_track
+            .store(stream_track, Ordering::Relaxed);
+
+        let wanted = rec_mask | stream_mask;
+        let mut feeds = self.audio_feeds.lock().unwrap_or_else(|e| e.into_inner());
+        for (slot, feed) in feeds.iter_mut().enumerate() {
+            let track = slot as u8 + 1;
+            let needed = wanted & (1 << slot) != 0;
+            match (needed, feed.is_some()) {
+                (true, false) => {
+                    let cancel = CancellationToken::new();
+                    spawn_track_feed(
+                        track,
+                        self.audio_runtime.subscribe_track_pcm(track),
+                        cancel.clone(),
+                        self.native_recorder.clone(),
+                        self.multistream.clone(),
+                        self.stream_audio_track.clone(),
+                    );
+                    *feed = Some(cancel);
+                }
+                (false, true) => {
+                    if let Some(cancel) = feed.take() {
+                        cancel.cancel();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Encerra todas as tarefas de encaminhamento de áudio (desligamento do aplicativo).
+    fn stop_audio_feeds(&self) {
+        let mut feeds = self.audio_feeds.lock().unwrap_or_else(|e| e.into_inner());
+        for feed in feeds.iter_mut() {
+            if let Some(cancel) = feed.take() {
+                cancel.cancel();
+            }
+        }
+    }
+
     /// Dimensões e fps atuais para uma nova gravação nativa, com o encoder já detectado.
     async fn native_recording_config(&self) -> Result<NativeRecorderConfig, String> {
         let snap = self.store.snapshot();
@@ -679,6 +767,7 @@ impl AppEngine {
             filename_pattern: snap.recording.filename_pattern.clone(),
             split_secs: u64::from(snap.recording.split_minutes) * 60,
             split_bytes,
+            audio_tracks: snap.recording.audio_tracks,
         })
     }
 
@@ -2077,6 +2166,7 @@ impl AppEngine {
                     .await;
                 match res {
                     Ok(status) => {
+                        self.reconcile_audio_feeds().await;
                         self.emit_serializable("multistream:status", &status);
                         json!({ "ok": true, "status": status })
                     }
@@ -2134,6 +2224,7 @@ impl AppEngine {
                 let res = self.native_recorder.lock().await.start(cfg).await;
                 match res {
                     Ok(_) => {
+                        self.reconcile_audio_feeds().await;
                         let status = self.recorder_status_snapshot().await;
                         self.emit_serializable("recorder:status", &status);
                         json!({ "ok": true, "status": status })
@@ -2528,6 +2619,7 @@ impl AppEngine {
     /// Desligamento gracioso completo sem vazar processos filhos (FFmpeg/sockets/hotkeys/câmera virtual/áudio).
     pub async fn shutdown(&self) {
         self.bg_cancel.cancel();
+        self.stop_audio_feeds();
         self.audio_runtime.stop();
         {
             let mut vcam = self.virtual_cam.lock().unwrap_or_else(|e| e.into_inner());

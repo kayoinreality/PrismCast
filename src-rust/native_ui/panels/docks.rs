@@ -877,6 +877,26 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                             });
                             ui.add_space(6.0);
 
+                            ui.horizontal(|ui| {
+                                ui.label(tr("Faixas de áudio:"));
+                                for track in 0..6u8 {
+                                    let bit = 1u8 << track;
+                                    let on = ch.tracks & bit != 0;
+                                    let resp = ui
+                                        .selectable_label(on, (track + 1).to_string())
+                                        .on_hover_text(format!(
+                                            "{} {}",
+                                            tr("Incluir na faixa"),
+                                            track + 1
+                                        ));
+                                    if resp.clicked() {
+                                        ch.tracks ^= bit;
+                                        dirty = true;
+                                    }
+                                }
+                            });
+                            ui.add_space(6.0);
+
                             if ui
                                 .add(
                                     GlassSlider::new(&mut ch.filters.highpass_hz, 0.0..=300.0)

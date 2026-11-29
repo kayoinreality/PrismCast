@@ -73,6 +73,28 @@ pub struct NativeRecorderConfig {
     pub split_secs: u64,
     /// Divide a gravação quando o arquivo atual passa de N bytes (0 = desligado).
     pub split_bytes: u64,
+    /// Faixas de áudio gravadas, como máscara de bits (bit 0 = faixa 1). Vazia cai na faixa 1.
+    pub audio_tracks: u8,
+}
+
+/// Faixas de áudio (1 a 6, em ordem) gravadas no arquivo. WebM aceita só uma faixa de áudio
+/// neste pipeline, então grava a primeira. Máscara vazia cai na faixa 1.
+pub fn recorded_audio_tracks(format: RecordingFormat, mask: u8) -> Vec<u8> {
+    let mut tracks: Vec<u8> = (1..=6u8).filter(|t| mask & (1 << (t - 1)) != 0).collect();
+    if tracks.is_empty() {
+        tracks.push(1);
+    }
+    if format == RecordingFormat::Webm {
+        tracks.truncate(1);
+    }
+    tracks
+}
+
+/// Uma entrada de áudio do arquivo: a faixa que ela representa e a bridge PCM (`None` = silêncio).
+#[derive(Debug, Clone, Copy)]
+pub struct RecorderAudio<'a> {
+    pub track: u8,
+    pub source: Option<&'a str>,
 }
 
 /// Estado observável do gravador nativo.
@@ -222,7 +244,7 @@ pub fn build_recorder_args(
     width: u32,
     height: u32,
     fps: u32,
-    audio_input: Option<&str>,
+    audio: &[RecorderAudio<'_>],
     output: &Path,
     segment_secs: u64,
 ) -> Vec<String> {
@@ -267,55 +289,64 @@ pub fn build_recorder_args(
         .map(|s| s.to_string()),
     );
 
-    // Entrada 1: áudio PCM da bridge, ou silêncio se ela não estiver disponível
-    let needs_shortest = match audio_input.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(src) => {
-            args.extend(
-                [
-                    "-thread_queue_size",
-                    "64",
-                    "-use_wallclock_as_timestamps",
-                    "1",
-                    "-f",
-                    "f32le",
-                    "-ar",
-                    "48000",
-                    "-ac",
-                    "2",
-                    "-i",
-                    src,
-                ]
-                .iter()
-                .map(|s| s.to_string()),
-            );
-            false
+    // Entradas 1..: uma por faixa de áudio, com PCM da bridge ou silêncio se ela não abriu.
+    // Cada entrada tem a mesma sincronia de relógio de parede que o vídeo.
+    let mut needs_shortest = false;
+    for entry in audio {
+        match entry.source.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(src) => {
+                args.extend(
+                    [
+                        "-thread_queue_size",
+                        "64",
+                        "-use_wallclock_as_timestamps",
+                        "1",
+                        "-f",
+                        "f32le",
+                        "-ar",
+                        "48000",
+                        "-ac",
+                        "2",
+                        "-i",
+                        src,
+                    ]
+                    .iter()
+                    .map(|s| s.to_string()),
+                );
+            }
+            None => {
+                needs_shortest = true;
+                args.extend(
+                    [
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "anullsrc=channel_layout=stereo:sample_rate=48000",
+                    ]
+                    .iter()
+                    .map(|s| s.to_string()),
+                );
+            }
         }
-        None => {
-            args.extend(
-                [
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "anullsrc=channel_layout=stereo:sample_rate=48000",
-                ]
-                .iter()
-                .map(|s| s.to_string()),
-            );
-            true
-        }
-    };
+    }
 
-    args.extend(
-        ["-map", "0:v:0", "-map", "1:a:0"]
-            .iter()
-            .map(|s| s.to_string()),
-    );
+    args.extend(["-map".to_string(), "0:v:0".to_string()]);
+    for index in 0..audio.len() {
+        args.extend(["-map".to_string(), format!("{}:a:0", index + 1)]);
+    }
     // Saída CFR: quadros perdidos viram duplicatas em vez de encurtar o vídeo.
     args.extend(
         ["-fps_mode", "cfr", "-af", AUDIO_RESAMPLE_FILTER]
             .iter()
             .map(|s| s.to_string()),
     );
+    // Várias faixas: cada uma com título, para o editor reconhecer (ex.: "Faixa 2").
+    if audio.len() > 1 {
+        for (index, entry) in audio.iter().enumerate() {
+            args.push(format!("-metadata:s:a:{index}"));
+            args.push(format!("title=Faixa {}", entry.track));
+        }
+    }
 
     let bitrate = encoder.bitrate_kbps.max(500);
     match format {
@@ -409,7 +440,8 @@ fn file_len(path: &Path) -> u64 {
 /// Canais que alimentam o processo atual do FFmpeg. `None` quando pausado ou sem processo.
 struct Pipes {
     frame_tx: mpsc::Sender<Vec<u8>>,
-    audio_tx: Option<mpsc::Sender<Vec<u8>>>,
+    /// Um canal por faixa gravada, na mesma ordem de [`Shared::tracks`]. `None` = sem bridge.
+    audio_txs: Vec<Option<mpsc::Sender<Vec<u8>>>>,
 }
 
 /// Um processo do FFmpeg e as tarefas que alimentam seus pipes.
@@ -421,7 +453,8 @@ struct Segment {
     segmented: bool,
     child: Child,
     writer_task: JoinHandle<()>,
-    audio_task: Option<JoinHandle<()>>,
+    /// Uma tarefa de bridge por faixa de áudio.
+    audio_tasks: Vec<JoinHandle<()>>,
     stderr_task: JoinHandle<()>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
 }
@@ -471,7 +504,7 @@ impl Segment {
             }
         };
 
-        if let Some(task) = self.audio_task.take() {
+        for task in self.audio_tasks.drain(..) {
             let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
         }
         let _ = tokio::time::timeout(Duration::from_secs(1), &mut self.stderr_task).await;
@@ -546,6 +579,8 @@ impl Clock {
 /// Estado compartilhado entre a API síncrona de frames, o monitor e pausa/retomada.
 struct Shared {
     cfg: NativeRecorderConfig,
+    /// Faixas de áudio gravadas, em ordem (ver [`recorded_audio_tracks`]).
+    tracks: Vec<u8>,
     paused: AtomicBool,
     /// Ligado quando uma divisão por tamanho falha; evita tentar de novo a cada intervalo.
     split_failed: AtomicBool,
@@ -560,8 +595,10 @@ struct Shared {
 
 impl Shared {
     fn new(cfg: NativeRecorderConfig) -> Self {
+        let tracks = recorded_audio_tracks(cfg.format, cfg.audio_tracks);
         Self {
             cfg,
+            tracks,
             paused: AtomicBool::new(false),
             split_failed: AtomicBool::new(false),
             dropped_frames: AtomicU64::new(0),
@@ -602,19 +639,38 @@ async fn spawn_segment(
     };
 
     let bin = resolve_ffmpeg_bin(cfg.ffmpeg_path.as_deref());
-    let (audio_addr, audio_tx, audio_task) =
-        start_native_audio_bridge(MultistreamInputMode::NativeRaw).await;
-    let args = build_recorder_args(
-        cfg.format,
-        &cfg.encoder,
-        &cfg.detected_encoder,
-        cfg.width,
-        cfg.height,
-        cfg.fps,
-        audio_addr.as_deref(),
-        &output,
-        cfg.split_secs,
-    );
+    let tracks = recorded_audio_tracks(cfg.format, cfg.audio_tracks);
+    let mut bridges = Vec::with_capacity(tracks.len());
+    for _ in &tracks {
+        bridges.push(start_native_audio_bridge(MultistreamInputMode::NativeRaw).await);
+    }
+    let args = {
+        let audio: Vec<RecorderAudio<'_>> = tracks
+            .iter()
+            .zip(&bridges)
+            .map(|(&track, (addr, _, _))| RecorderAudio {
+                track,
+                source: addr.as_deref(),
+            })
+            .collect();
+        build_recorder_args(
+            cfg.format,
+            &cfg.encoder,
+            &cfg.detected_encoder,
+            cfg.width,
+            cfg.height,
+            cfg.fps,
+            &audio,
+            &output,
+            cfg.split_secs,
+        )
+    };
+    let mut audio_txs = Vec::with_capacity(bridges.len());
+    let mut audio_tasks: Vec<JoinHandle<()>> = Vec::new();
+    for (_, tx, task) in bridges {
+        audio_txs.push(tx);
+        audio_tasks.extend(task);
+    }
 
     let mut cmd = Command::new(&bin);
     cmd.args(&args)
@@ -628,9 +684,7 @@ async fn spawn_segment(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            if let Some(task) = audio_task {
-                task.abort();
-            }
+            audio_tasks.iter().for_each(JoinHandle::abort);
             return Err(if e.kind() == std::io::ErrorKind::NotFound {
                 "FFmpeg não encontrado".to_string()
             } else {
@@ -640,9 +694,7 @@ async fn spawn_segment(
     };
     let (Some(stdin), Some(stderr)) = (child.stdin.take(), child.stderr.take()) else {
         let _ = child.start_kill();
-        if let Some(task) = audio_task {
-            task.abort();
-        }
+        audio_tasks.iter().for_each(JoinHandle::abort);
         return Err("Falha ao abrir a entrada do FFmpeg".to_string());
     };
 
@@ -655,12 +707,19 @@ async fn spawn_segment(
         segmented,
         child,
         writer_task: spawn_frame_writer(stdin, frame_rx),
-        audio_task,
+        audio_tasks,
         stderr_task: spawn_stderr_reader(stderr, tail.clone()),
         stderr_tail: tail,
     };
     let first = segment.first_path();
-    Ok((segment, Pipes { frame_tx, audio_tx }, first))
+    Ok((
+        segment,
+        Pipes {
+            frame_tx,
+            audio_txs,
+        },
+        first,
+    ))
 }
 
 /// Troca o processo atual por um novo quando o arquivo passa do limite de tamanho.
@@ -768,6 +827,13 @@ impl NativeRecorder {
         }
         fs::create_dir_all(&cfg.output_dir).map_err(|e| format!("Falha ao criar pasta: {e}"))?;
 
+        let wanted = cfg.audio_tracks.count_ones();
+        if cfg.format == RecordingFormat::Webm && wanted > 1 {
+            log::warn!(
+                "[native_recorder] WebM grava só uma faixa de áudio; as outras {} foram ignoradas",
+                wanted - 1
+            );
+        }
         let shared = Arc::new(Shared::new(cfg));
         {
             let mut chain = shared.chain.lock().await;
@@ -809,10 +875,17 @@ impl NativeRecorder {
     }
 
     /// Enfileira PCM f32 intercalado 48 kHz estéreo.
-    pub fn push_pcm(&self, pcm_f32: &[f32]) {
+    pub fn push_track_pcm(&self, track: u8, pcm_f32: &[f32]) {
         if let Some(session) = self.session.as_ref() {
-            session.push_pcm(pcm_f32);
+            session.push_track_pcm(track, pcm_f32);
         }
+    }
+
+    /// Máscara (bit 0 = faixa 1) das faixas de áudio da gravação ativa; 0 quando parado.
+    pub fn audio_track_mask(&self) -> u8 {
+        self.session.as_ref().map_or(0, |s| {
+            s.shared.tracks.iter().fold(0u8, |m, &t| m | (1 << (t - 1)))
+        })
     }
 
     /// Retira a sessão ativa sem esperar o FFmpeg. Quem chama deve soltar o lock do motor
@@ -899,12 +972,16 @@ impl RecordingSession {
         }
     }
 
-    fn push_pcm(&self, pcm_f32: &[f32]) {
+    fn push_track_pcm(&self, track: u8, pcm_f32: &[f32]) {
+        // Faixa que a gravação não usa: nada a enviar.
+        let Some(slot) = self.shared.tracks.iter().position(|&t| t == track) else {
+            return;
+        };
         let guard = locked(&self.shared.pipes);
         let (Some(pipes), false) = (guard.as_ref(), pcm_f32.is_empty()) else {
             return;
         };
-        let Some(tx) = pipes.audio_tx.as_ref() else {
+        let Some(Some(tx)) = pipes.audio_txs.get(slot) else {
             return;
         };
         let mut bytes = Vec::with_capacity(pcm_f32.len() * 4);
@@ -998,7 +1075,10 @@ mod tests {
             1920,
             1080,
             30,
-            audio,
+            &[RecorderAudio {
+                track: 1,
+                source: audio,
+            }],
             Path::new("/tmp/out.bin"),
             0,
         )
@@ -1012,7 +1092,10 @@ mod tests {
             1920,
             1080,
             30,
-            Some("tcp://127.0.0.1:9"),
+            &[RecorderAudio {
+                track: 1,
+                source: Some("tcp://127.0.0.1:9"),
+            }],
             Path::new("/tmp/out_%03d.bin"),
             secs,
         )
@@ -1097,7 +1180,10 @@ mod tests {
             640,
             480,
             30,
-            None,
+            &[RecorderAudio {
+                track: 1,
+                source: None,
+            }],
             Path::new("/tmp/x.mp4"),
             0,
         );
@@ -1243,6 +1329,7 @@ mod tests {
             filename_pattern: DEFAULT_FILENAME_PATTERN.to_string(),
             split_secs: 0,
             split_bytes: 0,
+            audio_tracks: 1,
         };
         let err = rec.start(cfg).await.unwrap_err();
         assert_eq!(err, "FFmpeg não encontrado");
@@ -1302,6 +1389,7 @@ mod tests {
             filename_pattern: DEFAULT_FILENAME_PATTERN.to_string(),
             split_secs,
             split_bytes,
+            audio_tracks: 1,
         }
     }
 
@@ -1311,7 +1399,7 @@ mod tests {
         let begin = Instant::now();
         let mut n = 0u64;
         while begin.elapsed() < duration {
-            rec.push_pcm(&pcm);
+            rec.push_track_pcm(1, &pcm);
             let frame = if noisy {
                 noise_frame(size, n)
             } else {
@@ -1418,7 +1506,7 @@ mod tests {
         let begin = Instant::now();
         let mut tick = 0u64;
         while begin.elapsed() < Duration::from_secs(3) {
-            rec.push_pcm(&pcm);
+            rec.push_track_pcm(1, &pcm);
             if tick % 4 != 3 {
                 rec.push_frame(&vec![0x80u8; 64 * 64 * 4]);
             }
@@ -1527,6 +1615,166 @@ mod tests {
             total < 2.6,
             "trechos somam {total:.2}s; a pausa vazou para o arquivo"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recorded_tracks_follow_mask_and_webm_keeps_one() {
+        assert_eq!(
+            recorded_audio_tracks(RecordingFormat::Mkv, 0b0000_0101),
+            vec![1, 3]
+        );
+        assert_eq!(
+            recorded_audio_tracks(RecordingFormat::Mp4, 0b0010_0000),
+            vec![6]
+        );
+        assert_eq!(recorded_audio_tracks(RecordingFormat::Mkv, 0), vec![1]);
+        assert_eq!(
+            recorded_audio_tracks(RecordingFormat::Webm, 0b0000_0111),
+            vec![1]
+        );
+    }
+
+    #[test]
+    fn multi_track_maps_each_audio_input_with_title() {
+        let audio = [
+            RecorderAudio {
+                track: 1,
+                source: Some("tcp://127.0.0.1:1"),
+            },
+            RecorderAudio {
+                track: 3,
+                source: None,
+            },
+        ];
+        let args = build_recorder_args(
+            RecordingFormat::Mkv,
+            &EncoderSettings::default(),
+            "libx264",
+            640,
+            480,
+            30,
+            &audio,
+            Path::new("/tmp/multi.mkv"),
+            0,
+        );
+        assert!(has_pair(&args, "-map", "0:v:0"));
+        assert!(has_pair(&args, "-map", "1:a:0"));
+        assert!(has_pair(&args, "-map", "2:a:0"));
+        assert!(has_pair(&args, "-metadata:s:a:0", "title=Faixa 1"));
+        assert!(has_pair(&args, "-metadata:s:a:1", "title=Faixa 3"));
+        // Vídeo e a faixa PCM têm relógio de parede; o silêncio (anullsrc) gera o próprio tempo.
+        assert_eq!(
+            args.iter()
+                .filter(|a| a.as_str() == "-use_wallclock_as_timestamps")
+                .count(),
+            2
+        );
+        // Uma faixa em silêncio: o fim segue o vídeo.
+        assert!(args.contains(&"-shortest".to_string()));
+        assert_eq!(args.last().map(String::as_str), Some("/tmp/multi.mkv"));
+    }
+
+    #[test]
+    fn single_track_has_no_titles() {
+        let audio = [RecorderAudio {
+            track: 1,
+            source: Some("tcp://127.0.0.1:1"),
+        }];
+        let args = build_recorder_args(
+            RecordingFormat::Mp4,
+            &EncoderSettings::default(),
+            "libx264",
+            640,
+            480,
+            30,
+            &audio,
+            Path::new("/tmp/one.mp4"),
+            0,
+        );
+        assert!(!args.iter().any(|a| a.starts_with("-metadata:s:a")));
+        assert!(has_pair(&args, "-af", AUDIO_RESAMPLE_FILTER));
+    }
+
+    /// Alimenta as faixas indicadas com PCM de 30 ms a cada 30 ms, por `duration`.
+    async fn feed_tracks(rec: &NativeRecorder, size: u32, duration: Duration, tracks: &[u8]) {
+        let pcm = vec![0.0f32; 48_000 * 30 / 1000 * 2];
+        let begin = Instant::now();
+        let mut n = 0u64;
+        while begin.elapsed() < duration {
+            for &track in tracks {
+                rec.push_track_pcm(track, &pcm);
+            }
+            rec.push_frame(&noise_frame(size, n));
+            n += 1;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+
+    fn ffprobe_lines(path: &Path, args: &[&str]) -> Vec<String> {
+        let out = std::process::Command::new("ffprobe")
+            .args(["-v", "error"])
+            .args(args)
+            .arg(path)
+            .output()
+            .expect("ffprobe deve rodar");
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn integration_records_two_audio_tracks_to_mkv() {
+        if !ffmpeg_ready().await || !ffprobe_ready() {
+            eprintln!("ffmpeg/ffprobe ausentes: teste de duas faixas ignorado");
+            return;
+        }
+        let dir = case_dir("two-tracks");
+        let mut rec = NativeRecorder::new();
+        let mut cfg = test_config(dir.clone(), RecordingFormat::Mkv, 64, 0, 0);
+        cfg.audio_tracks = 0b0000_0101; // faixas 1 e 3
+        rec.start(cfg)
+            .await
+            .expect("start deve funcionar com ffmpeg");
+        feed_tracks(&rec, 64, Duration::from_millis(1000), &[1, 3]).await;
+        let files = rec
+            .take_session()
+            .expect("sessão ativa")
+            .finish()
+            .await
+            .expect("finish deve concluir");
+        let path = files.last().cloned().expect("ao menos um arquivo");
+
+        let audio_streams = ffprobe_lines(
+            &path,
+            &[
+                "-select_streams",
+                "a",
+                "-show_entries",
+                "stream=index",
+                "-of",
+                "csv=p=0",
+            ],
+        );
+        assert_eq!(
+            audio_streams.len(),
+            2,
+            "esperava 2 faixas: {audio_streams:?}"
+        );
+        let titles = ffprobe_lines(
+            &path,
+            &[
+                "-select_streams",
+                "a",
+                "-show_entries",
+                "stream_tags=title",
+                "-of",
+                "csv=p=0",
+            ],
+        );
+        assert_eq!(titles, vec!["Faixa 1".to_string(), "Faixa 3".to_string()]);
         let _ = fs::remove_dir_all(&dir);
     }
 }

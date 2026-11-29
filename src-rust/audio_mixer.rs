@@ -12,6 +12,9 @@ pub const CHANNELS: usize = 2;
 pub const QUANTUM_FRAMES: usize = 480; // 10 ms @ 48 kHz
 pub const QUANTUM_SAMPLES: usize = QUANTUM_FRAMES * CHANNELS;
 pub const FRAME_BYTES: usize = CHANNELS * std::mem::size_of::<f32>(); // 8 bytes por frame estéreo
+/// Número de faixas de áudio de saída (até 6, como no OBS).
+pub const AUDIO_TRACKS: usize = 6;
+const ALL_TRACKS_MASK: u8 = (1 << AUDIO_TRACKS) - 1;
 const RING_CAP_FRAMES: usize = SAMPLE_RATE_HZ * 2; // 2 s
 const TARGET_RING_FRAMES: usize = (SAMPLE_RATE_HZ * 40) / 1000; // 40 ms
 const MAX_RING_FRAMES: usize = (SAMPLE_RATE_HZ * 250) / 1000; // 250 ms
@@ -529,6 +532,80 @@ impl Limiter {
     }
 }
 
+// ------------------------------------------------------------------ Faixas de áudio
+
+/// Soma o bloco pós-fader/pós-filtro de um canal em cada faixa de saída que o canal ocupa e que
+/// está calculada (`mask`). `gain` é 0 quando o canal não entra no Program (mudo, só monitor ou
+/// fora de cena), então uma faixa nunca recebe áudio que o Program Bus não recebe.
+/// Função pura: não depende do estado do canal além da máscara e do bloco.
+pub fn mix_into_tracks(
+    bufs: &mut [Vec<f32>],
+    mask: u8,
+    channel_tracks: u8,
+    gain: f32,
+    block: &[f32],
+) {
+    let bits = mask & channel_tracks & ALL_TRACKS_MASK;
+    if bits == 0 || gain == 0.0 {
+        return;
+    }
+    for (t, buf) in bufs.iter_mut().enumerate().take(AUDIO_TRACKS) {
+        if bits & (1 << t) == 0 {
+            continue;
+        }
+        for (o, s) in buf.iter_mut().zip(block) {
+            *o += s * gain;
+        }
+    }
+}
+
+/// Buffers de saída por faixa de um quantum. `mask` (bit 0 = faixa 1) escolhe quais faixas
+/// são calculadas: faixa sem assinante não gasta CPU.
+pub struct TrackBuffers {
+    pub mask: u8,
+    pub bufs: Vec<Vec<f32>>,
+}
+
+impl TrackBuffers {
+    pub fn new() -> Self {
+        Self {
+            mask: 0,
+            bufs: (0..AUDIO_TRACKS)
+                .map(|_| vec![0.0; QUANTUM_SAMPLES])
+                .collect(),
+        }
+    }
+
+    /// Faixa 1..=6 do último quantum processado (zeros se a faixa não foi calculada).
+    pub fn track(&self, track: u8) -> &[f32] {
+        &self.bufs[usize::from(track.clamp(1, AUDIO_TRACKS as u8)) - 1]
+    }
+
+    fn prepare(&mut self) {
+        for (t, buf) in self.bufs.iter_mut().enumerate() {
+            if self.mask & (1 << t) != 0 {
+                buf.fill(0.0);
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        for (t, buf) in self.bufs.iter_mut().enumerate() {
+            if self.mask & (1 << t) != 0 {
+                for s in buf.iter_mut() {
+                    *s = s.clamp(-1.0, 1.0);
+                }
+            }
+        }
+    }
+}
+
+impl Default for TrackBuffers {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 // ------------------------------------------------------------------ Channel Strip & Mixer Engine
 
 struct ChannelStrip {
@@ -553,6 +630,8 @@ struct ChannelStrip {
     quantum_buf: Vec<f32>,
     left_buf: Vec<f32>,
     right_buf: Vec<f32>,
+    /// Bloco estéreo pós-fader deste canal, usado para as faixas (ver [`mix_into_tracks`]).
+    post_buf: Vec<f32>,
     last_input_db: f32,
     last_peak_db: f32,
     muted_speech_quantums: u32,
@@ -589,6 +668,7 @@ impl ChannelStrip {
             quantum_buf: vec![0.0; QUANTUM_SAMPLES],
             left_buf: vec![0.0; QUANTUM_FRAMES],
             right_buf: vec![0.0; QUANTUM_FRAMES],
+            post_buf: vec![0.0; QUANTUM_SAMPLES],
             last_input_db: MIN_DB,
             last_peak_db: MIN_DB,
             muted_speech_quantums: 0,
@@ -642,6 +722,7 @@ impl ChannelStrip {
         default_mic_active: bool,
         program_out: &mut [f32],
         monitor_out: &mut [f32],
+        tracks: &mut TrackBuffers,
     ) {
         let has_audio = self.ring.read_quantum(&mut self.quantum_buf);
         if !has_audio {
@@ -679,6 +760,9 @@ impl ChannelStrip {
 
         let mut raw_peak = 0.0_f32;
         let mut out_peak = 0.0_f32;
+
+        // Faixas só são preenchidas quando alguma delas tem assinante e este canal entra nelas.
+        let want_tracks = tracks.mask & self.config.tracks != 0;
 
         // Pass 1: delay -> HPF -> EQ3 -> Gate -> Compressor -> Pre-Gain
         for f in 0..QUANTUM_FRAMES {
@@ -731,7 +815,20 @@ impl ChannelStrip {
             program_out[f * 2 + 1] += post_r * to_program;
             monitor_out[f * 2] += post_l * to_monitor;
             monitor_out[f * 2 + 1] += post_r * to_monitor;
+            if want_tracks {
+                self.post_buf[f * 2] = post_l;
+                self.post_buf[f * 2 + 1] = post_r;
+            }
         }
+
+        // Faixas: mesmo ganho de gravação do Program Bus (`to_program`), só para as faixas assinadas.
+        mix_into_tracks(
+            &mut tracks.bufs,
+            tracks.mask,
+            self.config.tracks,
+            to_program,
+            &self.post_buf,
+        );
 
         self.last_input_db = linear_to_db(raw_peak);
         self.last_peak_db = if muted {
@@ -986,10 +1083,22 @@ impl AudioMixerEngine {
 
     /// Processa 1 quantum (480 frames = 10ms @ 48kHz estéreo) somando no Program Bus e Monitor Bus.
     pub fn process_quantum(&mut self, program_out: &mut [f32], monitor_out: &mut [f32]) {
+        self.process_quantum_tracks(program_out, monitor_out, &mut TrackBuffers::default());
+    }
+
+    /// Como [`Self::process_quantum`], e também preenche as faixas indicadas em `tracks.mask`.
+    /// O Program Bus não depende das faixas: continua sendo a mistura de todos os canais não mudos.
+    pub fn process_quantum_tracks(
+        &mut self,
+        program_out: &mut [f32],
+        monitor_out: &mut [f32],
+        tracks: &mut TrackBuffers,
+    ) {
         debug_assert!(program_out.len() >= QUANTUM_SAMPLES);
         debug_assert!(monitor_out.len() >= QUANTUM_SAMPLES);
         program_out[..QUANTUM_SAMPLES].fill(0.0);
         monitor_out[..QUANTUM_SAMPLES].fill(0.0);
+        tracks.prepare();
 
         // Passagem 1: processa microfones e PartyVoice primeiro para alimentar sidechain de Ducking.
         self.duck_triggers.clear();
@@ -1007,6 +1116,7 @@ impl AudioMixerEngine {
                     false,
                     &mut program_out[..QUANTUM_SAMPLES],
                     &mut monitor_out[..QUANTUM_SAMPLES],
+                    tracks,
                 );
                 let speaking = strip.config.kind == AudioChannelKind::Mic
                     && !strip.config.muted
@@ -1033,6 +1143,7 @@ impl AudioMixerEngine {
                     any_mic_active,
                     &mut program_out[..QUANTUM_SAMPLES],
                     &mut monitor_out[..QUANTUM_SAMPLES],
+                    tracks,
                 );
             }
         }
@@ -1045,6 +1156,7 @@ impl AudioMixerEngine {
         for s in &mut monitor_out[..QUANTUM_SAMPLES] {
             *s = s.clamp(-1.0, 1.0);
         }
+        tracks.finish();
     }
 
     pub fn read_levels(&self) -> Vec<AudioLevelSample> {
@@ -1567,5 +1679,178 @@ mod tests {
             assert!(prog.iter().all(|&s| s == 0.0));
         }
         assert!(engine.is_mic_muted_speaking());
+    }
+}
+
+#[cfg(test)]
+mod track_routing_tests {
+    use super::*;
+    use crate::protocol::AudioFilters;
+
+    fn plain_channel(id: &str, kind: AudioChannelKind, tracks: u8) -> AudioChannel {
+        let mut filters = AudioFilters::default_for(kind);
+        filters.highpass_hz = 0.0;
+        filters.gate.enabled = false;
+        filters.compressor.enabled = false;
+        filters.limiter.enabled = false;
+        filters.ducking_enabled = false;
+        AudioChannel {
+            id: id.to_string(),
+            kind,
+            name: id.to_string(),
+            filters,
+            tracks,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn mix_into_tracks_routes_only_masked_and_assigned_tracks() {
+        let block = vec![0.5_f32; QUANTUM_SAMPLES];
+        let mut bufs = vec![vec![0.0_f32; QUANTUM_SAMPLES]; AUDIO_TRACKS];
+        // Canal nas faixas 1 e 3 (bits 0 e 2); só faixas 1 e 2 calculadas.
+        mix_into_tracks(&mut bufs, 0b0000_0011, 0b0000_0101, 1.0, &block);
+        assert!(
+            bufs[0].iter().all(|&s| s == 0.5),
+            "faixa 1 deve receber o canal"
+        );
+        assert!(
+            bufs[1].iter().all(|&s| s == 0.0),
+            "faixa 2 não está no canal"
+        );
+        assert!(
+            bufs[2].iter().all(|&s| s == 0.0),
+            "faixa 3 não está calculada"
+        );
+    }
+
+    #[test]
+    fn mix_into_tracks_ignores_zero_gain_and_empty_masks() {
+        let block = vec![0.25_f32; QUANTUM_SAMPLES];
+        let mut bufs = vec![vec![0.0_f32; QUANTUM_SAMPLES]; AUDIO_TRACKS];
+        mix_into_tracks(&mut bufs, 0b0011_1111, 0b0011_1111, 0.0, &block);
+        mix_into_tracks(&mut bufs, 0, 0b0011_1111, 1.0, &block);
+        mix_into_tracks(&mut bufs, 0b0011_1111, 0, 1.0, &block);
+        assert!(bufs.iter().all(|b| b.iter().all(|&s| s == 0.0)));
+    }
+
+    #[test]
+    fn mix_into_tracks_accumulates_several_channels() {
+        let a = vec![0.1_f32; QUANTUM_SAMPLES];
+        let b = vec![0.2_f32; QUANTUM_SAMPLES];
+        let mut bufs = vec![vec![0.0_f32; QUANTUM_SAMPLES]; AUDIO_TRACKS];
+        mix_into_tracks(&mut bufs, 0b0000_0001, 0b0000_0001, 1.0, &a);
+        mix_into_tracks(&mut bufs, 0b0000_0011, 0b0000_0011, 1.0, &b);
+        assert!((bufs[0][0] - 0.3).abs() < 1e-6);
+        assert!(bufs[1].iter().all(|&s| (s - 0.2).abs() < 1e-6));
+    }
+
+    fn run_quanta(
+        engine: &mut AudioMixerEngine,
+        tracks: &mut TrackBuffers,
+        quanta: usize,
+    ) -> Vec<f32> {
+        let mut prog = vec![0.0_f32; QUANTUM_SAMPLES];
+        let mut mon = vec![0.0_f32; QUANTUM_SAMPLES];
+        for _ in 0..quanta {
+            engine.process_quantum_tracks(&mut prog, &mut mon, tracks);
+        }
+        prog
+    }
+
+    fn feed(engine: &mut AudioMixerEngine, id: &str, value: f32) {
+        let frames = TARGET_RING_FRAMES + QUANTUM_FRAMES * 4;
+        let samples = vec![value; frames * 2];
+        engine.push_external_pcm(id, &samples);
+    }
+
+    #[test]
+    fn tracks_split_channels_and_match_program_when_default() {
+        let mut engine = AudioMixerEngine::new(AudioMixerSettings {
+            channels: vec![
+                plain_channel("mic", AudioChannelKind::Mic, 0b0000_0010),
+                plain_channel("desktop", AudioChannelKind::Desktop, 0b0000_0001),
+            ],
+            party_voice_enabled: true,
+            monitor_device_id: None,
+        });
+        feed(&mut engine, "mic", 0.4);
+        feed(&mut engine, "desktop", 0.25);
+        let mut tracks = TrackBuffers::new();
+        tracks.mask = 0b0000_0011;
+        let prog = run_quanta(&mut engine, &mut tracks, 4);
+
+        let t1 = tracks.track(1);
+        let t2 = tracks.track(2);
+        assert!(
+            t1.iter().all(|&s| (s - 0.25).abs() < 1e-4),
+            "faixa 1 só tem o desktop"
+        );
+        assert!(
+            t2.iter().all(|&s| (s - 0.4).abs() < 1e-4),
+            "faixa 2 só tem o mic"
+        );
+        assert!(
+            prog.iter().all(|&s| (s - 0.65).abs() < 1e-4),
+            "program soma todos"
+        );
+        assert!(tracks.track(3).iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn default_track_one_is_bit_identical_to_program_bus() {
+        let mut engine = AudioMixerEngine::new(AudioMixerSettings {
+            channels: vec![
+                plain_channel("mic", AudioChannelKind::Mic, 1),
+                plain_channel("desktop", AudioChannelKind::Desktop, 1),
+            ],
+            party_voice_enabled: true,
+            monitor_device_id: None,
+        });
+        feed(&mut engine, "mic", 0.3);
+        feed(&mut engine, "desktop", -0.2);
+        let mut tracks = TrackBuffers::new();
+        tracks.mask = 0b0000_0001;
+        let prog = run_quanta(&mut engine, &mut tracks, 4);
+        assert_eq!(prog, tracks.track(1).to_vec());
+    }
+
+    #[test]
+    fn muted_channel_reaches_no_track() {
+        let mut muted = plain_channel("mic", AudioChannelKind::Mic, 0b0000_0111);
+        muted.muted = true;
+        let mut engine = AudioMixerEngine::new(AudioMixerSettings {
+            channels: vec![muted],
+            party_voice_enabled: true,
+            monitor_device_id: None,
+        });
+        feed(&mut engine, "mic", 0.5);
+        let mut tracks = TrackBuffers::new();
+        tracks.mask = 0b0011_1111;
+        run_quanta(&mut engine, &mut tracks, 4);
+        for t in 1..=6u8 {
+            assert!(
+                tracks.track(t).iter().all(|&s| s == 0.0),
+                "faixa {t} não deve ter canal mudo"
+            );
+        }
+    }
+
+    #[test]
+    fn uncomputed_tracks_are_left_untouched() {
+        let mut engine = AudioMixerEngine::new(AudioMixerSettings {
+            channels: vec![plain_channel(
+                "desktop",
+                AudioChannelKind::Desktop,
+                0b0000_0100,
+            )],
+            party_voice_enabled: true,
+            monitor_device_id: None,
+        });
+        feed(&mut engine, "desktop", 0.3);
+        let mut tracks = TrackBuffers::new();
+        tracks.mask = 0b0000_0001;
+        run_quanta(&mut engine, &mut tracks, 4);
+        assert!(tracks.track(3).iter().all(|&s| s == 0.0));
     }
 }

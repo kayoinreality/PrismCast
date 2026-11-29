@@ -634,6 +634,7 @@ impl ObsControlHost for AppEngine {
             let res = self.native_recorder.lock().await.start(cfg).await;
             match res {
                 Ok(_) => {
+                    self.reconcile_audio_feeds().await;
                     let status = self.recorder_status_snapshot().await;
                     self.emit_serializable("recorder:status", &status);
                     Ok(())

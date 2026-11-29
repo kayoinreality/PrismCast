@@ -18,7 +18,8 @@
 //!   PCM into the active monitor sink.
 
 use crate::audio_mixer::{
-    db_to_linear, AudioDeviceInfo, AudioMixerEngine, FRAME_BYTES, QUANTUM_FRAMES, QUANTUM_SAMPLES,
+    db_to_linear, AudioDeviceInfo, AudioMixerEngine, TrackBuffers, AUDIO_TRACKS, FRAME_BYTES,
+    QUANTUM_FRAMES, QUANTUM_SAMPLES,
 };
 use crate::protocol::{
     AudioApp, AudioChannelKind, AudioChannelStatus, AudioMixerSettings, AudioMonitorMode,
@@ -1354,6 +1355,8 @@ mod platform_io {
 pub struct AudioRuntime {
     mixer: Arc<Mutex<AudioMixerEngine>>,
     program_tx: broadcast::Sender<Arc<Vec<f32>>>,
+    /// Um canal por faixa de saída (índice 0 = faixa 1). Só as faixas com assinante são mixadas.
+    track_txs: Vec<broadcast::Sender<Arc<Vec<f32>>>>,
     monitor_tx: Arc<Mutex<Option<mpsc::Sender<Arc<Vec<f32>>>>>>,
     oneshots: Arc<Mutex<Vec<OneshotAudio>>>,
     running: Arc<AtomicBool>,
@@ -1367,9 +1370,13 @@ pub struct AudioRuntime {
 impl AudioRuntime {
     pub fn new(mixer: Arc<Mutex<AudioMixerEngine>>) -> Self {
         let (program_tx, _) = broadcast::channel(PROGRAM_BROADCAST_CAP);
+        let track_txs = (0..AUDIO_TRACKS)
+            .map(|_| broadcast::channel(PROGRAM_BROADCAST_CAP).0)
+            .collect();
         Self {
             mixer,
             program_tx,
+            track_txs,
             monitor_tx: Arc::new(Mutex::new(None)),
             oneshots: Arc::new(Mutex::new(Vec::new())),
             running: Arc::new(AtomicBool::new(false)),
@@ -1398,6 +1405,13 @@ impl AudioRuntime {
     /// samples every 10 ms @ 48 kHz) for native encoders and WebRTC hosts.
     pub fn subscribe_program_pcm(&self) -> broadcast::Receiver<Arc<Vec<f32>>> {
         self.program_tx.subscribe()
+    }
+
+    /// Subscreve a uma faixa de áudio de saída (1 a 6), no mesmo formato e quantum do Program Bus.
+    /// A faixa só é mixada enquanto houver assinante; as faixas de um mesmo quantum saem alinhadas.
+    pub fn subscribe_track_pcm(&self, track: u8) -> broadcast::Receiver<Arc<Vec<f32>>> {
+        let idx = usize::from(track.clamp(1, AUDIO_TRACKS as u8)) - 1;
+        self.track_txs[idx].subscribe()
     }
 
     /// Queues a one-shot interleaved 48 kHz stereo f32 sound effect (e.g. Stinger transition SFX)
@@ -1433,7 +1447,23 @@ impl AudioRuntime {
     /// Runs a single 10 ms quantum through [`AudioMixerEngine::process_quantum`] and mixes any
     /// queued Stinger one-shot audio into both `program_out` and `monitor_out`.
     pub fn process_single_quantum_into(&self, program_out: &mut [f32], monitor_out: &mut [f32]) {
-        Self::step_quantum(&self.mixer, &self.oneshots, program_out, monitor_out);
+        let mut tracks = TrackBuffers::new();
+        Self::step_quantum(
+            &self.mixer,
+            &self.oneshots,
+            program_out,
+            monitor_out,
+            &mut tracks,
+        );
+    }
+
+    /// Máscara (bit 0 = faixa 1) das faixas que têm pelo menos um assinante neste instante.
+    fn active_track_mask(track_txs: &[broadcast::Sender<Arc<Vec<f32>>>]) -> u8 {
+        track_txs
+            .iter()
+            .enumerate()
+            .filter(|(_, tx)| tx.receiver_count() > 0)
+            .fold(0u8, |m, (t, _)| m | (1 << t))
     }
 
     fn step_quantum(
@@ -1441,10 +1471,11 @@ impl AudioRuntime {
         oneshots: &Arc<Mutex<Vec<OneshotAudio>>>,
         program_out: &mut [f32],
         monitor_out: &mut [f32],
+        tracks: &mut TrackBuffers,
     ) {
         {
             let mut g = mixer.lock().unwrap_or_else(|e| e.into_inner());
-            g.process_quantum(program_out, monitor_out);
+            g.process_quantum_tracks(program_out, monitor_out, tracks);
         }
 
         let mut shots = oneshots.lock().unwrap_or_else(|e| e.into_inner());
@@ -1460,6 +1491,10 @@ impl AudioRuntime {
                     let s = raw * shot.gain_lin;
                     program_out[i] = (program_out[i] + s).clamp(-1.0, 1.0);
                     monitor_out[i] = (monitor_out[i] + s).clamp(-1.0, 1.0);
+                    // Stingers vão para a faixa 1, para que ela continue igual ao Program Bus.
+                    if tracks.mask & 1 != 0 {
+                        tracks.bufs[0][i] = (tracks.bufs[0][i] + s).clamp(-1.0, 1.0);
+                    }
                 }
             }
             shot.cursor += n;
@@ -1487,6 +1522,7 @@ impl AudioRuntime {
         let mixer_ref = self.mixer.clone();
         let oneshots_ref = self.oneshots.clone();
         let prog_tx = self.program_tx.clone();
+        let track_txs = self.track_txs.clone();
         let mon_tx_ref = self.monitor_tx.clone();
         let cancel_dsp = cancel.clone();
 
@@ -1496,6 +1532,7 @@ impl AudioRuntime {
 
             let mut prog = vec![0.0_f32; QUANTUM_SAMPLES];
             let mut mon = vec![0.0_f32; QUANTUM_SAMPLES];
+            let mut tracks = TrackBuffers::new();
 
             loop {
                 tokio::select! {
@@ -1503,10 +1540,16 @@ impl AudioRuntime {
                     _ = tick.tick() => {}
                 }
 
-                Self::step_quantum(&mixer_ref, &oneshots_ref, &mut prog, &mut mon);
+                tracks.mask = Self::active_track_mask(&track_txs);
+                Self::step_quantum(&mixer_ref, &oneshots_ref, &mut prog, &mut mon, &mut tracks);
 
                 if prog_tx.receiver_count() > 0 {
                     let _ = prog_tx.send(Arc::new(prog.clone()));
+                }
+                for (t, tx) in track_txs.iter().enumerate() {
+                    if tracks.mask & (1 << t) != 0 {
+                        let _ = tx.send(Arc::new(tracks.bufs[t].clone()));
+                    }
                 }
 
                 let mon_sender = mon_tx_ref.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1760,6 +1803,49 @@ mod tests {
             party_voice_enabled: true,
             monitor_device_id: None,
         }
+    }
+
+    #[tokio::test]
+    async fn track_feeds_are_aligned_and_only_subscribed_tracks_are_published() {
+        let mut settings = party_only_settings();
+        // Faixa 2 apenas: o canal não entra na faixa 1.
+        settings.channels[0].tracks = 0b0000_0010;
+        let mixer = Arc::new(Mutex::new(AudioMixerEngine::new(settings.clone())));
+        let runtime = AudioRuntime::new(mixer.clone());
+
+        let mut rx2 = runtime.subscribe_track_pcm(2);
+        let mut rx1 = runtime.subscribe_track_pcm(1);
+        runtime.start(&settings);
+
+        let prime_frames = (48_000 * 60) / 1000;
+        let samples = vec![0.25_f32; prime_frames * 2];
+        mixer.lock().unwrap().push_external_pcm("party", &samples);
+
+        let mut loud_track2 = 0;
+        let mut silent_track1 = 0;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(400);
+        while tokio::time::Instant::now() < deadline && loud_track2 < 5 {
+            let (Ok(Ok(a)), Ok(Ok(b))) = tokio::join!(
+                tokio::time::timeout(Duration::from_millis(60), rx2.recv()),
+                tokio::time::timeout(Duration::from_millis(60), rx1.recv()),
+            ) else {
+                continue;
+            };
+            assert_eq!(a.len(), QUANTUM_SAMPLES);
+            assert_eq!(b.len(), QUANTUM_SAMPLES);
+            if a.iter().any(|&s| s.abs() > 0.1) {
+                loud_track2 += 1;
+            }
+            if b.iter().all(|&s| s == 0.0) {
+                silent_track1 += 1;
+            }
+        }
+        runtime.stop();
+        assert!(loud_track2 >= 5, "faixa 2 deve sair com o áudio do canal");
+        assert_eq!(
+            silent_track1, loud_track2,
+            "faixa 1 deve sair em silêncio no mesmo quantum"
+        );
     }
 
     #[tokio::test]
