@@ -173,6 +173,145 @@ impl TokenVault for StoreTokenVault {
     }
 }
 
+/// Ponte dos scripts Rhai para o motor: lê o estado e executa ações pelo `handle_command`.
+struct EngineScriptBackend {
+    engine: std::sync::Weak<AppEngine>,
+    store: Arc<crate::store::SettingsStore>,
+    handle: tokio::runtime::Handle,
+    live: Arc<AtomicBool>,
+    recording: Arc<AtomicBool>,
+}
+
+impl crate::scripts::ScriptBackend for EngineScriptBackend {
+    fn snapshot(&self) -> crate::scripts::ScriptSnapshot {
+        use crate::scripts::{ChannelInfo, ItemInfo, SceneInfo, ScriptSnapshot};
+        let s = self.store.snapshot();
+        ScriptSnapshot {
+            scenes: s
+                .scenes
+                .scenes
+                .iter()
+                .map(|sc| SceneInfo {
+                    id: sc.id.clone(),
+                    name: sc.name.clone(),
+                    items: sc
+                        .items
+                        .iter()
+                        .map(|i| ItemInfo {
+                            id: i.id.clone(),
+                            name: i.name.clone(),
+                            is_text: i.source_type == crate::protocol::SourceType::TextSource,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            active_scene_id: s.scenes.active_scene_id.clone(),
+            channels: s
+                .audio_mixer
+                .channels
+                .iter()
+                .map(|c| ChannelInfo {
+                    id: c.id.clone(),
+                    name: c.name.clone(),
+                })
+                .collect(),
+            live: self.live.load(Ordering::Relaxed),
+            recording: self.recording.load(Ordering::Relaxed),
+        }
+    }
+
+    fn execute(&self, action: crate::scripts::ScriptAction) {
+        use crate::scripts::ScriptAction as A;
+        let Some(engine) = self.engine.upgrade() else {
+            return;
+        };
+        let store = self.store.clone();
+        self.handle.spawn(async move {
+            let res = match action {
+                A::SetItemText {
+                    scene_id,
+                    item_id,
+                    text,
+                } => {
+                    // Texto de fonte: o motor não tem comando dedicado, então grava as cenas.
+                    let mut scenes = store.snapshot().scenes.scenes;
+                    let item = scenes
+                        .iter_mut()
+                        .find(|s| s.id == scene_id)
+                        .and_then(|s| s.items.iter_mut().find(|i| i.id == item_id));
+                    if let Some(item) = item {
+                        item.settings.text = Some(text);
+                    }
+                    engine
+                        .handle_command(
+                            "settings.set",
+                            json!({ "patch": { "scenes": { "scenes": scenes } } }),
+                        )
+                        .await
+                }
+                other => {
+                    let (method, params) = match other {
+                        A::SetActiveScene { scene_id } => {
+                            ("studio.setScenes", json!({ "activeSceneId": scene_id }))
+                        }
+                        A::SetPreviewScene { scene_id } => {
+                            ("studio.setScenes", json!({ "previewSceneId": scene_id }))
+                        }
+                        A::Transition => ("studio.triggerTransition", json!({})),
+                        A::SetItemVisible {
+                            scene_id,
+                            item_id,
+                            visible,
+                        } => (
+                            "studio.setSceneItemEnabled",
+                            json!({ "sceneId": scene_id, "itemId": item_id, "enabled": visible }),
+                        ),
+                        A::SetChannelMute { channel_id, muted } => (
+                            "audio.setChannelMute",
+                            json!({ "channelId": channel_id, "muted": muted }),
+                        ),
+                        A::SetChannelVolume {
+                            channel_id,
+                            volume_db,
+                        } => (
+                            "audio.setChannelVolume",
+                            json!({ "channelId": channel_id, "volumeDb": volume_db }),
+                        ),
+                        A::StartStream => ("multistream.start", json!({})),
+                        A::StopStream => ("multistream.stop", json!({})),
+                        A::StartRecording => ("recorder.start", json!({})),
+                        A::StopRecording => ("recorder.stop", json!({})),
+                        A::SaveReplay => ("recorder.saveReplay", json!({})),
+                        A::SetItemText { .. } => unreachable!("tratado acima"),
+                    };
+                    engine.handle_command(method, params).await
+                }
+            };
+            if res.get("ok") == Some(&Value::Bool(false)) {
+                let error = res.get("error").and_then(Value::as_str).unwrap_or("falha");
+                log::warn!("script: ação recusada pelo motor: {error}");
+            }
+        });
+    }
+
+    fn script_disabled(&self, script_id: &str, message: &str) {
+        log::warn!("script {script_id} desativado: {message}");
+        let Some(engine) = self.engine.upgrade() else {
+            return;
+        };
+        let id = script_id.to_string();
+        self.handle.spawn(async move {
+            let mut list = engine.store.snapshot().scripts.scripts;
+            for entry in list.iter_mut().filter(|e| e.id == id) {
+                entry.enabled = false;
+            }
+            engine
+                .apply_settings_patch_internal(json!({ "scripts": { "scripts": list } }))
+                .await;
+        });
+    }
+}
+
 /// Tarefa que entrega uma faixa do AudioRuntime ao gravador nativo e, quando ela é a faixa da
 /// transmissão, ao encoder nativo. Para quando o token é cancelado ou o runtime fecha.
 fn spawn_track_feed(
@@ -252,6 +391,8 @@ pub struct AppEngine {
     obs_event_tx: broadcast::Sender<ObsEvent>,
     bg_cancel: CancellationToken,
     gpu_pipeline_inited: AtomicBool,
+    /// Thread de scripts Rhai (iniciada em `start_scripts`).
+    scripts: std::sync::OnceLock<crate::scripts::ScriptHost>,
 }
 
 impl AppEngine {
@@ -392,6 +533,7 @@ impl AppEngine {
             obs_event_tx,
             bg_cancel,
             gpu_pipeline_inited: AtomicBool::new(init_gpu_eagerly),
+            scripts: std::sync::OnceLock::new(),
         });
 
         // Encaminha mudanças de status de captura de áudio por aplicativo para a UI
@@ -577,7 +719,166 @@ impl AppEngine {
             }
         });
 
+        Self::start_scripts(&engine);
         engine
+    }
+
+    /// Inicia a thread de scripts e a ponte que encaminha eventos do barramento para eles.
+    fn start_scripts(engine: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let live = Arc::new(AtomicBool::new(false));
+        let recording = Arc::new(AtomicBool::new(false));
+        let backend = Arc::new(EngineScriptBackend {
+            engine: Arc::downgrade(engine),
+            store: engine.store.clone(),
+            handle,
+            live: live.clone(),
+            recording: recording.clone(),
+        });
+        let data_dir = engine
+            .store
+            .path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("script-data");
+        let host = crate::scripts::ScriptHost::spawn(backend, data_dir);
+        host.sync(engine.store.snapshot().scripts.scripts);
+        let _ = engine.scripts.set(host);
+
+        let mut rx = engine.subscribe();
+        let weak = Arc::downgrade(engine);
+        let cancel = engine.bg_cancel.clone();
+        tokio::spawn(async move {
+            let mut mapper = crate::scripts::ScriptEventMapper::default();
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    item = rx.recv() => match item {
+                        Ok(ev) => {
+                            match ev.event.as_str() {
+                                "multistream:status" => live.store(
+                                    ev.payload.get("active").and_then(Value::as_bool).unwrap_or(false),
+                                    Ordering::Relaxed,
+                                ),
+                                "recorder:status" => recording.store(
+                                    ev.payload.get("recording").and_then(Value::as_bool).unwrap_or(false),
+                                    Ordering::Relaxed,
+                                ),
+                                _ => {}
+                            }
+                            let events = mapper.map(&ev.event, &ev.payload);
+                            if events.is_empty() {
+                                continue;
+                            }
+                            let Some(eng) = weak.upgrade() else { break };
+                            if let Some(host) = eng.scripts.get() {
+                                for event in events {
+                                    host.send_event(event);
+                                }
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        });
+    }
+
+    /// Estado dos scripts para a interface (lido direto da thread de scripts).
+    pub fn scripts_status(&self) -> Vec<crate::scripts::ScriptStatus> {
+        self.scripts.get().map(|h| h.statuses()).unwrap_or_default()
+    }
+
+    /// Linhas de log recentes de um script.
+    pub fn scripts_log(&self, script_id: &str) -> Vec<String> {
+        self.scripts
+            .get()
+            .map(|h| h.log_lines(script_id))
+            .unwrap_or_default()
+    }
+
+    /// Comandos `scripts.*`: registro (lista persistida em `settings.scripts`) e recarga.
+    async fn scripts_command(&self, method: &str, params: Value) -> Value {
+        fn error(message: &str) -> Value {
+            json!({ "ok": false, "error": message })
+        }
+        let id = params
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut list = self.store.snapshot().scripts.scripts;
+        let Some(host) = self.scripts.get() else {
+            return error("O motor de scripts não está disponível.");
+        };
+        match method {
+            "scripts.list" => json!({ "ok": true, "scripts": self.scripts_status() }),
+            "scripts.log" => json!({ "ok": true, "lines": self.scripts_log(&id) }),
+            "scripts.add" => {
+                let path = params
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let file = std::path::Path::new(&path);
+                if path.is_empty() || !file.is_file() {
+                    return error("Arquivo não encontrado.");
+                }
+                if file.extension().and_then(|e| e.to_str()) != Some("rhai") {
+                    return error("O arquivo precisa ter a extensão .rhai.");
+                }
+                if list.iter().any(|e| e.path == path) {
+                    return error("Este script já está na lista.");
+                }
+                let new_id = uuid::Uuid::new_v4().to_string();
+                list.push(crate::protocol::ScriptEntry {
+                    id: new_id.clone(),
+                    path,
+                    enabled: true,
+                });
+                self.save_scripts(list).await;
+                json!({ "ok": true, "id": new_id })
+            }
+            "scripts.remove" => {
+                let before = list.len();
+                list.retain(|e| e.id != id);
+                if list.len() == before {
+                    return error("Script não encontrado.");
+                }
+                self.save_scripts(list).await;
+                json!({ "ok": true })
+            }
+            "scripts.enable" | "scripts.disable" => {
+                let enabled = method == "scripts.enable";
+                let Some(entry) = list.iter_mut().find(|e| e.id == id) else {
+                    return error("Script não encontrado.");
+                };
+                entry.enabled = enabled;
+                self.save_scripts(list).await;
+                json!({ "ok": true })
+            }
+            "scripts.reload" => {
+                if !list.iter().any(|e| e.id == id) {
+                    return error("Script não encontrado.");
+                }
+                host.reload(&id);
+                json!({ "ok": true })
+            }
+            _ => error("Método de script desconhecido."),
+        }
+    }
+
+    /// Grava a lista de scripts nas configurações e a envia à thread de scripts.
+    async fn save_scripts(&self, list: Vec<crate::protocol::ScriptEntry>) {
+        self.apply_settings_patch_internal(json!({ "scripts": { "scripts": list.clone() } }))
+            .await;
+        if let Some(host) = self.scripts.get() {
+            host.sync(list);
+        }
     }
 
     /// Inicializa o pipeline GPU (DXGI Desktop Duplication + compositor `wgpu`) em uma thread
@@ -1305,6 +1606,10 @@ impl AppEngine {
             | "collections.switch" | "collections_switch" | "collections.export"
             | "collections_export" | "collections.import" | "collections_import" => {
                 self.profile_command(method, params).await
+            }
+            "scripts.list" | "scripts.add" | "scripts.remove" | "scripts.enable"
+            | "scripts.disable" | "scripts.reload" | "scripts.log" => {
+                self.scripts_command(method, params).await
             }
             "settings.get" | "settings_get" => {
                 serde_json::to_value(self.store.snapshot()).unwrap_or(Value::Null)

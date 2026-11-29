@@ -61,6 +61,23 @@ pub fn pick(pt: String, en: String) -> String {
 
 /// Catálogo pt-BR → inglês.
 pub const EN: &[(&str, &str)] = &[
+    // Scripts (Ajustes › Scripts)
+    ("SCRIPTS", "SCRIPTS"),
+    ("Automações em Rhai: trocam cenas, mutam canais e atualizam textos quando a live ou a gravação muda. Os scripts rodam isolados e são desativados se travarem.", "Rhai automations: they switch scenes, mute channels and update texts when the live or the recording changes. Scripts run isolated and are disabled if they hang."),
+    ("Adicionar script…", "Add script…"),
+    ("Scripts Rhai", "Rhai scripts"),
+    ("Atualizar", "Refresh"),
+    ("Script adicionado", "Script added"),
+    ("Novo script a partir de exemplo", "New script from example"),
+    ("Exemplo criado e adicionado", "Example created and added"),
+    ("Não foi possível gravar o exemplo", "Could not write the example"),
+    ("Nenhum script adicionado.", "No scripts added."),
+    ("erro", "error"),
+    ("desativado", "disabled"),
+    ("ativo", "active"),
+    ("Recarregar", "Reload"),
+    ("Log do script", "Script log"),
+    ("Sem mensagens ainda.", "No messages yet."),
     // Atalhos (Ajustes › Atalhos)
     ("ATALHOS", "HOTKEYS"),
     ("Alternar Modo Estúdio", "Toggle Studio Mode"),

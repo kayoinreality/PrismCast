@@ -61,6 +61,7 @@ pub mod rpc;
 pub mod rtc_host;
 pub mod rtmp_publisher;
 pub mod scene_groups;
+pub mod scripts;
 pub mod signaling;
 pub mod startup_log;
 pub mod store;
