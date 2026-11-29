@@ -822,11 +822,7 @@ impl ChannelStrip {
         self.plugins
             .sync_slots(&ch.filters.plugins, SAMPLE_RATE, QUANTUM_FRAMES);
         // Fora do loop de tempo real: resolve as instâncias dos plugins deste canal.
-        self.plugin_fx = if ch.plugin_filters.is_empty() {
-            Vec::new()
-        } else {
-            crate::plugins::host().resolve_audio(&ch.plugin_filters)
-        };
+        self.plugin_fx = resolve_plugin_fx(&ch.plugin_filters);
         self.pre_gain_lin = db_to_linear(ch.filters.gain_db);
         self.fader_lin = db_to_linear(ch.volume_db);
         self.duck_target_lin = db_to_linear(ch.filters.ducking_amount_db);
@@ -1150,6 +1146,15 @@ pub struct AudioMixerEngine {
     true_peak: bool,
 }
 
+/// Instâncias dos filtros de plugin de um canal, resolvidas fora do loop de tempo real.
+fn resolve_plugin_fx(refs: &[crate::protocol::PluginFilterRef]) -> Vec<crate::plugins::AudioFx> {
+    if refs.is_empty() {
+        Vec::new()
+    } else {
+        crate::plugins::host().resolve_audio(refs)
+    }
+}
+
 impl AudioMixerEngine {
     pub fn new(initial: AudioMixerSettings) -> Self {
         let mut engine = Self {
@@ -1183,6 +1188,14 @@ impl AudioMixerEngine {
         }
         self.settings = next;
         self.refresh_scene_mics();
+    }
+
+    /// Refaz a resolução dos filtros de plugin de todos os canais. Necessário quando um plugin é
+    /// ativado, desativado, removido ou recarregado: as instâncias ficam presas ao canal até aqui.
+    pub fn refresh_plugin_filters(&mut self) {
+        for strip in self.strips.values_mut() {
+            strip.plugin_fx = resolve_plugin_fx(&strip.config.plugin_filters);
+        }
     }
 
     pub fn set_scene_mics(&mut self, live: Vec<String>, used: Vec<String>) {
@@ -1678,6 +1691,40 @@ mod tests {
 
     use super::*;
     use crate::protocol::AudioFilters;
+
+    #[test]
+    fn plugin_filters_follow_the_channel_config() {
+        use crate::protocol::PluginFilterRef;
+        let filter = |plugin: &str| PluginFilterRef {
+            plugin_id: plugin.to_string(),
+            kind: "gain".to_string(),
+            params: serde_json::json!({ "ganho": 0.5 }),
+            enabled: true,
+        };
+        let mut ch = make_channel("mic", AudioChannelKind::Mic);
+        ch.plugin_filters = vec![filter("nao.instalado")];
+        let mut engine = AudioMixerEngine::new(AudioMixerSettings {
+            channels: vec![ch.clone()],
+            party_voice_enabled: true,
+            monitor_device_id: None,
+        });
+        let strip = engine.strips.get("mic").expect("canal criado");
+        assert_eq!(strip.config.plugin_filters, vec![filter("nao.instalado")]);
+        assert!(strip.plugin_fx.is_empty(), "plugin ausente não resolve");
+
+        // Mudança na lista de filtros chega ao canal pelo mesmo caminho do mixer.
+        ch.plugin_filters.clear();
+        engine.apply_settings(AudioMixerSettings {
+            channels: vec![ch],
+            party_voice_enabled: true,
+            monitor_device_id: None,
+        });
+        let strip = engine.strips.get("mic").expect("canal mantido");
+        assert!(strip.config.plugin_filters.is_empty());
+
+        engine.refresh_plugin_filters();
+        assert!(engine.strips["mic"].plugin_fx.is_empty());
+    }
 
     fn make_channel(id: &str, kind: AudioChannelKind) -> AudioChannel {
         AudioChannel {

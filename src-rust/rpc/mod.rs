@@ -1615,6 +1615,15 @@ impl AppEngine {
     }
 
     /// Ativa (ou reinicia) um plugin em thread de bloqueio e grava a configuração resultante.
+    /// Reaplica aos canais do mixer os filtros de plugin resolvidos (após ativar, desativar,
+    /// remover ou recarregar plugins).
+    fn refresh_audio_plugin_filters(&self) {
+        self.audio_mixer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .refresh_plugin_filters();
+    }
+
     async fn plugin_activate(
         &self,
         id: &str,
@@ -1627,6 +1636,7 @@ impl AppEngine {
         let res = tokio::task::spawn_blocking(move || host.enable(&i, &g, &s))
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
+        self.refresh_audio_plugin_filters();
         let mut entry = self.plugin_entry(id).unwrap_or_default();
         entry.id = id.to_string();
         entry.granted = granted;
@@ -2300,6 +2310,7 @@ impl AppEngine {
                     .unwrap_or("")
                     .to_string();
                 crate::plugins::host().disable(&id);
+                self.refresh_audio_plugin_filters();
                 let mut entry = self.plugin_entry(&id).unwrap_or_default();
                 entry.id = id.clone();
                 entry.enabled = false;
@@ -2314,6 +2325,7 @@ impl AppEngine {
                     .to_string();
                 match crate::plugins::host().remove(&id) {
                     Ok(()) => {
+                        self.refresh_audio_plugin_filters();
                         let mut list = self.store.snapshot().plugins.plugins;
                         list.retain(|p| p.id != id);
                         self.store
@@ -2342,6 +2354,7 @@ impl AppEngine {
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
+                self.refresh_audio_plugin_filters();
                 match res {
                     Ok(()) => json!({ "ok": true }),
                     Err(error) => json!({ "ok": false, "error": error }),

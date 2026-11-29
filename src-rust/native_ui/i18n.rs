@@ -859,6 +859,10 @@ pub const EN: &[(&str, &str)] = &[
     ("avisos — itens que pedem ajuste manual", "warnings — items that need manual adjustment"),
     ("coleções", "collections"),
     ("perfis", "profiles"),
+    ("FILTROS DE PLUGIN", "PLUGIN FILTERS"),
+    ("Nenhum plugin com filtros de áudio ativo.", "No active plugin with audio filters."),
+    ("Filtro indisponível (plugin desativado ou removido)", "Filter unavailable (plugin disabled or removed)"),
+    ("Parâmetros", "Parameters"),
 ];
 
 #[cfg(test)]

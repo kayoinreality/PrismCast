@@ -1205,6 +1205,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
     let mut open = true;
     let mut dirty = false;
     let audio_before = app.settings.audio_mixer.channels.clone();
+    let audio_options = super::settings_plugins::audio_filter_options(app);
 
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         open = false;
@@ -1555,6 +1556,26 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                                 {
                                     dirty = true;
                                 }
+                            }
+                        });
+                    ui.add_space(10.0);
+                    GlassCard::new()
+                        .elevation(GlassElevation::Subtle)
+                        .padding(Margin::same(12))
+                        .fill_width(true)
+                        .show(ui, |ui| {
+                            theme::section_heading(ui, tr("FILTROS DE PLUGIN"), &prism);
+                            ui.add_space(6.0);
+                            let action = super::settings_plugins::plugin_filter_menu(
+                                ui,
+                                &format!("dsp-{ch_id}"),
+                                &ch.plugin_filters,
+                                &audio_options,
+                                tr("Nenhum plugin com filtros de áudio ativo."),
+                            );
+                            if let Some(a) = action {
+                                a.apply(&mut ch.plugin_filters);
+                                dirty = true;
                             }
                         });
                 });

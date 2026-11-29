@@ -729,8 +729,10 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     ui.add_space(6.0);
                     if let Some(a) = super::settings_plugins::plugin_filter_menu(
                         ui,
+                        "insp-plugin-filters",
                         &item_snapshot.plugin_filters,
                         &plugin_filter_options,
+                        tr("Nenhum plugin com filtros de vídeo ativo."),
                     ) {
                         pending_plugin_filter = Some(a);
                     }
@@ -749,19 +751,13 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         }
     }
     if let Some(action) = pending_plugin_filter {
-        app.push_undo();
+        if action.commits() {
+            app.push_undo();
+        }
         if let Some(sc) = app.editing_scene_mut() {
             if let Some(it) = sc.items.iter_mut().find(|i| i.id == sel_id) {
-                match action {
-                    super::settings_plugins::PluginFilterAction::Add(r) => {
-                        it.plugin_filters.push(r)
-                    }
-                    super::settings_plugins::PluginFilterAction::Remove(i) => {
-                        if i < it.plugin_filters.len() {
-                            it.plugin_filters.remove(i);
-                        }
-                    }
-                }
+                action.apply(&mut it.plugin_filters);
+                dirty = true;
             }
         }
     }
