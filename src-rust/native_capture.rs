@@ -37,6 +37,10 @@ pub struct PreviewSnapshot {
 
 /// Orçamento de tempo por quadro do pump para as miniaturas de cenas.
 pub const SCENE_THUMB_BUDGET: Duration = Duration::from_millis(2);
+/// Fração máxima do tempo do pump gasta com miniaturas. Depois de gastar `C`, o renderizador
+/// espera `C × (1/duty − 1)` antes de compor de novo: numa máquina lenta as miniaturas
+/// atualizam menos, mas nunca roubam quadros da transmissão ou da gravação.
+pub const SCENE_THUMB_DUTY: f32 = 0.05;
 
 /// Pedido de miniatura de uma cena, refeito pela UI a cada quadro enquanto a janela existir.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +121,10 @@ pub struct SceneThumbRenderer {
     last_rendered: HashMap<String, Instant>,
     cost: HashMap<String, Duration>,
     buffers: HashMap<String, FrameBuffer>,
+    /// Antes deste instante nada é composto (limite de ocupação, ver [`SCENE_THUMB_DUTY`]).
+    next_allowed: Option<Instant>,
+    /// Ocupação máxima (0 = padrão [`SCENE_THUMB_DUTY`]; 1 = sem pausa entre composições).
+    duty: f32,
 }
 
 impl SceneThumbRenderer {
@@ -124,9 +132,23 @@ impl SceneThumbRenderer {
         Self::default()
     }
 
+    /// Troca a ocupação máxima (usado em testes para isolar o rodízio do limite de tempo).
+    pub fn with_duty(mut self, duty: f32) -> Self {
+        self.duty = duty.clamp(0.001, 1.0);
+        self
+    }
+
+    fn effective_duty(&self) -> f32 {
+        if self.duty > 0.0 {
+            self.duty
+        } else {
+            SCENE_THUMB_DUTY
+        }
+    }
+
     /// Há algum pedido vencido neste instante?
     pub fn has_due(&self, requests: &[SceneThumbRequest], now: Instant) -> bool {
-        requests.iter().any(|r| self.is_due(r, now))
+        self.next_allowed.is_none_or(|t| now >= t) && requests.iter().any(|r| self.is_due(r, now))
     }
 
     fn is_due(&self, r: &SceneThumbRequest, now: Instant) -> bool {
@@ -162,6 +184,9 @@ impl SceneThumbRenderer {
             self.cursor = 0;
             return done;
         }
+        if self.next_allowed.is_some_and(|t| now < t) {
+            return done;
+        }
         let started = Instant::now();
         let start = self.cursor % n;
         for step in 0..n {
@@ -183,6 +208,10 @@ impl SceneThumbRenderer {
                 done.push(req.key.clone());
             }
             self.cursor = (idx + 1) % n;
+        }
+        if !done.is_empty() {
+            let spent = started.elapsed();
+            self.next_allowed = Some(now + spent.mul_f32(1.0 / self.effective_duty() - 1.0));
         }
         done
     }
@@ -931,6 +960,69 @@ mod scene_thumb_tests {
     }
 
     /// Dezesseis cenas, cada uma com captura de tela 1080p e uma cor; o orçamento divide o trabalho por quadro.
+    /// Com a ocupação padrão, o tempo gasto em miniaturas fica perto de 5% do tempo de relógio,
+    /// por mais cara que seja cada composição.
+    #[test]
+    fn scene_thumbs_respect_duty_cycle() {
+        let (w, h) = (1920u32, 1080u32);
+        let mut cm = CaptureManager::new(30);
+        let key = CaptureManager::display_key(Some("screen:0:0"), None);
+        cm.ensure_source(
+            key.clone(),
+            SourceKind::Screen,
+            "Tela".to_string(),
+            Some("screen:0:0".to_string()),
+            None,
+        );
+        cm.push_full_frame(&key, w, h, vec![90u8; (w * h * 4) as usize], 1)
+            .expect("quadro de captura");
+        let mut library = SceneLibrary::new();
+        let mut requests = Vec::new();
+        for i in 0..8 {
+            let scene = scene_with_capture(&format!("d{i}"));
+            requests.push(SceneThumbRequest {
+                key: format!("mv:{}", scene.id),
+                scene_id: scene.id.clone(),
+                width: 320,
+                height: 180,
+                interval: Duration::ZERO,
+            });
+            library.insert(scene.id.clone(), scene);
+        }
+        let studio = crate::protocol::StudioCompositorSettings::default();
+        let mut r = SceneThumbRenderer::new();
+        // Relógio simulado de 2 s em passos de 16 ms; o custo real de cada chamada é somado.
+        let base = Instant::now();
+        let mut spent = Duration::ZERO;
+        let mut renders = 0usize;
+        let wall = Duration::from_secs(2);
+        let mut t = Duration::ZERO;
+        while t < wall {
+            let started = Instant::now();
+            renders += r
+                .tick(
+                    &requests,
+                    &library,
+                    &cm,
+                    &studio,
+                    base + t,
+                    SCENE_THUMB_BUDGET,
+                )
+                .len();
+            let cost = started.elapsed();
+            spent += cost;
+            // O relógio avança pelo passo do pump ou pelo custo, o que for maior.
+            t += cost.max(Duration::from_millis(16));
+        }
+        assert!(renders >= 1, "nenhuma miniatura composta");
+        let share = spent.as_secs_f64() / t.as_secs_f64();
+        assert!(
+            share <= f64::from(SCENE_THUMB_DUTY) * 2.0,
+            "miniaturas ocuparam {:.1}% do tempo",
+            share * 100.0
+        );
+    }
+
     #[test]
     fn scene_thumbs_round_robin_within_budget_and_report_cost() {
         let (w, h) = (1920u32, 1080u32);
@@ -963,7 +1055,8 @@ mod scene_thumb_tests {
         let base = Instant::now();
 
         // Orçamento zero: uma miniatura por quadro, e as 16 saem em rodízio sem repetição.
-        let mut r = SceneThumbRenderer::new();
+        // Ocupação 100% para isolar o rodízio (o limite de ocupação tem teste próprio).
+        let mut r = SceneThumbRenderer::new().with_duty(1.0);
         let mut seen = HashSet::new();
         for tick in 0..16u64 {
             let now = base + Duration::from_millis(tick);
