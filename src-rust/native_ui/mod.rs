@@ -366,7 +366,7 @@ impl PrismCastNativeApp {
         let has_action = err.action.is_some();
         self.toast = Some(ToastNotice {
             message: err.title,
-            detail: Some(err.detail),
+            detail: (!err.detail.is_empty()).then_some(err.detail),
             is_error: true,
             expires_at: Instant::now()
                 + Duration::from_secs(if has_action { 8 } else { 5 }),
