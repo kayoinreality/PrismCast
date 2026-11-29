@@ -9,6 +9,7 @@
 pub mod errors;
 pub mod i18n;
 pub mod icons;
+pub mod layout;
 pub mod motion;
 pub mod palette;
 pub mod panels;
@@ -63,6 +64,9 @@ pub enum NavTab {
 pub enum RightTab {
     Properties,
     Chat,
+    Scenes,
+    Sources,
+    Mixer,
 }
 
 #[derive(Debug, Clone)]

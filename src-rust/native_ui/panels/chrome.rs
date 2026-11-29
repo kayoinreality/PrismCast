@@ -2,6 +2,8 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::native_ui::layout;
+use crate::protocol::{DockLayout, ALL_DOCKS};
 
 // ------------------------------------------------------------------ Barra Superior
 
@@ -302,6 +304,9 @@ pub(crate) fn show_top_bar(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     ui,
                                     profiles_menu::LibraryTarget::Collection,
                                 );
+                            });
+                            ui.menu_button(tr("Painéis"), |ui| {
+                                show_panels_menu(app, ui);
                             });
                         });
                     });
@@ -1049,4 +1054,31 @@ pub(crate) fn show_toast_overlay(
         });
 
     clicked
+}
+
+/// Menu "Painéis": mostra ou oculta cada dock do Estúdio e restaura o layout padrão.
+fn show_panels_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    ui.set_min_width(200.0);
+    let hidden = app.settings.ui_appearance.dock_layout.hidden.clone();
+    let mut changed = false;
+    for id in ALL_DOCKS {
+        let mut shown = !hidden.contains(&id);
+        if ui.checkbox(&mut shown, layout::dock_title(id)).changed() {
+            let action = if shown {
+                layout::DockAction::Show
+            } else {
+                layout::DockAction::Hide
+            };
+            app.settings.ui_appearance.dock_layout.apply(id, action);
+            changed = true;
+        }
+    }
+    ui.separator();
+    if ui.button(tr("Restaurar layout padrão")).clicked() {
+        app.settings.ui_appearance.dock_layout = DockLayout::default();
+        changed = true;
+    }
+    if changed {
+        app.persist_appearance();
+    }
 }

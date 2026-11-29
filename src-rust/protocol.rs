@@ -2224,6 +2224,117 @@ impl UiAccent {
     }
 }
 
+/// Docks do workspace do Estúdio que podem ser reorganizados (estilo "Docks" do OBS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DockId {
+    Scenes,
+    Sources,
+    Mixer,
+    Properties,
+    Chat,
+}
+
+/// Todos os docks, na ordem em que aparecem no menu "Painéis".
+pub const ALL_DOCKS: [DockId; 5] = [
+    DockId::Scenes,
+    DockId::Sources,
+    DockId::Mixer,
+    DockId::Properties,
+    DockId::Chat,
+];
+
+/// Layout dos docks: faixa inferior (horizontal), barra lateral direita (abas) e ocultos.
+///
+/// Cada dock aparece exatamente uma vez entre as três listas após [`DockLayout::normalize`].
+/// `column_widths` são pesos relativos das colunas da faixa inferior, na ordem de `bottom`;
+/// vazio significa "tamanho automático" (o padrão do app).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DockLayout {
+    #[serde(deserialize_with = "de_dock_list")]
+    pub bottom: Vec<DockId>,
+    #[serde(deserialize_with = "de_dock_list")]
+    pub right: Vec<DockId>,
+    #[serde(deserialize_with = "de_dock_list")]
+    pub hidden: Vec<DockId>,
+    pub bottom_height: f32,
+    pub right_width: f32,
+    pub column_widths: Vec<f32>,
+}
+
+impl Default for DockLayout {
+    fn default() -> Self {
+        Self {
+            bottom: vec![DockId::Scenes, DockId::Sources, DockId::Mixer],
+            right: vec![DockId::Properties, DockId::Chat],
+            hidden: Vec::new(),
+            bottom_height: 262.0,
+            right_width: 320.0,
+            column_widths: Vec::new(),
+        }
+    }
+}
+
+/// Lê uma lista de docks ignorando ids desconhecidos (layouts de versões futuras não quebram).
+fn de_dock_list<'de, D>(deserializer: D) -> Result<Vec<DockId>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<DockId>(v).ok())
+        .collect())
+}
+
+/// Área padrão de cada dock (usada ao restaurar ou ao mostrar um dock oculto).
+pub fn default_dock_area_is_bottom(id: DockId) -> bool {
+    matches!(id, DockId::Scenes | DockId::Sources | DockId::Mixer)
+}
+
+impl DockLayout {
+    /// Garante a invariante do layout: docks únicos, todos presentes, tamanhos dentro dos limites.
+    pub fn normalize(&mut self) {
+        let mut seen: Vec<DockId> = Vec::new();
+        let dedupe = |list: &mut Vec<DockId>, seen: &mut Vec<DockId>| {
+            list.retain(|id| {
+                if seen.contains(id) {
+                    false
+                } else {
+                    seen.push(*id);
+                    true
+                }
+            });
+        };
+        dedupe(&mut self.bottom, &mut seen);
+        dedupe(&mut self.right, &mut seen);
+        dedupe(&mut self.hidden, &mut seen);
+        for id in ALL_DOCKS {
+            if !seen.contains(&id) {
+                if default_dock_area_is_bottom(id) {
+                    self.bottom.push(id);
+                } else {
+                    self.right.push(id);
+                }
+            }
+        }
+        if !self.bottom_height.is_finite() {
+            self.bottom_height = 262.0;
+        }
+        if !self.right_width.is_finite() {
+            self.right_width = 320.0;
+        }
+        self.bottom_height = self.bottom_height.clamp(160.0, 560.0);
+        self.right_width = self.right_width.clamp(200.0, 600.0);
+        let weights_ok = self.column_widths.len() == self.bottom.len()
+            && self.column_widths.iter().all(|w| w.is_finite() && *w > 0.0);
+        if !weights_ok {
+            self.column_widths.clear();
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiAppearanceSettings {
@@ -2240,6 +2351,8 @@ pub struct UiAppearanceSettings {
     pub show_status_bar: bool,
     /// Desfoque real na GPU (Dual-Kawase do `egui-prismglass`) nas superfícies de vidro.
     pub real_blur: bool,
+    /// Disposição dos docks do Estúdio (faixa inferior, barra lateral, ocultos).
+    pub dock_layout: DockLayout,
 }
 
 impl Default for UiAppearanceSettings {
@@ -2256,6 +2369,7 @@ impl Default for UiAppearanceSettings {
             sidebar_collapsed: false,
             show_status_bar: true,
             real_blur: true,
+            dock_layout: DockLayout::default(),
         }
     }
 }
@@ -2266,6 +2380,7 @@ impl UiAppearanceSettings {
         self.specular_intensity = self.specular_intensity.clamp(0.0, 1.8);
         self.radius_scale = self.radius_scale.clamp(0.5, 1.4);
         self.backdrop_intensity = self.backdrop_intensity.clamp(0.0, 1.4);
+        self.dock_layout.normalize();
     }
 }
 

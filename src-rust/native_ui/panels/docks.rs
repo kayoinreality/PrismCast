@@ -2,10 +2,93 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::native_ui::layout::{self, DockAction, DockArea, DockDrag};
 use crate::native_ui::GroupAction;
-use crate::protocol::SceneGroup;
+use crate::protocol::{DockId, SceneGroup};
+use egui::{Color32, Sense};
 
 // ------------------------------------------------------------------ Dock: Cenas
+
+/// Alça de arraste e menu ⋯ do cabeçalho de um dock (também usados pela barra lateral).
+///
+/// Arrastar a alça move o dock para a faixa inferior ou para a barra lateral (soltar sobre a
+/// área destacada). O menu tem as mesmas ações em forma de lista.
+pub(crate) fn dock_actions(app: &mut PrismCastNativeApp, ui: &mut Ui, id: DockId) {
+    let ctx = ui.ctx().clone();
+    let prism = ctx.prism_theme();
+    let color = prism.palette.text_muted;
+
+    // Layout direita-para-esquerda: o menu é o item mais à direita, a alça fica à esquerda dele.
+    let menu = ui.allocate_response(Vec2::new(22.0, 22.0), Sense::click());
+    paint_grip(ui, menu.rect, color, 1, 3, 2.0);
+    let menu = menu.on_hover_text(tr("Opções do dock"));
+    let layout = app.settings.ui_appearance.dock_layout.clone();
+    let mut action: Option<DockAction> = None;
+    egui::Popup::menu(&menu).show(|ui| {
+        ui.set_min_width(210.0);
+        let (area_label, target) = match layout.area_of(id) {
+            Some(DockArea::Bottom) => (tr("Mover para a barra lateral"), DockArea::Right),
+            _ => (tr("Mover para o dock inferior"), DockArea::Bottom),
+        };
+        if layout.area_of(id).is_some() && menu_entry(ui, Icon::Swap, area_label) {
+            action = Some(DockAction::ToArea(target));
+        }
+        let list = match layout.area_of(id) {
+            Some(DockArea::Bottom) => &layout.bottom,
+            _ => &layout.right,
+        };
+        let pos = list.iter().position(|d| *d == id).unwrap_or(0);
+        if pos > 0 && menu_entry(ui, Icon::ChevronLeft, tr("Mover para a esquerda")) {
+            action = Some(DockAction::Order(-1));
+        }
+        if pos + 1 < list.len() && menu_entry(ui, Icon::ChevronRight, tr("Mover para a direita")) {
+            action = Some(DockAction::Order(1));
+        }
+        if menu_entry(ui, Icon::EyeOff, tr("Ocultar")) {
+            action = Some(DockAction::Hide);
+        }
+    });
+    if let Some(a) = action {
+        app.settings.ui_appearance.dock_layout.apply(id, a);
+        app.persist_appearance();
+    }
+
+    // Alça de arraste: o estado fica em `layout::drag_*` e é resolvido ao soltar (em studio.rs).
+    let grip = ui.allocate_response(Vec2::new(14.0, 22.0), Sense::drag());
+    paint_grip(ui, grip.rect, color, 2, 3, 1.6);
+    let grip = grip
+        .on_hover_cursor(egui::CursorIcon::Grab)
+        .on_hover_text(tr("Arraste para mover o dock"));
+    if grip.drag_started() {
+        layout::drag_set(
+            &ctx,
+            Some(DockDrag {
+                id,
+                pos: ctx.input(|i| i.pointer.latest_pos()),
+            }),
+        );
+    } else if grip.dragged() {
+        if let Some(mut drag) = layout::drag_get(&ctx).filter(|d| d.id == id) {
+            drag.pos = ctx.input(|i| i.pointer.latest_pos());
+            layout::drag_set(&ctx, Some(drag));
+        }
+    }
+}
+
+/// Pontos de uma alça (cols x rows), centrados em `rect`.
+fn paint_grip(ui: &Ui, rect: egui::Rect, color: Color32, cols: usize, rows: usize, r: f32) {
+    let painter = ui.painter();
+    let gap = 4.0;
+    let total_w = gap * (cols as f32 - 1.0).max(0.0);
+    let total_h = gap * (rows as f32 - 1.0);
+    let origin = rect.center() - Vec2::new(total_w / 2.0, total_h / 2.0);
+    for c in 0..cols {
+        for rr in 0..rows {
+            let p = origin + Vec2::new(c as f32 * gap, rr as f32 * gap);
+            painter.circle_filled(p, r, color);
+        }
+    }
+}
 
 pub(crate) fn transition_combo(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     egui::ComboBox::from_id_salt("transition_combo")
@@ -40,6 +123,7 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let n = app.settings.scenes.scenes.len();
 
     theme::dock_header(ui, tr("Cenas"), Some(n), &prism, |ui| {
+        dock_actions(app, ui, DockId::Scenes);
         if theme::icon_button(ui, Icon::Plus, tr("Nova cena")).clicked() {
             app.adding_scene = true;
             app.new_scene_name = crate::native_ui::i18n::pick(
@@ -303,6 +387,7 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
     let mut open_add_menu = None;
     theme::dock_header(ui, tr("Fontes"), Some(count), &prism, |ui| {
+        dock_actions(app, ui, DockId::Sources);
         let r = theme::icon_button(ui, Icon::Plus, tr("Adicionar fonte"));
         open_add_menu = Some(r);
     });
@@ -902,6 +987,7 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let mut add_channel = false;
     let mut open_advanced = false;
     theme::dock_header(ui, tr("Mixer"), Some(n), &prism, |ui| {
+        dock_actions(app, ui, DockId::Mixer);
         if theme::icon_button(ui, Icon::Settings, tr("Propriedades avançadas de áudio")).clicked()
         {
             open_advanced = true;

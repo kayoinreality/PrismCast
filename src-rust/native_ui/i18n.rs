@@ -428,6 +428,16 @@ pub const EN: &[(&str, &str)] = &[
     ("Barra lateral compacta", "Compact sidebar"),
     // Modo Ao Vivo
     ("Ocultar ajustes durante a live", "Hide settings while live"),
+    // Docks · cabeçalho, menu e painéis
+    ("Opções do dock", "Dock options"),
+    ("Arraste para mover o dock", "Drag to move the dock"),
+    ("Mover para a barra lateral", "Move to the side bar"),
+    ("Mover para o dock inferior", "Move to the bottom dock"),
+    ("Mover para a esquerda", "Move left"),
+    ("Mover para a direita", "Move right"),
+    ("Ocultar", "Hide"),
+    ("Painéis", "Panels"),
+    ("Restaurar layout padrão", "Restore default layout"),
     ("Ocultar ajustes", "Hide settings"),
     ("Mostrar ajustes", "Show settings"),
     ("Desfoque real na GPU", "Real GPU blur"),
