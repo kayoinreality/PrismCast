@@ -339,7 +339,7 @@ fn stage_color(buf: &mut [u8], w: usize, p: &ColorParams) {
     });
 }
 
-// ------------------------------------------------------------------ LUT 3D (.cube)
+// ------------------------------------------------------------------ LUT 3D (.cube e PNG)
 
 /// Tabela de cores 3D. Os dados são guardados na ordem do `.cube` (vermelho varia mais rápido).
 #[derive(Debug, Clone, PartialEq)]
@@ -364,6 +364,52 @@ fn parse_triplet(v: &[&str]) -> Result<[f32; 3], String> {
 }
 
 impl Lut3d {
+    /// LUT em PNG no layout do OBS / Hald: imagem 512×512 (grade 8×8 de blocos 64×64, N = 64)
+    /// ou 1024×32 (faixa de 32 blocos 32×32, N = 32). O layout é escolhido pelas dimensões.
+    /// No bloco de índice `b` (azul), a posição dentro do bloco dá vermelho (x) e verde (y).
+    pub fn from_png_image(img: &image::RgbImage) -> Result<Self, String> {
+        let (w, h) = img.dimensions();
+        let (n, tile_cols) = match (w, h) {
+            (512, 512) => (64usize, 8usize),
+            (1024, 32) => (32usize, 32usize),
+            _ => {
+                return Err(format!(
+                    "tamanho de LUT PNG não suportado: {w}x{h} (esperado 512x512 ou 1024x32)"
+                ))
+            }
+        };
+        let tile = n as u32;
+        let mut data = Vec::with_capacity(n * n * n);
+        for b in 0..n {
+            let tx = (b % tile_cols) as u32 * tile;
+            let ty = (b / tile_cols) as u32 * tile;
+            for g in 0..n {
+                for r in 0..n {
+                    let px = img.get_pixel(tx + r as u32, ty + g as u32);
+                    data.push([
+                        px[0] as f32 * INV255,
+                        px[1] as f32 * INV255,
+                        px[2] as f32 * INV255,
+                    ]);
+                }
+            }
+        }
+        Ok(Self {
+            size: n,
+            data,
+            dmin: [0.0; 3],
+            dmax: [1.0; 3],
+        })
+    }
+
+    /// Decodifica os bytes de um PNG e interpreta como LUT (ver [`Self::from_png_image`]).
+    pub fn from_png_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+            .map_err(|e| format!("PNG inválido: {e}"))?
+            .to_rgb8();
+        Self::from_png_image(&img)
+    }
+
     /// Interpreta o texto de um arquivo `.cube` 3D (LUTs 1D são recusadas).
     pub fn parse_cube(text: &str) -> Result<Self, String> {
         let mut size: Option<usize> = None;
@@ -616,7 +662,8 @@ fn file_mtime(path: &str) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// LUT `.cube` pelo caminho, recarregada quando o arquivo muda. Falhas também ficam em cache.
+/// LUT `.cube` ou PNG (pela extensão) pelo caminho, recarregada quando o arquivo muda.
+/// Falhas também ficam em cache.
 fn get_lut(cache: &mut LutCache, path: &str) -> Option<Arc<Lut3d>> {
     if path.trim().is_empty() {
         return None;
@@ -627,10 +674,16 @@ fn get_lut(cache: &mut LutCache, path: &str) -> Option<Arc<Lut3d>> {
             return lut.clone();
         }
     }
-    let lut = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| Lut3d::parse_cube(&t).ok())
-        .map(Arc::new);
+    let lut = if path.to_ascii_lowercase().ends_with(".png") {
+        std::fs::read(path)
+            .ok()
+            .and_then(|b| Lut3d::from_png_bytes(&b).ok())
+    } else {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| Lut3d::parse_cube(&t).ok())
+    }
+    .map(Arc::new);
     if cache.len() >= CACHE_LIMIT {
         cache.clear();
     }
@@ -984,6 +1037,56 @@ mod tests {
         assert!((out[2] - 0.75).abs() < 1e-5);
         assert!(Lut3d::parse_cube("LUT_1D_SIZE 4\n").is_err());
         assert!(Lut3d::parse_cube("LUT_3D_SIZE 2\n0 0 0\n").is_err());
+    }
+
+    /// LUT identidade em PNG: `(x, y)` mapeia para as coordenadas de cor do layout escolhido.
+    fn identity_png(path: &std::path::Path, w: u32, h: u32, n: u32, tile_cols: u32) {
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            let (tx, ty) = (x / n, y / n);
+            let b = ty * tile_cols + tx;
+            let (r, g) = (x % n, y % n);
+            let scale = |v: u32| (v * 255 / (n - 1)) as u8;
+            image::Rgb([scale(r), scale(g), scale(b)])
+        });
+        img.save(path).unwrap();
+    }
+
+    #[test]
+    fn png_lut_identity_in_both_layouts_is_identity() {
+        let dir = std::env::temp_dir().join(format!("prismcast-png-lut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 512x512: grade 8x8 de blocos 64x64 (N = 64).
+        let big = dir.join("identity_512.png");
+        identity_png(&big, 512, 512, 64, 8);
+        // 1024x32: faixa de 32 blocos 32x32 (N = 32).
+        let strip = dir.join("identity_1024x32.png");
+        identity_png(&strip, 1024, 32, 32, 32);
+
+        let samples: [[u8; 4]; 3] = [[0, 0, 0, 255], [128, 64, 200, 255], [255, 255, 255, 255]];
+        for path in [&big, &strip] {
+            let mut engine = FilterEngine::new();
+            engine.begin_tick();
+            let filters = [vf(VideoFilterKind::Lut {
+                path: path.to_string_lossy().into_owned(),
+                amount: 1.0,
+            })];
+            for (i, px) in samples.iter().enumerate() {
+                // BGRA na entrada.
+                let src = frame(1, 1, &[px[2], px[1], px[0], 255], i as u64 + 1);
+                assert!(engine.process("png", &filters, &src, 0).is_some());
+                let out = engine.output("png").unwrap();
+                for c in 0..3 {
+                    assert_near(out[2 - c], px[c] as i32, 2, "LUT PNG identidade");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn png_lut_rejects_unknown_layout() {
+        let img = image::RgbImage::new(256, 256);
+        assert!(Lut3d::from_png_image(&img).is_err());
     }
 
     #[test]

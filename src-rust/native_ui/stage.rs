@@ -60,6 +60,26 @@ enum DragOp {
         orig: SourceTransform,
         crop_mode: bool,
     },
+    /// Rotação de toda a seleção múltipla em torno do centro da caixa do grupo.
+    GroupRotate {
+        center_px: Pos2,
+        center_norm: (f32, f32),
+        start_pointer_deg: f32,
+        members: Vec<(String, SourceTransform)>,
+    },
+    /// Redimensionamento de toda a seleção múltipla pela caixa do grupo.
+    GroupResize {
+        corner: CornerHandle,
+        start_rel: Pos2,
+        from: scene_groups::Bounds,
+        members: Vec<(String, SourceTransform)>,
+    },
+}
+
+/// Seleção múltipla com alças: caixa envolvente e membros (id e transformação atual).
+struct GroupSel {
+    bounds: scene_groups::Bounds,
+    members: Vec<(String, SourceTransform)>,
 }
 
 #[derive(Debug, Clone)]
@@ -174,6 +194,20 @@ fn local_delta(dx: f32, dy: f32, stage: Rect, deg: f32) -> (f32, f32) {
     let lx = px * co - py * s;
     let ly = px * s + py * co;
     (lx / stage.width().max(1.0), ly / stage.height().max(1.0))
+}
+
+/// Retângulo em pixels de uma caixa normalizada do palco (com tamanho mínimo, como os itens).
+fn bounds_rect_in_stage(stage: Rect, b: scene_groups::Bounds) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(
+            stage.left() + b.x * stage.width(),
+            stage.top() + b.y * stage.height(),
+        ),
+        Vec2::new(
+            (b.w * stage.width()).max(8.0),
+            (b.h * stage.height()).max(8.0),
+        ),
+    )
 }
 
 /// Contorno do retângulo girado (quatro cantos ligados).
@@ -304,6 +338,31 @@ pub fn show_stage_viewport(
     let multi_ids: Vec<String> = interaction.multi_ids.clone();
     let multi = multi_ids.len() > 1;
 
+    // Alças do grupo (seleção múltipla): só com todos os membros visíveis e destravados.
+    let group_sel: Option<GroupSel> = if multi {
+        let members: Vec<&SceneItem> = visible_items
+            .iter()
+            .copied()
+            .filter(|it| multi_ids.contains(&it.id))
+            .collect();
+        let aspect_px = stage_rect.width() / stage_rect.height().max(1.0);
+        if members.is_empty() || members.iter().any(|it| is_locked(it)) {
+            None
+        } else {
+            scene_groups::group_bounds(members.iter().map(|it| tf_of(it, vertical)), aspect_px).map(
+                |bounds| GroupSel {
+                    bounds,
+                    members: members
+                        .iter()
+                        .map(|it| (it.id.clone(), tf_of(it, vertical).clone()))
+                        .collect(),
+                },
+            )
+        }
+    } else {
+        None
+    };
+
     let has_any_visual_source = visible_items.iter().any(|it| match it.source_type {
         SourceType::ColorSource | SourceType::TextSource | SourceType::BrowserSource => true,
         _ => {
@@ -388,6 +447,11 @@ pub fn show_stage_viewport(
         )
     };
 
+    let to_rel_point = |p: Pos2| -> (f32, f32) {
+        let r = to_rel(p);
+        (r.x, r.y)
+    };
+
     let hit_test = |pos: Pos2, items: &[&SceneItem]| -> Option<String> {
         for it in items.iter().rev() {
             let tf = tf_of(it, vertical);
@@ -450,6 +514,58 @@ pub fn show_stage_viewport(
                                 started_handle = true;
                                 break;
                             }
+                        }
+                    }
+                }
+            }
+            // Alças do grupo: rotação e redimensionamento da seleção inteira.
+            if let (Some(gsel), false) = (&group_sel, started_handle) {
+                let gr = bounds_rect_in_stage(stage_rect, gsel.bounds);
+                let first = gsel
+                    .members
+                    .first()
+                    .map(|(id, tf)| (id.clone(), tf.clone()));
+                if rotate_handle_pos(gr, 0.0).distance(pointer) <= 12.0 {
+                    // Desfazer registrado uma vez, no início do arrasto.
+                    if let Some((id, tf)) = first {
+                        actions.push(StageAction::UpdateTransform {
+                            item_id: id,
+                            vertical,
+                            transform: tf,
+                            commit_undo: true,
+                        });
+                    }
+                    interaction.drag = Some(DragOp::GroupRotate {
+                        center_px: gr.center(),
+                        center_norm: to_rel_point(gr.center()),
+                        start_pointer_deg: (pointer - gr.center()).angle().to_degrees(),
+                        members: gsel.members.clone(),
+                    });
+                    started_handle = true;
+                } else {
+                    for corner in [
+                        CornerHandle::Nw,
+                        CornerHandle::Ne,
+                        CornerHandle::Sw,
+                        CornerHandle::Se,
+                    ] {
+                        if corner_pos(gr, corner).distance(pointer) <= 12.0 {
+                            if let Some((id, tf)) = first {
+                                actions.push(StageAction::UpdateTransform {
+                                    item_id: id,
+                                    vertical,
+                                    transform: tf,
+                                    commit_undo: true,
+                                });
+                            }
+                            interaction.drag = Some(DragOp::GroupResize {
+                                corner,
+                                start_rel: to_rel(pointer),
+                                from: gsel.bounds,
+                                members: gsel.members.clone(),
+                            });
+                            started_handle = true;
+                            break;
                         }
                     }
                 }
@@ -681,28 +797,118 @@ pub fn show_stage_viewport(
                         commit_undo: false,
                     });
                 }
+                DragOp::GroupRotate {
+                    center_px,
+                    center_norm,
+                    start_pointer_deg,
+                    members,
+                } => {
+                    let cur_deg = (pointer - *center_px).angle().to_degrees();
+                    let mut delta = cur_deg - start_pointer_deg;
+                    if shift {
+                        delta = (delta / ROTATE_SNAP_DEG).round() * ROTATE_SNAP_DEG;
+                    }
+                    let aspect_px = stage_rect.width() / stage_rect.height().max(1.0);
+                    for (oid, otf) in members {
+                        let next =
+                            scene_groups::rotate_member_about(otf, *center_norm, delta, aspect_px);
+                        actions.push(StageAction::UpdateTransform {
+                            item_id: oid.clone(),
+                            vertical,
+                            transform: next,
+                            commit_undo: false,
+                        });
+                    }
+                }
+                DragOp::GroupResize {
+                    corner,
+                    start_rel,
+                    from,
+                    members,
+                } => {
+                    let dx = cur_rel.x - start_rel.x;
+                    let dy = cur_rel.y - start_rel.y;
+                    // Quais bordas acompanham o ponteiro (a oposta fica ancorada).
+                    let (left_moves, top_moves) = match corner {
+                        CornerHandle::Nw => (true, true),
+                        CornerHandle::Ne => (false, true),
+                        CornerHandle::Sw => (true, false),
+                        CornerHandle::Se => (false, false),
+                    };
+                    let (l, r) = if left_moves {
+                        (from.x + dx, from.x + from.w)
+                    } else {
+                        (from.x, from.x + from.w + dx)
+                    };
+                    let (t, b) = if top_moves {
+                        (from.y + dy, from.y + from.h)
+                    } else {
+                        (from.y, from.y + from.h + dy)
+                    };
+                    // Mesma regra dos itens: Shift solta a proporção.
+                    let aspect_orig = (from.w / from.h.max(0.02)).max(0.05);
+                    let nw = (r - l).max(0.02);
+                    let nh = if shift {
+                        (b - t).max(0.02)
+                    } else {
+                        nw / aspect_orig
+                    };
+                    let nx = if left_moves {
+                        from.x + from.w - nw
+                    } else {
+                        from.x
+                    };
+                    let ny = if top_moves {
+                        from.y + from.h - nh
+                    } else {
+                        from.y
+                    };
+                    let to = scene_groups::Bounds {
+                        x: nx,
+                        y: ny,
+                        w: nw,
+                        h: nh,
+                    };
+                    let tfs: Vec<SourceTransform> =
+                        members.iter().map(|(_, tf)| tf.clone()).collect();
+                    let moved = scene_groups::fit_group_to_box(&tfs, *from, to);
+                    for ((oid, _), next) in members.iter().zip(moved) {
+                        actions.push(StageAction::UpdateTransform {
+                            item_id: oid.clone(),
+                            vertical,
+                            transform: next,
+                            commit_undo: false,
+                        });
+                    }
+                }
             }
         }
     }
 
     if resp.drag_stopped() {
         if let Some(drag) = interaction.drag.take() {
-            let (item_id, group_move) = match drag {
+            // Alças do grupo já aplicaram o valor final durante o arrasto.
+            let end = match drag {
                 DragOp::Move {
                     item_id, others, ..
                 } => {
                     let g = !others.is_empty();
-                    (item_id, g)
+                    Some((item_id, g))
                 }
-                DragOp::Resize { item_id, .. } | DragOp::Rotate { item_id, .. } => (item_id, false),
+                DragOp::Resize { item_id, .. } | DragOp::Rotate { item_id, .. } => {
+                    Some((item_id, false))
+                }
+                DragOp::GroupRotate { .. } | DragOp::GroupResize { .. } => None,
             };
-            if let Some(it) = visible_items.iter().find(|i| i.id == item_id) {
-                actions.push(StageAction::UpdateTransform {
-                    item_id,
-                    vertical,
-                    transform: tf_of(it, vertical).clone(),
-                    commit_undo: !group_move,
-                });
+            if let Some((item_id, group_move)) = end {
+                if let Some(it) = visible_items.iter().find(|i| i.id == item_id) {
+                    actions.push(StageAction::UpdateTransform {
+                        item_id,
+                        vertical,
+                        transform: tf_of(it, vertical).clone(),
+                        commit_undo: !group_move,
+                    });
+                }
             }
         }
         interaction.snap_x = None;
@@ -900,6 +1106,39 @@ pub fn show_stage_viewport(
                 rotation_of(tf),
                 Stroke::new(1.2_f32, prism.palette.accent.gamma_multiply(0.7)),
             ));
+        }
+    }
+
+    // Caixa do grupo (seleção múltipla) com alças de redimensionamento e rotação
+    if let Some(gsel) = &group_sel {
+        let gr = bounds_rect_in_stage(stage_rect, gsel.bounds);
+        let accent = prism.palette.accent;
+        painter.add(rotated_outline(gr, 0.0, Stroke::new(1.6_f32, accent)));
+        let rot_handle = rotate_handle_pos(gr, 0.0);
+        painter.line_segment(
+            [Pos2::new(gr.center().x, gr.top()), rot_handle],
+            Stroke::new(1.4_f32, accent),
+        );
+        painter.circle(
+            rot_handle,
+            6.0,
+            Color32::WHITE,
+            Stroke::new(1.4_f32, accent),
+        );
+        for corner in [
+            CornerHandle::Nw,
+            CornerHandle::Ne,
+            CornerHandle::Sw,
+            CornerHandle::Se,
+        ] {
+            let hr = Rect::from_center_size(corner_pos(gr, corner), Vec2::splat(9.5));
+            painter.rect_filled(hr, CornerRadius::same(3), Color32::WHITE);
+            painter.rect_stroke(
+                hr,
+                CornerRadius::same(3),
+                Stroke::new(1.4_f32, accent),
+                StrokeKind::Outside,
+            );
         }
     }
 

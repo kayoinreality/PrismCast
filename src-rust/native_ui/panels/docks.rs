@@ -1378,7 +1378,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
                             let mut sync_f = ch.sync_offset_ms as f32;
                             if ui
                                 .add(
-                                    GlassSlider::new(&mut sync_f, -500.0..=500.0)
+                                    GlassSlider::new(&mut sync_f, -950.0..=20_000.0)
                                         .label(tr("Atraso de sincronia"))
                                         .suffix(" ms")
                                         .decimals(0),

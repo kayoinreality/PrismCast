@@ -19,7 +19,11 @@ const RING_CAP_FRAMES: usize = SAMPLE_RATE_HZ * 2; // 2 s
 const TARGET_RING_FRAMES: usize = (SAMPLE_RATE_HZ * 40) / 1000; // 40 ms
 const MAX_RING_FRAMES: usize = (SAMPLE_RATE_HZ * 250) / 1000; // 250 ms
 const MICRO_FADE_FRAMES: usize = (SAMPLE_RATE_HZ * 3) / 1000; // 144 frames = 3 ms
-const MAX_DELAY_FRAMES: usize = SAMPLE_RATE_HZ * 2; // 2000 ms
+/// Atraso máximo de um canal: +20 000 ms (maior offset) mais 950 ms de compensação, que é o
+/// teto para offsets negativos (ver [`compensation_ms`]). Em 48 kHz estéreo f32 isso ocupa
+/// cerca de 8 MB por canal, e só é alocado para canais que realmente têm atraso.
+const MAX_DELAY_MS: usize = 20_000 + 950;
+const MAX_DELAY_FRAMES: usize = SAMPLE_RATE_HZ * MAX_DELAY_MS / 1000;
 const MUTED_SPEECH_DB: f32 = -35.0;
 const MUTED_SPEECH_HOLD_QUANTUMS: u32 = 120; // 120 * 10 ms = 1.2 s
 
@@ -285,6 +289,8 @@ impl StereoFrameRing {
 
 // ------------------------------------------------------------------ Blocos DSP Zero-Allocation
 
+/// Linha de atraso estéreo. O buffer é dimensionado pelo atraso pedido em [`set_delay_ms`]
+/// (fora do loop de tempo real) e liberado quando o atraso volta a zero.
 pub struct StereoDelayLine {
     buf: Vec<f32>,
     write_frame: usize,
@@ -294,15 +300,34 @@ pub struct StereoDelayLine {
 impl StereoDelayLine {
     pub fn new() -> Self {
         Self {
-            buf: vec![0.0; (MAX_DELAY_FRAMES + 1) * CHANNELS],
+            buf: Vec::new(),
             write_frame: 0,
             delay_frames: 0,
         }
     }
 
+    /// Define o atraso em ms (limitado a [`MAX_DELAY_MS`]). Aloca ou libera o buffer conforme
+    /// necessário; não é chamado a partir do processamento de cada quantum.
     pub fn set_delay_ms(&mut self, ms: i32) {
-        let clamped = ms.clamp(0, 2000) as usize;
-        self.delay_frames = (clamped * SAMPLE_RATE_HZ / 1000).min(MAX_DELAY_FRAMES);
+        let clamped = ms.clamp(0, MAX_DELAY_MS as i32) as usize;
+        let frames = (clamped * SAMPLE_RATE_HZ / 1000).min(MAX_DELAY_FRAMES);
+        self.delay_frames = frames;
+        if frames == 0 {
+            self.buf = Vec::new();
+            self.write_frame = 0;
+            return;
+        }
+        // Um quadro a mais que o atraso: a leitura cai no quadro mais antigo ainda não sobrescrito.
+        let needed = (frames + 1) * CHANNELS;
+        if self.buf.len() != needed {
+            self.buf = vec![0.0; needed];
+            self.write_frame = 0;
+        }
+    }
+
+    /// Memória ocupada pelo buffer, em bytes (para diagnóstico e testes).
+    pub fn memory_bytes(&self) -> usize {
+        self.buf.capacity() * std::mem::size_of::<f32>()
     }
 
     #[inline]
@@ -310,7 +335,7 @@ impl StereoDelayLine {
         if self.delay_frames == 0 {
             return (l, r);
         }
-        let cap = MAX_DELAY_FRAMES + 1;
+        let cap = self.buf.len() / CHANNELS;
         let w = self.write_frame * CHANNELS;
         self.buf[w] = l;
         self.buf[w + 1] = r;
@@ -703,6 +728,14 @@ impl Default for TrackBuffers {
     }
 }
 
+/// Compensação global para offsets negativos (avanço), no mesmo modelo do OBS: um canal não
+/// pode ser adiantado, então todos os outros canais são atrasados pelo maior módulo entre os
+/// offsets negativos (no máximo 950 ms). Assim o alinhamento relativo fica correto.
+/// Cada canal recebe `sync_offset_ms + compensation_ms(...)` de atraso efetivo.
+pub fn compensation_ms(offsets: impl Iterator<Item = i32>) -> i32 {
+    offsets.min().unwrap_or(0).min(0).saturating_neg().min(950)
+}
+
 // ------------------------------------------------------------------ Channel Strip & Mixer Engine
 
 struct ChannelStrip {
@@ -747,7 +780,7 @@ struct ChannelStrip {
 }
 
 impl ChannelStrip {
-    fn new(ch: AudioChannel) -> Self {
+    fn new(ch: AudioChannel, comp_ms: i32) -> Self {
         let mut strip = Self {
             status: AudioChannelStatus {
                 id: ch.id.clone(),
@@ -787,13 +820,13 @@ impl ChannelStrip {
             muted_speech_quantums: 0,
             muted_speech_active: false,
         };
-        strip.update_config(ch);
+        strip.update_config(ch, comp_ms);
         strip
     }
 
-    fn update_config(&mut self, mut ch: AudioChannel) {
+    fn update_config(&mut self, mut ch: AudioChannel, comp_ms: i32) {
         ch.normalize();
-        self.delay.set_delay_ms(ch.sync_offset_ms);
+        self.delay.set_delay_ms(ch.sync_offset_ms + comp_ms);
         self.highpass.set_highpass(ch.filters.highpass_hz);
         if ch.filters.eq_enabled {
             self.eq_low.set_low_shelf(100.0, ch.filters.eq_low_db);
@@ -1178,12 +1211,13 @@ impl AudioMixerEngine {
             .retain(|id, _| wanted_ids.iter().any(|w| w == id));
         self.order = wanted_ids;
 
+        let comp_ms = compensation_ms(next.channels.iter().map(|c| c.sync_offset_ms));
         for ch in &next.channels {
             if let Some(strip) = self.strips.get_mut(&ch.id) {
-                strip.update_config(ch.clone());
+                strip.update_config(ch.clone(), comp_ms);
             } else {
                 self.strips
-                    .insert(ch.id.clone(), ChannelStrip::new(ch.clone()));
+                    .insert(ch.id.clone(), ChannelStrip::new(ch.clone(), comp_ms));
             }
         }
         self.settings = next;
@@ -2218,5 +2252,105 @@ mod track_routing_tests {
             "pico verdadeiro perto de 0 dBFS: {}",
             lvl.peak_db
         );
+    }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    use crate::protocol::{AudioFilters, AudioMixerSettings};
+
+    fn sync_channel(id: &str, offset_ms: i32) -> AudioChannel {
+        let kind = AudioChannelKind::Desktop;
+        let mut filters = AudioFilters::default_for(kind);
+        filters.highpass_hz = 0.0;
+        filters.gate.enabled = false;
+        filters.compressor.enabled = false;
+        filters.limiter.enabled = false;
+        filters.ducking_enabled = false;
+        AudioChannel {
+            id: id.to_string(),
+            kind,
+            name: id.to_string(),
+            filters,
+            sync_offset_ms: offset_ms,
+            ..Default::default()
+        }
+    }
+
+    /// Devolve o índice (em frames) da primeira amostra não nula, alimentando um impulso no
+    /// quadro 0 e silêncio depois.
+    fn impulse_arrival(delay: &mut StereoDelayLine, total_frames: usize) -> Option<usize> {
+        (0..total_frames).find(|&f| {
+            let input = if f == 0 { 1.0 } else { 0.0 };
+            let (l, _) = delay.process_frame(input, input);
+            l != 0.0
+        })
+    }
+
+    #[test]
+    fn delay_of_15_seconds_is_exact() {
+        let mut delay = StereoDelayLine::new();
+        delay.set_delay_ms(15_000);
+        let expected = 15 * SAMPLE_RATE_HZ; // 720 000 frames
+        assert_eq!(impulse_arrival(&mut delay, expected + 10), Some(expected));
+    }
+
+    #[test]
+    fn delay_clamps_to_max_and_frees_memory_at_zero() {
+        let mut delay = StereoDelayLine::new();
+        assert_eq!(delay.memory_bytes(), 0);
+        delay.set_delay_ms(15_000);
+        let mem_15s = delay.memory_bytes();
+        assert!(mem_15s >= 15 * SAMPLE_RATE_HZ * CHANNELS * 4);
+        delay.set_delay_ms(0);
+        assert_eq!(
+            delay.memory_bytes(),
+            0,
+            "memória deve ser liberada com atraso zero"
+        );
+        delay.set_delay_ms(i32::MAX);
+        assert_eq!(delay.delay_frames, MAX_DELAY_FRAMES);
+    }
+
+    #[test]
+    fn compensation_is_largest_negative_magnitude_capped_at_950() {
+        assert_eq!(compensation_ms([0, 100, 20_000].into_iter()), 0);
+        assert_eq!(compensation_ms([-500, 0, 200].into_iter()), 500);
+        assert_eq!(compensation_ms([-950].into_iter()), 950);
+        assert_eq!(compensation_ms(std::iter::empty()), 0);
+    }
+
+    #[test]
+    fn negative_offset_advances_by_delaying_the_others() {
+        // Canal A adiantado em 500 ms; canal B com +200 ms. Compensação = 500 ms, então A
+        // não sofre atraso e B passa a ter 700 ms: a diferença relativa é de 700 ms.
+        let mut engine = AudioMixerEngine::new(AudioMixerSettings::default());
+        engine.apply_settings(AudioMixerSettings {
+            channels: vec![sync_channel("a", -500), sync_channel("b", 200)],
+            ..Default::default()
+        });
+        assert_eq!(engine.strips["a"].delay.delay_frames, 0);
+        assert_eq!(
+            engine.strips["b"].delay.delay_frames,
+            700 * SAMPLE_RATE_HZ / 1000
+        );
+        let rel = engine.strips["b"].delay.delay_frames - engine.strips["a"].delay.delay_frames;
+        assert_eq!(rel, 200 * 48 + 500 * 48);
+    }
+
+    #[test]
+    fn engine_frees_delay_memory_when_offset_returns_to_zero() {
+        let mut engine = AudioMixerEngine::new(AudioMixerSettings::default());
+        engine.apply_settings(AudioMixerSettings {
+            channels: vec![sync_channel("a", 15_000)],
+            ..Default::default()
+        });
+        assert!(engine.strips["a"].delay.memory_bytes() > 0);
+        engine.apply_settings(AudioMixerSettings {
+            channels: vec![sync_channel("a", 0)],
+            ..Default::default()
+        });
+        assert_eq!(engine.strips["a"].delay.memory_bytes(), 0);
     }
 }

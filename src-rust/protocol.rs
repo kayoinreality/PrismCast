@@ -1220,10 +1220,17 @@ impl Default for AudioChannel {
     }
 }
 
+/// Menor atraso de sincronia de um canal, em ms (avanço). Igual ao OBS: -950 ms.
+pub const SYNC_OFFSET_MIN_MS: i32 = -950;
+/// Maior atraso de sincronia de um canal, em ms (+20 s, igual ao OBS).
+pub const SYNC_OFFSET_MAX_MS: i32 = 20_000;
+
 impl AudioChannel {
     pub fn normalize(&mut self) {
         self.volume_db = self.volume_db.clamp(MIN_DB, MAX_DB);
-        self.sync_offset_ms = self.sync_offset_ms.clamp(-2000, 2000);
+        self.sync_offset_ms = self
+            .sync_offset_ms
+            .clamp(SYNC_OFFSET_MIN_MS, SYNC_OFFSET_MAX_MS);
         self.filters.normalize();
     }
 }

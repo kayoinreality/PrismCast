@@ -2,12 +2,8 @@
 //! nome, volume, mono, balanço, sincronia, monitoramento e faixas 1–6.
 
 use super::*;
-use crate::protocol::{AudioMonitorMode, MAX_DB, MIN_DB};
+use crate::protocol::{AudioMonitorMode, MAX_DB, MIN_DB, SYNC_OFFSET_MAX_MS, SYNC_OFFSET_MIN_MS};
 
-/// Faixa de sincronia aceita pelo motor (`AudioChannel::normalize`, limitada pelo tamanho do
-/// atraso de 2 s da linha de atraso do mixer).
-const SYNC_MS_MIN: i32 = -2000;
-const SYNC_MS_MAX: i32 = 2000;
 const BALANCE_WIDTH: f32 = 150.0;
 
 /// Desenha a janela de propriedades avançadas enquanto `app.audio_advanced_open` estiver ativo.
@@ -112,7 +108,7 @@ pub(crate) fn show_audio_advanced_window(app: &mut PrismCastNativeApp, ctx: &Con
                                 if ui
                                     .add(
                                         egui::DragValue::new(&mut sync)
-                                            .range(SYNC_MS_MIN..=SYNC_MS_MAX)
+                                            .range(SYNC_OFFSET_MIN_MS..=SYNC_OFFSET_MAX_MS)
                                             .speed(1.0)
                                             .suffix(" ms"),
                                     )

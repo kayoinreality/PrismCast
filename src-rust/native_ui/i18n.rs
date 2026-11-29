@@ -674,7 +674,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Brilho", "Brightness"),
     ("Saturação", "Saturation"),
     ("Matiz (graus)", "Hue (degrees)"),
-    ("Arquivo LUT (.cube)", "LUT file (.cube)"),
+    ("Arquivo LUT (.cube, .png)", "LUT file (.cube, .png)"),
     ("Arquivos LUT", "LUT files"),
     ("Escolher arquivo…", "Choose file…"),
     ("Nenhum arquivo", "No file"),

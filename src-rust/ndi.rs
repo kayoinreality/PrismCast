@@ -932,6 +932,49 @@ pub mod ffi {
     type FnRecvFreeVideoV2 = unsafe extern "C" fn(*mut c_void, *const VideoFrameV2);
     type FnRecvFreeAudioV3 = unsafe extern "C" fn(*mut c_void, *const AudioFrameV3);
 
+    /// Como obter as funções `NDIlib_*` de uma biblioteca carregada.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum LoadPlan {
+        /// A biblioteca exporta `NDIlib_*` diretamente (caminho usual).
+        Direct,
+        /// Só `NDIlib_v6_load` existe: tabela de ponteiros da versão 6 do SDK.
+        TableV6,
+        /// Só `NDIlib_v5_load` existe: tabela de ponteiros da versão 5 do SDK.
+        TableV5,
+        /// Nenhum ponto de entrada conhecido.
+        Missing,
+    }
+
+    /// Consulta de presença de símbolos. Abstrai `libloading` para testes com uma biblioteca falsa.
+    pub trait SymbolLookup {
+        fn has_symbol(&self, name: &str) -> bool;
+    }
+
+    /// Escolhe o caminho de carregamento: exportação direta tem prioridade, depois a tabela v6
+    /// e, por último, a v5 (que é o layout anterior do mesmo mecanismo).
+    pub fn plan_load(lookup: &dyn SymbolLookup) -> LoadPlan {
+        if lookup.has_symbol("NDIlib_initialize") {
+            LoadPlan::Direct
+        } else if lookup.has_symbol("NDIlib_v6_load") {
+            LoadPlan::TableV6
+        } else if lookup.has_symbol("NDIlib_v5_load") {
+            LoadPlan::TableV5
+        } else {
+            LoadPlan::Missing
+        }
+    }
+
+    /// Adaptador de `Library` para [`SymbolLookup`]: só verifica a presença, sem chamar nada.
+    struct LibLookup<'a>(&'a Library);
+
+    impl SymbolLookup for LibLookup<'_> {
+        fn has_symbol(&self, name: &str) -> bool {
+            // SAFETY: obter um símbolo como `*const c_void` só confere a existência do nome;
+            // o ponteiro devolvido não é usado.
+            unsafe { self.0.get::<*const c_void>(name.as_bytes()) }.is_ok()
+        }
+    }
+
     /// Funções do runtime, com a biblioteca mantida viva enquanto existir o `Api`.
     pub struct Api {
         _lib: Library,
@@ -968,6 +1011,21 @@ pub mod ffi {
             // SAFETY: abrir uma biblioteca executa seus inicializadores; aceitamos o runtime
             // do próprio usuário nos caminhos padrão do NDI (ou no caminho configurado por ele).
             let lib = unsafe { Library::new(path) }.map_err(|e| e.to_string())?;
+            match plan_load(&LibLookup(&lib)) {
+                LoadPlan::Direct => {}
+                // Carregamento por tabela ainda não implementado: o layout dos campos de
+                // `NDIlib_v6`/`NDIlib_v5` (ordem e assinaturas do Processing.NDI.Lib.h) não pôde
+                // ser conferido. Um campo deslocado chamaria a função errada, então não se chuta.
+                LoadPlan::TableV6 => {
+                    return Err("o runtime expõe só a tabela NDIlib_v6_load; carregamento por tabela ainda não suportado".to_string())
+                }
+                LoadPlan::TableV5 => {
+                    return Err("o runtime expõe só a tabela NDIlib_v5_load; carregamento por tabela ainda não suportado".to_string())
+                }
+                LoadPlan::Missing => {
+                    return Err("biblioteca sem funções NDIlib_* conhecidas".to_string())
+                }
+            }
             let api = Api {
                 initialize: sym!(lib, b"NDIlib_initialize\0", FnInitialize),
                 version: sym!(lib, b"NDIlib_version\0", FnVersion),
@@ -1360,6 +1418,44 @@ mod tests {
         assert!(candidate_paths(Some("   "))
             .iter()
             .all(|p| p.as_os_str() != "   "));
+    }
+
+    /// Biblioteca falsa: lista de nomes de símbolos exportados.
+    struct FakeLib(std::collections::HashSet<&'static str>);
+
+    impl ffi::SymbolLookup for FakeLib {
+        fn has_symbol(&self, name: &str) -> bool {
+            self.0.contains(name)
+        }
+    }
+
+    fn fake(names: &[&'static str]) -> FakeLib {
+        FakeLib(names.iter().copied().collect())
+    }
+
+    #[test]
+    fn selecao_prefere_exportacao_direta() {
+        let lib = fake(&["NDIlib_initialize", "NDIlib_v6_load", "NDIlib_v5_load"]);
+        assert_eq!(ffi::plan_load(&lib), ffi::LoadPlan::Direct);
+        let only_direct = fake(&["NDIlib_initialize"]);
+        assert_eq!(ffi::plan_load(&only_direct), ffi::LoadPlan::Direct);
+    }
+
+    #[test]
+    fn selecao_usa_tabela_v6_antes_da_v5() {
+        let v6 = fake(&["NDIlib_v6_load", "NDIlib_v5_load"]);
+        assert_eq!(ffi::plan_load(&v6), ffi::LoadPlan::TableV6);
+        let v5 = fake(&["NDIlib_v5_load"]);
+        assert_eq!(ffi::plan_load(&v5), ffi::LoadPlan::TableV5);
+    }
+
+    #[test]
+    fn selecao_sem_pontos_de_entrada_e_ausente() {
+        assert_eq!(
+            ffi::plan_load(&fake(&["outra_coisa"])),
+            ffi::LoadPlan::Missing
+        );
+        assert_eq!(ffi::plan_load(&fake(&[])), ffi::LoadPlan::Missing);
     }
 
     #[test]

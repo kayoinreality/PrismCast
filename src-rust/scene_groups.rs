@@ -4,7 +4,7 @@
 //! remoção, renomeação e movimentação de itens entre grupos, além da limpeza de referências órfãs.
 //! Compositor, UI e normalização apenas consultam ou chamam estas funções.
 
-use crate::protocol::{Scene, SceneGroup, SceneItem};
+use crate::protocol::{Scene, SceneGroup, SceneItem, SourceTransform};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -208,6 +208,115 @@ pub fn clean_dangling(scene: &mut Scene) -> bool {
     changed
 }
 
+/// Caixa envolvente de um conjunto de itens, em coordenadas normalizadas do palco (0..1).
+/// Não gira: é o retângulo alinhado aos eixos da tela que contém os cantos já girados dos membros.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bounds {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Bounds {
+    pub fn center(&self) -> (f32, f32) {
+        (self.x + self.w * 0.5, self.y + self.h * 0.5)
+    }
+}
+
+/// Gira `p` em torno de `c` (coordenadas normalizadas) pelo ângulo em graus, sentido horário na
+/// tela. `aspect` é a proporção largura/altura do palco em pixels: sem ela, a rotação ficaria
+/// achatada, pois x e y têm escalas diferentes.
+fn rotate_norm(p: (f32, f32), c: (f32, f32), deg: f32, aspect: f32) -> (f32, f32) {
+    let (s, co) = deg.to_radians().sin_cos();
+    // Trabalha em unidades de altura: x multiplicado pela proporção.
+    let dx = (p.0 - c.0) * aspect;
+    let dy = p.1 - c.1;
+    ((dx * co - dy * s) / aspect + c.0, dx * s + dy * co + c.1)
+}
+
+/// Rotação de um item em graus, sempre finita e em `0..360`.
+fn rotation_norm(tf: &SourceTransform) -> f32 {
+    if tf.rotation_deg.is_finite() {
+        tf.rotation_deg.rem_euclid(360.0)
+    } else {
+        0.0
+    }
+}
+
+/// Caixa envolvente dos itens (cantos já girados). `None` se não houver itens.
+pub fn group_bounds<'a>(
+    members: impl Iterator<Item = &'a SourceTransform>,
+    aspect: f32,
+) -> Option<Bounds> {
+    let aspect = aspect.max(1e-3);
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    let mut any = false;
+    for tf in members {
+        any = true;
+        let c = (tf.x + tf.width * 0.5, tf.y + tf.height * 0.5);
+        let (hw, hh) = (tf.width * 0.5, tf.height * 0.5);
+        let deg = rotation_norm(tf);
+        for (ox, oy) in [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)] {
+            let (px, py) = rotate_norm((c.0 + ox, c.1 + oy), c, deg, aspect);
+            min_x = min_x.min(px);
+            min_y = min_y.min(py);
+            max_x = max_x.max(px);
+            max_y = max_y.max(py);
+        }
+    }
+    any.then_some(Bounds {
+        x: min_x,
+        y: min_y,
+        w: max_x - min_x,
+        h: max_y - min_y,
+    })
+}
+
+/// Leva os membros da caixa `from` para a caixa `to` (escala e translação, sem rotação).
+/// Cada centro é mapeado por afinidade e tamanho e posição são escalados: o canto superior
+/// esquerdo de `from` vai para o de `to`. Membros mantêm a própria rotação.
+pub fn fit_group_to_box(
+    members: &[SourceTransform],
+    from: Bounds,
+    to: Bounds,
+) -> Vec<SourceTransform> {
+    let sx = if from.w > 1e-6 { to.w / from.w } else { 1.0 };
+    let sy = if from.h > 1e-6 { to.h / from.h } else { 1.0 };
+    members
+        .iter()
+        .map(|tf| {
+            let c = (tf.x + tf.width * 0.5, tf.y + tf.height * 0.5);
+            let nc = (to.x + (c.0 - from.x) * sx, to.y + (c.1 - from.y) * sy);
+            let (nw, nh) = (tf.width * sx, tf.height * sy);
+            let mut next = tf.clone();
+            next.width = nw;
+            next.height = nh;
+            next.x = nc.0 - nw * 0.5;
+            next.y = nc.1 - nh * 0.5;
+            next
+        })
+        .collect()
+}
+
+/// Gira um membro em torno de `center` (normalizado) por `delta_deg`, somando o ângulo à própria
+/// rotação. `aspect` é largura/altura do palco em pixels.
+pub fn rotate_member_about(
+    tf: &SourceTransform,
+    center: (f32, f32),
+    delta_deg: f32,
+    aspect: f32,
+) -> SourceTransform {
+    let aspect = aspect.max(1e-3);
+    let c = (tf.x + tf.width * 0.5, tf.y + tf.height * 0.5);
+    let nc = rotate_norm(c, center, delta_deg, aspect);
+    let mut next = tf.clone();
+    next.x = nc.0 - tf.width * 0.5;
+    next.y = nc.1 - tf.height * 0.5;
+    next.rotation_deg = (rotation_norm(tf) + delta_deg).rem_euclid(360.0);
+    next
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,5 +461,76 @@ mod tests {
         assert!(copy.items[1].group_id.is_none());
         // A cena original continua intacta.
         assert_eq!(sc.items[0].group_id.as_deref(), Some(gid.as_str()));
+    }
+
+    fn tf_at(x: f32, y: f32, w: f32, h: f32) -> SourceTransform {
+        SourceTransform {
+            x,
+            y,
+            width: w,
+            height: h,
+            ..Default::default()
+        }
+    }
+
+    fn approx(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn group_bounds_covers_all_members() {
+        let items = [tf_at(0.1, 0.2, 0.2, 0.2), tf_at(0.5, 0.4, 0.1, 0.3)];
+        let b = group_bounds(items.iter(), 16.0 / 9.0).unwrap();
+        assert!(approx(b.x, 0.1) && approx(b.y, 0.2));
+        assert!(approx(b.w, 0.5) && approx(b.h, 0.5));
+        assert!(group_bounds(std::iter::empty(), 1.0).is_none());
+    }
+
+    #[test]
+    fn scale_about_anchor_keeps_top_left_fixed() {
+        // Caixa de (0.2, 0.2) a (0.6, 0.6) esticada para (0.2, 0.2) a (1.0, 1.0): escala 2.
+        let from = Bounds {
+            x: 0.2,
+            y: 0.2,
+            w: 0.4,
+            h: 0.4,
+        };
+        let to = Bounds {
+            x: 0.2,
+            y: 0.2,
+            w: 0.8,
+            h: 0.8,
+        };
+        let out = fit_group_to_box(&[tf_at(0.2, 0.2, 0.1, 0.1)], from, to);
+        assert!(approx(out[0].x, 0.2) && approx(out[0].y, 0.2));
+        assert!(approx(out[0].width, 0.2) && approx(out[0].height, 0.2));
+        // O centro (0.25, 0.25) passa a 0.2 + 0.05 * 2 = 0.3.
+        assert!(approx(out[0].x + out[0].width * 0.5, 0.3));
+    }
+
+    #[test]
+    fn rotate_about_center_moves_members_and_adds_delta() {
+        // Membro à direita do centro (0.5, 0.5); girar 90° no sentido horário leva para baixo.
+        let tf = tf_at(0.7 - 0.05, 0.5 - 0.05, 0.1, 0.1);
+        let out = rotate_member_about(&tf, (0.5, 0.5), 90.0, 1.0);
+        assert!(approx(out.x + out.width * 0.5, 0.5));
+        assert!(approx(out.y + out.height * 0.5, 0.7));
+        assert!(approx(out.rotation_deg, 90.0));
+        // Com proporção 2:1 a distância em pixels é a mesma: dx = 0.2 vira 0.4 em altura.
+        let out = rotate_member_about(&tf, (0.5, 0.5), 90.0, 2.0);
+        assert!(approx(out.x + out.width * 0.5, 0.5));
+        assert!(approx(out.y + out.height * 0.5, 0.9));
+    }
+
+    #[test]
+    fn rotation_preserves_distance_to_group_center_in_pixels() {
+        let aspect = 16.0 / 9.0;
+        let tf = tf_at(0.6, 0.3, 0.1, 0.1);
+        let c = (0.5, 0.5);
+        let before = ((0.65f32 - c.0) * aspect).hypot(0.35 - c.1);
+        let out = rotate_member_about(&tf, c, 37.0, aspect);
+        let (cx, cy) = (out.x + 0.05, out.y + 0.05);
+        let after = ((cx - c.0) * aspect).hypot(cy - c.1);
+        assert!(approx(before, after));
     }
 }

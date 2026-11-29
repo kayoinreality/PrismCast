@@ -2059,9 +2059,9 @@ fn filter_params(ui: &mut Ui, kind: &mut VideoFilterKind) -> Option<bool> {
                 file_picker_row(
                     ui,
                     path,
-                    tr("Arquivo LUT (.cube)"),
+                    tr("Arquivo LUT (.cube, .png)"),
                     tr("Arquivos LUT"),
-                    &["cube"],
+                    &["cube", "png"],
                 ),
             );
             note_change(
