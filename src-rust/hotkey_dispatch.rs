@@ -509,22 +509,26 @@ impl AppEngine {
         );
     }
 
-    /// Salva o frame do programa (prévia do pump nativo) como PNG na pasta de gravação.
+    /// Salva o frame do programa, na resolução do canvas, como PNG na pasta de gravação.
     async fn save_program_screenshot(&self) -> Result<PathBuf, String> {
-        let hub = self
-            .preview_hub
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let snap = match hub {
-            Some(h) => {
-                let guard = h.program_h.lock().ok();
-                guard.and_then(|g| g.clone())
+        // Quadro cheio do compositor (BGRA), não a miniatura da prévia.
+        let (width, height, rgba) = {
+            let comp = self.compositor.lock().unwrap_or_else(|e| e.into_inner());
+            let fb = &comp.program;
+            let mut rgba = fb.bgra.clone();
+            for px in rgba.chunks_exact_mut(4) {
+                px.swap(0, 2);
             }
-            None => None,
+            (fb.width, fb.height, rgba)
+        };
+        if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
+            return Err("Nenhum frame do programa disponível.".to_string());
         }
-        .filter(|s| s.width > 0 && s.height > 0)
-        .ok_or_else(|| "Nenhum frame do programa disponível.".to_string())?;
+        let snap = ProgramFrame {
+            width,
+            height,
+            rgba,
+        };
 
         let settings = self.store.snapshot();
         let dir = settings
@@ -548,6 +552,13 @@ impl AppEngine {
         .await
         .map_err(|e| e.to_string())?
     }
+}
+
+/// Quadro do programa já convertido para RGBA, pronto para virar PNG.
+struct ProgramFrame {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
 }
 
 #[cfg(test)]
