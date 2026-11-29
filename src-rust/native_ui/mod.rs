@@ -66,8 +66,13 @@ pub enum RightTab {
 #[derive(Debug, Clone)]
 pub struct ToastNotice {
     pub message: String,
+    /// Linha de detalhe (texto menor) abaixo do título, quando houver.
+    pub detail: Option<String>,
     pub is_error: bool,
     pub expires_at: Instant,
+    /// Rótulo e ação do botão opcional do toast.
+    pub action_label: Option<String>,
+    pub action: Option<errors::FriendlyAction>,
 }
 
 #[derive(Debug)]
@@ -76,6 +81,7 @@ pub enum BgUiMsg {
         message: String,
         is_error: bool,
     },
+    Error(errors::FriendlyError),
     SettingsRefreshed(AppSettings),
     MultistreamStatus(MultistreamEngineStatus),
     RecorderStatus(RecorderStatus),
@@ -347,9 +353,63 @@ impl PrismCastNativeApp {
     pub fn notify(&mut self, msg: impl Into<String>, is_error: bool) {
         self.toast = Some(ToastNotice {
             message: msg.into(),
+            detail: None,
             is_error,
             expires_at: Instant::now() + Duration::from_secs(4),
+            action_label: None,
+            action: None,
         });
+    }
+
+    /// Mostra um erro traduzido, com detalhe e ação quando houver.
+    pub fn notify_friendly(&mut self, err: errors::FriendlyError) {
+        let has_action = err.action.is_some();
+        self.toast = Some(ToastNotice {
+            message: err.title,
+            detail: Some(err.detail),
+            is_error: true,
+            expires_at: Instant::now()
+                + Duration::from_secs(if has_action { 8 } else { 5 }),
+            action_label: err.action.as_ref().map(|a| a.label().to_string()),
+            action: err.action,
+        });
+    }
+
+    /// Executa um comando do motor em segundo plano. Sucesso mostra `success` (se houver);
+    /// falha vira um toast de erro traduzido em vez de ser ignorada.
+    pub fn run_command(&self, method: &'static str, params: Value, success: Option<String>) {
+        let engine = self.engine.clone();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            let res = engine.handle_command(method, params).await;
+            match errors::check_response(&res) {
+                Some(err) => {
+                    let _ = tx.send(BgUiMsg::Error(err));
+                }
+                None => {
+                    if let Some(message) = success {
+                        let _ = tx.send(BgUiMsg::Toast {
+                            message,
+                            is_error: false,
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    /// Executa a ação sugerida por um toast de erro.
+    fn perform_friendly_action(&mut self, action: errors::FriendlyAction) {
+        match action {
+            errors::FriendlyAction::OpenSettings => self.active_tab = NavTab::Settings,
+            errors::FriendlyAction::OpenDestinations => self.active_tab = NavTab::Destinations,
+            errors::FriendlyAction::OpenFolder(path) => {
+                if let Err(e) = open::that(&path) {
+                    self.notify(format!("Não foi possível abrir a pasta: {e}"), true);
+                }
+            }
+            errors::FriendlyAction::Retry => {}
+        }
     }
 
     pub fn push_undo(&mut self) {
@@ -771,78 +831,51 @@ impl PrismCastNativeApp {
         let tx = self.bg_tx.clone();
         let is_live = self.multistream.active;
         let fps = self.settings.studio.fps;
+        if is_live {
+            self.run_command(
+                "multistream_stop",
+                Value::Null,
+                Some(tr("Transmissão encerrada.").to_string()),
+            );
+            return;
+        }
         self.rt.spawn(async move {
-            if is_live {
-                let res = engine.handle_command("multistream_stop", Value::Null).await;
-                if let Ok(st) = serde_json::from_value::<MultistreamEngineStatus>(res) {
+            {
+                let mut ms = engine.multistream.lock().await;
+                ms.set_native_mode(true);
+            }
+            let res = engine
+                .handle_command("multistream_start", json!({ "fps": fps }))
+                .await;
+            let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Some(st_val) = res.get("status") {
+                if let Ok(st) = serde_json::from_value::<MultistreamEngineStatus>(st_val.clone())
+                {
                     let _ = tx.send(BgUiMsg::MultistreamStatus(st));
                 }
+            }
+            if ok {
                 let _ = tx.send(BgUiMsg::Toast {
-                    message: tr("Transmissão encerrada.").to_string(),
+                    message: tr("Você está AO VIVO!").to_string(),
                     is_error: false,
                 });
             } else {
-                {
-                    let mut ms = engine.multistream.lock().await;
-                    ms.set_native_mode(true);
-                }
-                let res = engine
-                    .handle_command("multistream_start", json!({ "fps": fps }))
-                    .await;
-                let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                if let Some(st_val) = res.get("status") {
-                    if let Ok(st) =
-                        serde_json::from_value::<MultistreamEngineStatus>(st_val.clone())
-                    {
-                        let _ = tx.send(BgUiMsg::MultistreamStatus(st));
-                    }
-                }
-                if ok {
-                    let _ = tx.send(BgUiMsg::Toast {
-                        message: tr("Você está AO VIVO!").to_string(),
-                        is_error: false,
-                    });
-                } else {
-                    let err = res.get("error").and_then(|v| v.as_str()).unwrap_or(
-                        "Configure e habilite pelo menos um destino com chave de transmissão.",
-                    );
-                    let _ = tx.send(BgUiMsg::Toast {
-                        message: err.to_string(),
-                        is_error: true,
-                    });
-                }
+                let err = errors::check_response(&res)
+                    .unwrap_or_else(|| errors::humanize("Nenhum destino configurado"));
+                let _ = tx.send(BgUiMsg::Error(err));
             }
         });
     }
 
     pub fn toggle_recording(&mut self) {
-        let engine = self.engine.clone();
-        let tx = self.bg_tx.clone();
         let active = self.recorder.recording;
-        self.rt.spawn(async move {
-            let cmd = if active {
-                "recorder_stop"
-            } else {
-                "recorder_start"
-            };
-            let res = engine.handle_command(cmd, Value::Null).await;
-            if let Ok(st) = serde_json::from_value::<RecorderStatus>(res.clone()) {
-                let _ = tx.send(BgUiMsg::RecorderStatus(st));
-            } else if let Some(st_val) = res.get("status") {
-                if let Ok(st) = serde_json::from_value::<RecorderStatus>(st_val.clone()) {
-                    let _ = tx.send(BgUiMsg::RecorderStatus(st));
-                }
-            }
-            let msg = if active {
-                tr("Gravação salva.")
-            } else {
-                tr("Gravação iniciada.")
-            };
-            let _ = tx.send(BgUiMsg::Toast {
-                message: msg.to_string(),
-                is_error: false,
-            });
-        });
+        let (cmd, msg) = if active {
+            ("recorder_stop", tr("Gravação salva."))
+        } else {
+            ("recorder_start", tr("Gravação iniciada."))
+        };
+        // O status atualizado do gravador chega pelo evento "recorder:status".
+        self.run_command(cmd, Value::Null, Some(msg.to_string()));
     }
 
     pub fn save_replay(&mut self) {
@@ -1279,6 +1312,37 @@ impl PrismCastNativeApp {
                         self.recorder = st;
                     }
                 }
+                "recorder:notice" => {
+                    let message = ev
+                        .payload
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let is_error = ev
+                        .payload
+                        .get("isError")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let path = ev
+                        .payload
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let folder = std::path::Path::new(path)
+                        .parent()
+                        .filter(|p| !path.is_empty() && !p.as_os_str().is_empty())
+                        .map(|p| p.to_string_lossy().into_owned());
+                    if is_error {
+                        self.notify_friendly(errors::FriendlyError {
+                            title: message,
+                            detail: String::new(),
+                            action: folder.map(errors::FriendlyAction::OpenFolder),
+                        });
+                    } else {
+                        self.notify(message, false);
+                    }
+                }
                 "discovery:hosts" => {
                     if let Ok(hosts) = serde_json::from_value::<Vec<DiscoveredHost>>(ev.payload) {
                         self.lan_hosts = hosts;
@@ -1296,6 +1360,7 @@ impl PrismCastNativeApp {
         while let Ok(msg) = self.bg_rx.try_recv() {
             match msg {
                 BgUiMsg::Toast { message, is_error } => self.notify(message, is_error),
+                BgUiMsg::Error(err) => self.notify_friendly(err),
                 BgUiMsg::SettingsRefreshed(s) => {
                     self.settings = s;
                 }
@@ -1569,7 +1634,10 @@ impl eframe::App for PrismCastNativeApp {
 
         // Toast flutuante glassmorphism
         if let Some(toast) = self.toast.clone() {
-            panels::show_toast_overlay(&ctx, &toast);
+            if let Some(action) = panels::show_toast_overlay(&ctx, &toast) {
+                self.toast = None;
+                self.perform_friendly_action(action);
+            }
         }
 
         // Mantém 60fps fluídos no palco e medidores VU vivos

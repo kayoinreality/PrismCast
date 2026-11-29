@@ -96,7 +96,11 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                                                 json!({ "id": "twitch-main" }),
                                             )
                                             .await;
-                                        if let Ok(st) =
+                                        if let Some(err) =
+                                            crate::native_ui::errors::check_response(&res)
+                                        {
+                                            let _ = tx.send(BgUiMsg::Error(err));
+                                        } else if let Ok(st) =
                                             serde_json::from_value::<TwitchLoginState>(res)
                                         {
                                             let _ = tx.send(BgUiMsg::TwitchLogin(st));

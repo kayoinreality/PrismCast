@@ -764,8 +764,13 @@ pub(crate) fn show_confirm_quit_modal(app: &mut PrismCastNativeApp, ctx: &Contex
         });
 }
 
-pub(crate) fn show_toast_overlay(ctx: &Context, toast: &ToastNotice) {
+/// Desenha o toast flutuante. Devolve a ação escolhida pelo usuário, se o botão foi clicado.
+pub(crate) fn show_toast_overlay(
+    ctx: &Context,
+    toast: &ToastNotice,
+) -> Option<crate::native_ui::errors::FriendlyAction> {
     let prism = ctx.prism_theme();
+    let mut clicked = None;
 
     egui::Area::new(egui::Id::unique("prismcast_toast"))
         .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -48.0))
@@ -805,13 +810,33 @@ pub(crate) fn show_toast_overlay(ctx: &Context, toast: &ToastNotice) {
                             accent,
                         );
                         ui.add_space(2.0);
-                        ui.label(theme::text(
-                            ui,
-                            &toast.message,
-                            13.0,
-                            FontWeight::Medium,
-                            prism.palette.text_primary,
-                        ));
+                        ui.vertical(|ui| {
+                            ui.label(theme::text(
+                                ui,
+                                &toast.message,
+                                13.0,
+                                FontWeight::Medium,
+                                prism.palette.text_primary,
+                            ));
+                            if let Some(detail) = toast.detail.as_deref().filter(|d| !d.is_empty())
+                            {
+                                ui.label(theme::text(
+                                    ui,
+                                    detail,
+                                    12.0,
+                                    FontWeight::Regular,
+                                    prism.palette.text_secondary,
+                                ));
+                            }
+                            if let (Some(label), Some(action)) =
+                                (toast.action_label.as_deref(), toast.action.as_ref())
+                            {
+                                ui.add_space(4.0);
+                                if theme::tally_button_compact(ui, label).clicked() {
+                                    clicked = Some(action.clone());
+                                }
+                            }
+                        });
                     });
                 });
 
@@ -827,4 +852,6 @@ pub(crate) fn show_toast_overlay(ctx: &Context, toast: &ToastNotice) {
             ));
             ui.painter().set(bg_idx, egui::Shape::Vec(shapes));
         });
+
+    clicked
 }
