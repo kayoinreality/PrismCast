@@ -516,7 +516,7 @@ impl AppEngine {
             let comp = self.compositor.lock().unwrap_or_else(|e| e.into_inner());
             let fb = &comp.program;
             let mut rgba = fb.bgra.clone();
-            for px in rgba.chunks_exact_mut(4) {
+            for px in rgba.as_chunks_mut::<4>().0.iter_mut() {
                 px.swap(0, 2);
             }
             (fb.width, fb.height, rgba)

@@ -735,7 +735,12 @@ mod tests {
         // Fundo transparente no canto.
         assert_eq!(bgra[3], 0);
         // Há pixels opacos, todos na cor vermelha (BGRA: B=0, G=0, R=255).
-        let opaque: Vec<&[u8]> = bgra.chunks_exact(4).filter(|p| p[3] == 255).collect();
+        let opaque: Vec<&[u8; 4]> = bgra
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] == 255)
+            .collect();
         assert!(!opaque.is_empty());
         assert!(opaque.iter().all(|p| p[0] == 0 && p[1] == 0 && p[2] == 255));
     }
@@ -760,7 +765,7 @@ mod tests {
         assert!(outlined.0 > plain.0);
         assert!(outlined.1 > plain.1);
         // O contorno ocupa mais pixels opacos que o texto sozinho.
-        let count = |bgra: &[u8]| bgra.chunks_exact(4).filter(|p| p[3] > 0).count();
+        let count = |bgra: &[u8]| bgra.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count();
         assert!(count(&outlined.2) > count(&plain.2));
     }
 

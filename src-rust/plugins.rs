@@ -592,7 +592,7 @@ impl PluginInstance {
         let mut tmp = std::mem::take(&mut self.io);
         tmp.resize(nbytes, 0);
         let r = self.read_guest(ap as u32, &mut tmp);
-        for (dst, chunk) in samples.iter_mut().zip(tmp.chunks_exact(4)) {
+        for (dst, chunk) in samples.iter_mut().zip(tmp.as_chunks::<4>().0.iter()) {
             *dst = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         }
         self.io = tmp;
@@ -1939,7 +1939,11 @@ mod tests {
         inst.init(&json!({})).unwrap();
         let mut out = vec![0u8; 2 * 2 * 4];
         inst.render_source(&mut out, 2, 2, 1234).unwrap();
-        assert!(out.chunks_exact(4).all(|px| px == [0, 255, 0, 255]));
+        assert!(out
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| *px == [0, 255, 0, 255]));
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -658,7 +658,7 @@ pub fn load_slide_bgra(path: &Path, width: u32, height: u32) -> Result<Vec<u8>, 
     let y = i64::from(height.saturating_sub(fitted.height()) / 2);
     image::imageops::overlay(&mut canvas, &fitted, x, y);
     let mut raw = canvas.into_raw();
-    for px in raw.chunks_exact_mut(4) {
+    for px in raw.as_chunks_mut::<4>().0.iter_mut() {
         px.swap(0, 2); // RGBA -> BGRA
     }
     Ok(raw)

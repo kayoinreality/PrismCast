@@ -187,7 +187,7 @@ fn chroma_pixel(px: &mut [u8], p: &ChromaParams) {
 
 fn stage_chroma(buf: &mut [u8], w: usize, p: &ChromaParams) {
     par_rows(buf, w, |_, row| {
-        for px in row.chunks_exact_mut(4) {
+        for px in row.as_chunks_mut::<4>().0.iter_mut() {
             chroma_pixel(px, p);
         }
     });
@@ -216,7 +216,7 @@ impl ColorKeyParams {
 
 fn stage_color_key(buf: &mut [u8], w: usize, p: &ColorKeyParams) {
     par_rows(buf, w, |_, row| {
-        for px in row.chunks_exact_mut(4) {
+        for px in row.as_chunks_mut::<4>().0.iter_mut() {
             let db = px[0] as f32 * INV255 - p.rgb[2];
             let dg = px[1] as f32 * INV255 - p.rgb[1];
             let dr = px[2] as f32 * INV255 - p.rgb[0];
@@ -333,7 +333,7 @@ fn color_pixel(px: &mut [u8], p: &ColorParams) {
 
 fn stage_color(buf: &mut [u8], w: usize, p: &ColorParams) {
     par_rows(buf, w, |_, row| {
-        for px in row.chunks_exact_mut(4) {
+        for px in row.as_chunks_mut::<4>().0.iter_mut() {
             color_pixel(px, p);
         }
     });
@@ -455,7 +455,7 @@ impl Lut3d {
 
 fn stage_lut(buf: &mut [u8], w: usize, lut: &Lut3d, amount: f32) {
     par_rows(buf, w, |_, row| {
-        for px in row.chunks_exact_mut(4) {
+        for px in row.as_chunks_mut::<4>().0.iter_mut() {
             let rgb = [
                 px[2] as f32 * INV255,
                 px[1] as f32 * INV255,
@@ -474,7 +474,7 @@ fn stage_lut(buf: &mut [u8], w: usize, lut: &Lut3d, amount: f32) {
 fn stage_mask(buf: &mut [u8], w: usize, mask: &[u8], invert: bool) {
     par_rows(buf, w, |y, row| {
         let mrow = &mask[y * w..(y + 1) * w];
-        for (px, &m) in row.chunks_exact_mut(4).zip(mrow) {
+        for (px, &m) in row.as_chunks_mut::<4>().0.iter_mut().zip(mrow) {
             let m = (if invert { 255 - m } else { m }) as u32;
             px[3] = ((px[3] as u32 * m + 127) / 255) as u8;
         }
@@ -1059,7 +1059,7 @@ mod tests {
         for c in 0..3 {
             px[4 * 4 + c] = 200;
         }
-        for v in px.chunks_exact_mut(4) {
+        for v in px.as_chunks_mut::<4>().0.iter_mut() {
             v[3] = 255;
         }
         let src = px.clone();
@@ -1077,7 +1077,7 @@ mod tests {
         let src: Vec<u8> = (0..4u8).flat_map(|i| [i, i, i, 255]).collect();
         let mut out = vec![0u8; 16];
         stage_scroll(&mut out, &src, 4, 1, 1, 0);
-        let firsts: Vec<u8> = out.chunks_exact(4).map(|p| p[0]).collect();
+        let firsts: Vec<u8> = out.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
         assert_eq!(firsts, vec![3, 0, 1, 2]);
         // Deslocamento vertical de 1 linha em um quadro 1x2.
         let src2 = vec![1, 1, 1, 255, 2, 2, 2, 255];
@@ -1195,7 +1195,7 @@ mod tests {
     fn chroma_plus_color_correction_1080p_timing() {
         let (w, h) = (1920u32, 1080u32);
         let mut px = vec![0u8; (w * h * 4) as usize];
-        for (i, v) in px.chunks_exact_mut(4).enumerate() {
+        for (i, v) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             v[0] = (i % 251) as u8;
             v[1] = if i % 3 == 0 { 255 } else { (i % 199) as u8 };
             v[2] = (i % 97) as u8;
