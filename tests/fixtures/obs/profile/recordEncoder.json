@@ -1,0 +1,8 @@
+{
+    "bf": 0,
+    "crf": 20,
+    "keyint_sec": 4,
+    "preset": "veryfast",
+    "profile": "main",
+    "rate_control": "CRF"
+}

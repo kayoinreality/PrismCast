@@ -142,6 +142,25 @@ fn step_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 .open(PickerPurpose::AddNewSource, SourceKind::Window, None);
         }
     });
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if theme::button(
+            ui,
+            tr("Importar do OBS"),
+            BtnOpts::new(Btn::Ghost).icon(Icon::Download).small(),
+        )
+        .clicked()
+        {
+            app.obs_import_open = true;
+        }
+        ui.label(theme::text(
+            ui,
+            tr("Já usa o OBS? Traga suas cenas e o perfil."),
+            12.0,
+            FontWeight::Regular,
+            prism.palette.text_muted,
+        ));
+    });
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         theme::status_dot(

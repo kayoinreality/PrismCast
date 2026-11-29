@@ -884,6 +884,55 @@ impl AppEngine {
             .cloned()
     }
 
+    /// Importação do OBS: `preview` só calcula o plano; `apply` grava cenas, áudio e perfil
+    /// pelo mesmo caminho de `settings.set` (com `settings:changed`).
+    async fn obs_import_run(&self, params: &Value, apply: bool) -> Value {
+        let req = match crate::obs_import::ImportRequest::from_json(params) {
+            Ok(r) => r,
+            Err(e) => return json!({ "ok": false, "error": e }),
+        };
+        let prev = self.store.snapshot();
+        let base = (prev.video.base_width, prev.video.base_height);
+        let mut plan = match crate::obs_import::build_plan(&req, base) {
+            Ok(p) => p,
+            Err(e) => return json!({ "ok": false, "error": e }),
+        };
+        if !apply {
+            return json!({ "ok": true, "summary": plan.summary, "warnings": plan.warnings });
+        }
+        // Com transmissão/gravação ativas, o canvas base não pode mudar: o restante entra.
+        if self.canvas_locked() {
+            if let Some(video) = plan.patch.get_mut("video").and_then(Value::as_object_mut) {
+                if video.remove("baseWidth").is_some() | video.remove("baseHeight").is_some() {
+                    plan.warnings.push(
+                        "resolução base do perfil não aplicada: pare a transmissão e a gravação para trocá-la."
+                            .into(),
+                    );
+                }
+            }
+        }
+        if let Some(dest) = plan.destination.as_ref() {
+            let mut list = prev.destinations.clone();
+            let mut dest = dest.clone();
+            dest.has_key = plan.stream_key.is_some();
+            dest.enabled = dest.has_key;
+            list.retain(|d| d.server != dest.server);
+            list.push(dest);
+            plan.patch["destinations"] = serde_json::to_value(&list).unwrap_or(Value::Null);
+        }
+        // A chave vai ao cofre antes do patch: se o cofre falhar, nada é aplicado pela metade.
+        if let (Some(dest), Some(key)) = (plan.destination.as_ref(), plan.stream_key.as_deref()) {
+            if let Err(e) = self.store.set_secret(
+                &stream_key_secret(&self.store.active_profile_id(), &dest.id),
+                Some(key),
+            ) {
+                return json!({ "ok": false, "error": e });
+            }
+        }
+        let _ = self.apply_settings_patch_internal(plan.patch.clone()).await;
+        json!({ "ok": true, "summary": plan.summary, "warnings": plan.warnings })
+    }
+
     /// Aplica um patch parcial nas configurações, propaga mudanças para todos os
     /// subsistemas nativos (áudio, compositor/transições, GPU zero-copy, ABR, câmera virtual,
     /// hotkeys, multichat) e emite `settings:changed` + diffs `ObsEvent`.
@@ -1217,6 +1266,29 @@ impl AppEngine {
                     serde_json::to_value(&next).unwrap_or(Value::Null)
                 }
             }
+            "obs_import.scan" | "obs_import_scan" => {
+                let dir = params
+                    .get("dir")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let roots: Vec<std::path::PathBuf> = if dir.is_empty() {
+                    crate::obs_import::find_obs_config_dirs()
+                } else {
+                    vec![std::path::PathBuf::from(dir)]
+                };
+                let entries: Vec<Value> = roots
+                    .iter()
+                    .map(|r| {
+                        serde_json::to_value(crate::obs_import::scan_root(r)).unwrap_or(Value::Null)
+                    })
+                    .collect();
+                json!({ "ok": true, "roots": entries })
+            }
+            "obs_import.preview" | "obs_import_preview" => {
+                self.obs_import_run(&params, false).await
+            }
+            "obs_import.apply" | "obs_import_apply" => self.obs_import_run(&params, true).await,
             "hotkeys.conflicts" | "hotkeys_conflicts" => {
                 let bindings: HotkeyBindings = params
                     .get("bindings")
@@ -2830,6 +2902,95 @@ mod tests {
                 .0,
             http::StatusCode::FORBIDDEN
         );
+    }
+
+    /// Importação do OBS de ponta a ponta: o preview não grava nada; o apply grava cenas,
+    /// áudio, perfil e a chave no cofre (só porque foi pedida).
+    #[tokio::test]
+    async fn obs_import_preview_nao_grava_apply_grava() {
+        let (engine, dir) = test_engine("obs-import");
+        let basic = dir.join("obs").join("basic");
+        let profile = basic.join("profiles").join("Stream Principal");
+        std::fs::create_dir_all(basic.join("scenes")).unwrap();
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(
+            basic.join("scenes").join("Stream Principal.json"),
+            include_str!("../../tests/fixtures/obs/collection.json"),
+        )
+        .unwrap();
+        std::fs::write(
+            profile.join("basic.ini"),
+            include_str!("../../tests/fixtures/obs/profile/basic.ini"),
+        )
+        .unwrap();
+        std::fs::write(
+            profile.join("streamEncoder.json"),
+            include_str!("../../tests/fixtures/obs/profile/streamEncoder.json"),
+        )
+        .unwrap();
+        std::fs::write(
+            profile.join("recordEncoder.json"),
+            include_str!("../../tests/fixtures/obs/profile/recordEncoder.json"),
+        )
+        .unwrap();
+        std::fs::write(
+            profile.join("service.json"),
+            include_str!("../../tests/fixtures/obs/profile/service.json"),
+        )
+        .unwrap();
+
+        let scan = engine
+            .handle_command(
+                "obs_import.scan",
+                json!({ "dir": dir.join("obs").to_string_lossy() }),
+            )
+            .await;
+        assert_eq!(scan["ok"], json!(true));
+        assert_eq!(scan["roots"][0]["profiles"], json!(["Stream Principal"]));
+
+        let params = json!({
+            "root": dir.join("obs").to_string_lossy(),
+            "collection": "Stream Principal",
+            "profile": "Stream Principal",
+            "importStreamKey": true,
+        });
+        let before_scenes = engine.store.snapshot().scenes.scenes.len();
+
+        let preview = engine
+            .handle_command("obs_import.preview", params.clone())
+            .await;
+        assert_eq!(preview["ok"], json!(true));
+        assert_eq!(preview["summary"]["scenes"], json!(2));
+        assert_eq!(engine.store.snapshot().scenes.scenes.len(), before_scenes);
+        assert!(!engine
+            .store
+            .snapshot()
+            .destinations
+            .iter()
+            .any(|d| d.server == "rtmp://ingest.exemplo.com/live"));
+
+        let applied = engine.handle_command("obs_import.apply", params).await;
+        assert_eq!(applied["ok"], json!(true), "{applied}");
+        let snap = engine.store.snapshot();
+        assert_eq!(snap.scenes.scenes.len(), 2);
+        assert_eq!(snap.audio_mixer.channels.len(), 3);
+        assert_eq!(snap.video.output_width, 1280);
+        assert_eq!(
+            snap.recording_dir.as_deref(),
+            Some("/home/user/Videos/PrismCast")
+        );
+        let dest = snap
+            .destinations
+            .iter()
+            .find(|d| d.server == "rtmp://ingest.exemplo.com/live")
+            .expect("destino importado");
+        assert!(dest.has_key && dest.enabled);
+        assert_eq!(
+            engine.store.destination_stream_key(&dest.id).as_deref(),
+            Some("live_123456_abcdef")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

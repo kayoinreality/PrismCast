@@ -108,6 +108,11 @@ pub enum BgUiMsg {
     DiscoveredHosts(Vec<DiscoveredHost>),
     FirewallChecked(bool),
     EncoderList(Option<EncoderProbe>),
+    /// Resposta de um comando `obs_import.*` (`op` é o nome do comando).
+    ObsImport {
+        op: &'static str,
+        value: Value,
+    },
     ExitRequested,
 }
 
@@ -206,6 +211,9 @@ pub struct PrismCastNativeApp {
 
     // Modal de saída segura durante live/gravação
     pub confirm_quit_open: bool,
+    /// Assistente "Importar do OBS" (aberto pelo onboarding, Ajustes ou Ctrl+K).
+    pub obs_import_open: bool,
+    pub(crate) obs_import: panels::ObsImportState,
     pub force_close: bool,
 
     pub toast: Option<ToastNotice>,
@@ -393,6 +401,8 @@ impl PrismCastNativeApp {
             stats_open: false,
             autoconfig_ui: panels::AutoconfigUi::default(),
             log_viewer: panels::LogViewerState::default(),
+            obs_import_open: false,
+            obs_import: panels::ObsImportState::default(),
             motion: motion::MotionState::default(),
             start_instant: Instant::now(),
             last_status_poll: Instant::now() - Duration::from_secs(5),
@@ -909,6 +919,13 @@ impl PrismCastNativeApp {
             A::OpenLogViewer,
         ));
         v.push(c(
+            tr("Importar do OBS").into(),
+            tr("Ajustes"),
+            Icon::Download,
+            None,
+            A::OpenObsImport,
+        ));
+        v.push(c(
             tr("Desfazer").into(),
             tr("Edição"),
             Icon::Undo,
@@ -993,6 +1010,7 @@ impl PrismCastNativeApp {
             }
             A::OpenAutoconfig => self.autoconfig_ui.open_wizard(),
             A::OpenLogViewer => self.log_viewer.open = true,
+            A::OpenObsImport => self.obs_import_open = true,
         }
     }
 
@@ -2135,6 +2153,7 @@ impl PrismCastNativeApp {
                 BgUiMsg::DiscoveredHosts(hosts) => self.lan_hosts = hosts,
                 BgUiMsg::FirewallChecked(ok) => self.firewall_ok = Some(ok),
                 BgUiMsg::EncoderList(probe) => self.encoder_probe = probe,
+                BgUiMsg::ObsImport { op, value } => self.obs_import_result(op, value),
                 BgUiMsg::ExitRequested => {
                     self.force_close = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -2401,6 +2420,9 @@ impl eframe::App for PrismCastNativeApp {
 
         // Assistente de primeiro uso (uma vez; pode ser pulado)
         panels::show_onboarding(self, &ctx);
+
+        // Assistente "Importar do OBS"
+        panels::show_obs_import_window(self, &ctx);
 
         // Paleta de comandos (Ctrl+K)
         if let Some(action) = self.palette.show(&ctx) {

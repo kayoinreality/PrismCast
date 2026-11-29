@@ -18,6 +18,7 @@ mod chrome;
 mod docks;
 mod inspector;
 mod log_viewer;
+mod obs_import;
 mod onboarding;
 pub(crate) mod profiles_menu;
 pub(crate) mod projectors;
@@ -39,6 +40,7 @@ use docks::*;
 #[allow(unused_imports)]
 use inspector::*;
 pub(crate) use log_viewer::{show_log_viewer, LogViewerState};
+pub(crate) use obs_import::{show_obs_import_card, show_obs_import_window, ObsImportState};
 pub(crate) use onboarding::show_onboarding;
 pub(crate) use profiles_menu::show_profile_windows;
 pub(crate) use projectors::show_projectors;

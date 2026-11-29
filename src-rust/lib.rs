@@ -50,6 +50,7 @@ pub mod native_recorder;
 #[cfg(feature = "native-ui")]
 pub mod native_ui;
 pub mod net;
+pub mod obs_import;
 pub mod obs_ws;
 pub mod profiles;
 pub mod protocol;

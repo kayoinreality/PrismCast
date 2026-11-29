@@ -37,6 +37,7 @@ pub enum PaletteAction {
     SwitchCollection,
     OpenAutoconfig,
     OpenLogViewer,
+    OpenObsImport,
 }
 
 /// Uma entrada da paleta.
