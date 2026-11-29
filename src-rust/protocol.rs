@@ -995,7 +995,7 @@ pub enum AudioMonitorMode {
     MonitorOnly,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AudioChannel {
     pub id: String,
@@ -1008,6 +1008,32 @@ pub struct AudioChannel {
     pub monitor: AudioMonitorMode,
     pub sync_offset_ms: i32,
     pub filters: AudioFilters,
+    /// Faixas de áudio (1–6) em que este canal entra, como máscara de bits (bit 0 = faixa 1).
+    /// Padrão: só a faixa 1, que é a mixagem principal.
+    #[serde(default = "default_audio_tracks")]
+    pub tracks: u8,
+}
+
+pub fn default_audio_tracks() -> u8 {
+    0b0000_0001
+}
+
+impl Default for AudioChannel {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            kind: AudioChannelKind::default(),
+            name: String::new(),
+            device_id: None,
+            app_exe: None,
+            volume_db: 0.0,
+            muted: false,
+            monitor: AudioMonitorMode::default(),
+            sync_offset_ms: 0,
+            filters: AudioFilters::default(),
+            tracks: default_audio_tracks(),
+        }
+    }
 }
 
 impl AudioChannel {
@@ -1941,6 +1967,13 @@ pub struct EncoderSettings {
     pub profile: EncoderProfile,
     pub bframes: u32,
     pub audio_bitrate_kbps: u32,
+    /// Faixa de áudio (1–6) enviada na transmissão. Padrão: faixa 1.
+    #[serde(default = "default_stream_audio_track")]
+    pub audio_track: u8,
+}
+
+pub fn default_stream_audio_track() -> u8 {
+    1
 }
 
 impl Default for EncoderSettings {
@@ -1957,6 +1990,7 @@ impl Default for EncoderSettings {
             profile: EncoderProfile::High,
             bframes: 2,
             audio_bitrate_kbps: 160,
+            audio_track: 1,
         }
     }
 }
@@ -1982,6 +2016,7 @@ impl EncoderSettings {
         self.keyint_sec = self.keyint_sec.clamp(1, 10);
         self.bframes = self.bframes.min(4);
         self.audio_bitrate_kbps = self.audio_bitrate_kbps.clamp(64, 320);
+        self.audio_track = self.audio_track.clamp(1, 6);
     }
 }
 
@@ -1999,6 +2034,8 @@ pub struct RecordingSettings {
     pub split_minutes: u32,
     /// Divide a gravação a cada N MB (0 = não divide).
     pub split_mb: u32,
+    /// Faixas de áudio gravadas no arquivo, como máscara de bits (bit 0 = faixa 1). Padrão: faixa 1.
+    pub audio_tracks: u8,
 }
 
 impl Default for RecordingSettings {
@@ -2010,6 +2047,7 @@ impl Default for RecordingSettings {
             filename_pattern: "PrismCast_%Y-%m-%d_%H-%M-%S".to_string(),
             split_minutes: 0,
             split_mb: 0,
+            audio_tracks: default_audio_tracks(),
         }
     }
 }
@@ -2507,5 +2545,19 @@ mod tests {
             p = p.next();
         }
         assert_eq!(p, UiThemePreset::PrismCarbon);
+    }
+}
+
+#[cfg(test)]
+mod audio_track_defaults_tests {
+    use super::*;
+
+    #[test]
+    fn audio_channel_defaults_to_track_one_in_code_and_json() {
+        assert_eq!(AudioChannel::default().tracks, 1);
+        let ch: AudioChannel = serde_json::from_str(r#"{"id":"mic"}"#).unwrap();
+        assert_eq!(ch.tracks, 1);
+        assert_eq!(RecordingSettings::default().audio_tracks, 1);
+        assert_eq!(EncoderSettings::default().audio_track, 1);
     }
 }
