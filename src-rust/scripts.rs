@@ -763,6 +763,9 @@ fn build_engine(ctx: &Arc<ScriptCtx>) -> Engine {
         .set_max_map_size(MAX_MAP_LEN)
         .set_max_expr_depths(64, 32);
     engine.disable_symbol("eval");
+    // Sem `import`: o script não pode carregar outros arquivos do disco.
+    engine.set_module_resolver(rhai::module_resolvers::DummyModuleResolver::new());
+    engine.disable_symbol("import");
 
     // Tempo de parede: o relógio de parede só é checado aqui, a cada operação.
     let watch = ctx.clone();
@@ -1374,6 +1377,20 @@ mod tests {
         // Desativado: próximo evento não chama o script.
         rt.dispatch(&ScriptEvent::StreamStarted, now);
         assert_eq!(backend.disabled().len(), 1);
+    }
+
+    #[test]
+    fn import_of_other_files_is_refused() {
+        let dir = temp_dir("import");
+        std::fs::write(dir.join("outro.rhai"), "fn segredo() { 42 }").unwrap();
+        let backend = RecordingBackend::with_snapshot(studio_snapshot());
+        let mut rt = runtime(&backend, &dir);
+        // Caminho absoluto: o resolvedor padrão do Rhai carregaria este arquivo.
+        let target = dir.join("outro").to_string_lossy().replace('\\', "/");
+        let src =
+            format!(r#"import "{target}" as o; fn on_load() {{ log(o::segredo().to_string()); }}"#);
+        rt.sync(&[script(&dir, "a", &src)], Instant::now());
+        assert_eq!(state_of(&rt, "a").state, "error");
     }
 
     #[test]
