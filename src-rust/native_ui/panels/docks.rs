@@ -538,6 +538,18 @@ pub(crate) fn add_source_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         app.add_simple_source(SourceType::CameraInput);
         close = true;
     }
+    if menu_entry(ui, Icon::Replay, tr("Arquivo de mídia")) {
+        app.add_simple_source(SourceType::MediaSource);
+        close = true;
+    }
+    if menu_entry(ui, Icon::Columns, tr("Slideshow de imagens")) {
+        app.add_simple_source(SourceType::ImageSlideshow);
+        close = true;
+    }
+    if menu_entry(ui, Icon::Layers, tr("Cena")) {
+        app.add_simple_source(SourceType::SceneSource);
+        close = true;
+    }
     if close {
         ui.close();
     }

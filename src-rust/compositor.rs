@@ -561,6 +561,9 @@ pub fn capture_key_for_item(item: &SceneItem) -> Option<String> {
             .as_deref()
             .filter(|p| !p.trim().is_empty())
             .map(|p| format!("image:{p}")),
+        // Fontes de arquivo/slideshow publicam quadros próprios no CaptureManager (ver `media_source`).
+        SourceType::MediaSource => Some(crate::media_source::media_capture_key(&item.id)),
+        SourceType::ImageSlideshow => Some(crate::media_source::slideshow_capture_key(&item.id)),
         _ => None,
     }
 }

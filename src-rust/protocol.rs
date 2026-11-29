@@ -1018,6 +1018,8 @@ pub enum AudioChannelKind {
     Mic,
     App,
     PartyVoice,
+    /// Áudio decodificado de uma fonte de arquivo de mídia (`MediaSource`).
+    Media,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

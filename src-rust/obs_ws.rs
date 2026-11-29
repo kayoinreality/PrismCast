@@ -365,6 +365,7 @@ pub fn audio_channel_kind_to_obs_input_kind(
             "wasapi_process_output_capture",
         ),
         AudioChannelKind::PartyVoice => ("wasapi_input_capture", "wasapi_input_capture"),
+        AudioChannelKind::Media => ("ffmpeg_source", "ffmpeg_source"),
     }
 }
 

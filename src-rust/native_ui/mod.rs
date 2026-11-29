@@ -634,6 +634,20 @@ impl PrismCastNativeApp {
             A::AddSource(SourceType::SceneSource),
         ));
         v.push(c(
+            tr("Adicionar arquivo de mídia").into(),
+            tr("Fontes"),
+            Icon::Replay,
+            None,
+            A::AddSource(SourceType::MediaSource),
+        ));
+        v.push(c(
+            tr("Adicionar slideshow de imagens").into(),
+            tr("Fontes"),
+            Icon::Columns,
+            None,
+            A::AddSource(SourceType::ImageSlideshow),
+        ));
+        v.push(c(
             tr("Adicionar cor sólida").into(),
             tr("Fontes"),
             Icon::Swatch,
@@ -1208,8 +1222,83 @@ impl PrismCastNativeApp {
                     },
                 )
             }
+            SourceType::MediaSource => {
+                let picked = rfd::FileDialog::new()
+                    .add_filter(
+                        tr("Vídeo e áudio"),
+                        &[
+                            "mp4", "mkv", "mov", "webm", "avi", "m4v", "mp3", "wav", "flac", "ogg",
+                            "m4a", "aac",
+                        ],
+                    )
+                    .pick_file();
+                let Some(path) = picked else {
+                    return;
+                };
+                let fname = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Mídia")
+                    .to_string();
+                let path_str = path.to_string_lossy().to_string();
+                let ch_id = ensure_media_audio_channel(&mut self.settings, &fname);
+                (
+                    fname,
+                    SourceSettings {
+                        path: Some(path_str.clone()),
+                        audio_channel_id: Some(ch_id),
+                        extra: extra_settings(&[
+                            ("playlist", json!([path_str])),
+                            ("loop", json!(true)),
+                            ("closeWhenInactive", json!(false)),
+                        ]),
+                        ..Default::default()
+                    },
+                    SourceTransform {
+                        x: 0.25,
+                        y: 0.2,
+                        width: 0.5,
+                        height: 0.5,
+                        z_index: z,
+                        ..Default::default()
+                    },
+                )
+            }
+            SourceType::ImageSlideshow => {
+                let Some(folder) = rfd::FileDialog::new().pick_folder() else {
+                    return;
+                };
+                let fname = folder
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Slideshow")
+                    .to_string();
+                (
+                    fname,
+                    SourceSettings {
+                        path: Some(folder.to_string_lossy().to_string()),
+                        extra: extra_settings(&[
+                            ("slideDurationMs", json!(5000)),
+                            ("loop", json!(true)),
+                            ("random", json!(false)),
+                        ]),
+                        ..Default::default()
+                    },
+                    SourceTransform {
+                        x: 0.25,
+                        y: 0.2,
+                        width: 0.5,
+                        height: 0.5,
+                        z_index: z,
+                        ..Default::default()
+                    },
+                )
+            }
             _ => return,
         };
+        if source_type == SourceType::MediaSource {
+            self.persist_audio();
+        }
 
         let item = SceneItem {
             id: new_id.clone(),
@@ -2174,6 +2263,27 @@ pub fn source_type_badge(t: SourceType) -> &'static str {
         SourceType::ImageSlideshow => "SLIDES",
         SourceType::SceneSource => "CENA",
     }
+}
+
+/// Cria um canal de áudio `Media` para uma fonte de arquivo e devolve o seu id.
+pub fn ensure_media_audio_channel(settings: &mut AppSettings, item_name: &str) -> String {
+    let ch_id = format!("media-{}", Uuid::new_v4());
+    settings.audio_mixer.channels.push(AudioChannel {
+        id: ch_id.clone(),
+        kind: AudioChannelKind::Media,
+        name: format!("Áudio · {item_name}"),
+        filters: AudioFilters::default_for(AudioChannelKind::Media),
+        ..Default::default()
+    });
+    ch_id
+}
+
+/// Monta `SourceSettings::extra` a partir de pares chave/valor.
+pub fn extra_settings(pairs: &[(&str, Value)]) -> std::collections::HashMap<String, Value> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), v.clone()))
+        .collect()
 }
 
 pub fn ensure_window_audio_channel(settings: &mut AppSettings, item_name: &str) -> String {

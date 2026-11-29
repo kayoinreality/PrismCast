@@ -10,6 +10,7 @@
 
 use crate::capture::{self, CaptureStatus};
 use crate::compositor::capture_key_for_item;
+use crate::media_source::{MediaRuntime, MediaTarget};
 use crate::protocol::{CanvasOrientation, Scene, SourceKind, SourceType};
 use crate::rpc::AppEngine;
 use std::collections::{HashMap, HashSet};
@@ -181,6 +182,7 @@ fn collect_active_scenes(engine: &AppEngine) -> (Vec<Scene>, f64, bool, bool) {
 
 fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: Arc<AtomicBool>) {
     let mut loaded_images: HashMap<String, u64> = HashMap::new();
+    let mut media = MediaRuntime::new(crate::multistream::resolve_ffmpeg_bin(None));
     let mut last_recovery_check = Instant::now();
     let mut frame_seq: u64 = 0;
 
@@ -247,6 +249,25 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
                 }
             }
         }
+
+        // 1b. Fontes de arquivo (MediaSource), slideshow e texto: publicam quadros e áudio próprios.
+        let media_targets: Vec<MediaTarget<'_>> = scenes
+            .iter()
+            .flat_map(|sc| sc.items.iter())
+            .filter(|it| {
+                matches!(
+                    it.source_type,
+                    SourceType::MediaSource | SourceType::ImageSlideshow | SourceType::TextSource
+                )
+            })
+            .map(|it| MediaTarget {
+                id: &it.id,
+                source_type: it.source_type,
+                settings: &it.settings,
+                visible: it.visible,
+            })
+            .collect();
+        active_keys.extend(media.tick(&media_targets, &engine.capture, &engine.audio_mixer, ts_ms));
 
         // Remove buffers antigos de fontes que saíram da cena
         if let Ok(mut cm) = engine.capture.lock() {

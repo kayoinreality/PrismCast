@@ -264,6 +264,19 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         ui.add_space(8.0);
                     }
 
+                    if it.source_type == SourceType::MediaSource {
+                        dirty |= show_media_props(ui, it, &prism);
+                        ui.add_space(8.0);
+                    }
+                    if it.source_type == SourceType::ImageSlideshow {
+                        dirty |= show_slideshow_props(ui, it, &prism);
+                        ui.add_space(8.0);
+                    }
+                    if it.source_type == SourceType::TextSource {
+                        dirty |= show_text_file_props(ui, it, &prism);
+                        ui.add_space(8.0);
+                    }
+
                     let tf = if vertical {
                         &mut it.vertical_transform
                     } else {
@@ -752,6 +765,336 @@ fn norm_deg(v: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+// ------------------------------------------------------------------ Fontes de arquivo, slideshow e texto
+
+/// Caminhos da playlist de uma fonte de mídia (`extra["playlist"]`, ou `path` quando vazia).
+fn media_playlist(it: &SceneItem) -> Vec<String> {
+    let from_extra: Vec<String> = it
+        .settings
+        .extra
+        .get("playlist")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !from_extra.is_empty() {
+        return from_extra;
+    }
+    it.settings.path.clone().into_iter().collect()
+}
+
+/// Grava a playlist; `path` segue sempre o primeiro item (usado na lista de fontes).
+fn set_media_playlist(it: &mut SceneItem, list: Vec<String>) {
+    it.settings.path = list.first().cloned();
+    it.settings
+        .extra
+        .insert("playlist".to_string(), json!(list));
+}
+
+fn file_name_of(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(path)
+        .to_string()
+}
+
+fn extra_bool_of(it: &SceneItem, key: &str, default: bool) -> bool {
+    it.settings
+        .extra
+        .get(key)
+        .and_then(Value::as_bool)
+        .unwrap_or(default)
+}
+
+/// Cartão de propriedades de um arquivo de mídia: playlist, loop, reinício e fechamento.
+/// Devolve `true` quando algo mudou.
+fn show_media_props(ui: &mut Ui, it: &mut SceneItem, prism: &egui_prismglass::PrismTheme) -> bool {
+    let mut changed = false;
+    GlassCard::new()
+        .elevation(GlassElevation::Subtle)
+        .padding(Margin::same(10))
+        .fill_width(true)
+        .show(ui, |ui| {
+            theme::section_heading(ui, tr("ARQUIVO DE MÍDIA"), prism);
+            ui.add_space(6.0);
+
+            let mut list = media_playlist(it);
+            let mut moved: Option<(usize, bool)> = None;
+            let mut removed: Option<usize> = None;
+            if list.is_empty() {
+                ui.label(
+                    RichText::new(tr("Nenhum arquivo selecionado"))
+                        .size(11.0)
+                        .color(prism.palette.text_secondary),
+                );
+            }
+            for (i, path) in list.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{}. {}", i + 1, truncate(&file_name_of(path), 22)))
+                            .size(11.5)
+                            .color(prism.palette.text_primary),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::icon_button(ui, Icon::Close, tr("Remover da playlist")).clicked()
+                        {
+                            removed = Some(i);
+                        }
+                        if theme::icon_button(ui, Icon::ChevronDown, tr("Mover para baixo"))
+                            .clicked()
+                        {
+                            moved = Some((i, false));
+                        }
+                        if theme::icon_button(ui, Icon::ChevronUp, tr("Mover para cima")).clicked()
+                        {
+                            moved = Some((i, true));
+                        }
+                    });
+                });
+            }
+            ui.add_space(4.0);
+            if theme::button(
+                ui,
+                tr("Adicionar arquivo…"),
+                BtnOpts::new(Btn::Secondary)
+                    .icon(Icon::Plus)
+                    .small()
+                    .min_width(ui.available_width()),
+            )
+            .clicked()
+            {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter(
+                        tr("Vídeo e áudio"),
+                        &[
+                            "mp4", "mkv", "mov", "webm", "avi", "m4v", "mp3", "wav", "flac", "ogg",
+                            "m4a", "aac",
+                        ],
+                    )
+                    .pick_file()
+                {
+                    list.push(p.to_string_lossy().to_string());
+                    changed = true;
+                }
+            }
+            if let Some(i) = removed {
+                list.remove(i);
+                changed = true;
+            } else if let Some((i, up)) = moved {
+                let j = if up { i.checked_sub(1) } else { Some(i + 1) };
+                if let Some(j) = j.filter(|j| *j < list.len()) {
+                    list.swap(i, j);
+                    changed = true;
+                }
+            }
+            if changed {
+                set_media_playlist(it, list);
+            }
+
+            ui.add_space(6.0);
+            let mut loop_on = extra_bool_of(it, "loop", true);
+            if ui
+                .add(GlassToggle::new(&mut loop_on).label(tr("Repetir (loop)")))
+                .changed()
+            {
+                it.settings.extra.insert("loop".to_string(), json!(loop_on));
+                changed = true;
+            }
+            ui.add_space(4.0);
+            let mut restart = it.settings.restart_on_show.unwrap_or(false);
+            if ui
+                .add(GlassToggle::new(&mut restart).label(tr("Reiniciar ao mostrar")))
+                .changed()
+            {
+                it.settings.restart_on_show = Some(restart);
+                changed = true;
+            }
+            ui.add_space(4.0);
+            let mut close = extra_bool_of(it, "closeWhenInactive", false);
+            if ui
+                .add(GlassToggle::new(&mut close).label(tr("Fechar o arquivo quando inativo")))
+                .changed()
+            {
+                it.settings
+                    .extra
+                    .insert("closeWhenInactive".to_string(), json!(close));
+                changed = true;
+            }
+        });
+    changed
+}
+
+/// Cartão do slideshow: pasta, tempo por slide, ordem aleatória e loop.
+fn show_slideshow_props(
+    ui: &mut Ui,
+    it: &mut SceneItem,
+    prism: &egui_prismglass::PrismTheme,
+) -> bool {
+    let mut changed = false;
+    GlassCard::new()
+        .elevation(GlassElevation::Subtle)
+        .padding(Margin::same(10))
+        .fill_width(true)
+        .show(ui, |ui| {
+            theme::section_heading(ui, tr("SLIDESHOW DE IMAGENS"), prism);
+            ui.add_space(6.0);
+            let folder = it
+                .settings
+                .path
+                .clone()
+                .unwrap_or_else(|| tr("Nenhuma pasta").to_string());
+            ui.label(
+                RichText::new(truncate(&folder, 40))
+                    .size(11.0)
+                    .color(prism.palette.text_secondary),
+            );
+            ui.add_space(6.0);
+            if theme::button(
+                ui,
+                tr("Trocar pasta…"),
+                BtnOpts::new(Btn::Secondary)
+                    .icon(Icon::Folder)
+                    .small()
+                    .min_width(ui.available_width()),
+            )
+            .clicked()
+            {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    it.settings.path = Some(dir.to_string_lossy().to_string());
+                    changed = true;
+                }
+            }
+            ui.add_space(6.0);
+            let mut secs = it
+                .settings
+                .extra
+                .get("slideDurationMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(5000)
+                .div_ceil(1000)
+                .clamp(1, 600);
+            ui.horizontal(|ui| {
+                ui.label(tr("Tempo por slide:"));
+                if ui
+                    .add(egui::DragValue::new(&mut secs).range(1..=600).suffix(" s"))
+                    .changed()
+                {
+                    it.settings
+                        .extra
+                        .insert("slideDurationMs".to_string(), json!(secs * 1000));
+                    changed = true;
+                }
+            });
+            ui.add_space(4.0);
+            let mut loop_on = extra_bool_of(it, "loop", true);
+            if ui
+                .add(GlassToggle::new(&mut loop_on).label(tr("Repetir (loop)")))
+                .changed()
+            {
+                it.settings.extra.insert("loop".to_string(), json!(loop_on));
+                changed = true;
+            }
+            ui.add_space(4.0);
+            let mut random = extra_bool_of(it, "random", false);
+            if ui
+                .add(GlassToggle::new(&mut random).label(tr("Ordem aleatória")))
+                .changed()
+            {
+                it.settings
+                    .extra
+                    .insert("random".to_string(), json!(random));
+                changed = true;
+            }
+        });
+    changed
+}
+
+/// Cartão do texto: "Ler de arquivo" faz o texto acompanhar um arquivo (ex.: "tocando agora").
+fn show_text_file_props(
+    ui: &mut Ui,
+    it: &mut SceneItem,
+    prism: &egui_prismglass::PrismTheme,
+) -> bool {
+    let mut changed = false;
+    GlassCard::new()
+        .elevation(GlassElevation::Subtle)
+        .padding(Margin::same(10))
+        .fill_width(true)
+        .show(ui, |ui| {
+            theme::section_heading(ui, tr("TEXTO"), prism);
+            ui.add_space(6.0);
+            let current = it
+                .settings
+                .extra
+                .get("textFile")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+            match &current {
+                Some(path) => {
+                    ui.label(
+                        RichText::new(format!(
+                            "{}: {}",
+                            tr("Lendo de"),
+                            truncate(&file_name_of(path), 28)
+                        ))
+                        .size(11.0)
+                        .color(prism.palette.text_secondary),
+                    );
+                }
+                None => {
+                    ui.label(
+                        RichText::new(tr("Texto fixo (digitado na fonte)"))
+                            .size(11.0)
+                            .color(prism.palette.text_secondary),
+                    );
+                }
+            }
+            ui.add_space(6.0);
+            if theme::button(
+                ui,
+                tr("Ler de arquivo…"),
+                BtnOpts::new(Btn::Secondary)
+                    .icon(Icon::Text)
+                    .small()
+                    .min_width(ui.available_width()),
+            )
+            .clicked()
+            {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter(tr("Texto"), &["txt", "md", "csv", "log"])
+                    .pick_file()
+                {
+                    it.settings
+                        .extra
+                        .insert("textFile".to_string(), json!(p.to_string_lossy()));
+                    changed = true;
+                }
+            }
+            if current.is_some() {
+                ui.add_space(4.0);
+                if theme::button(
+                    ui,
+                    tr("Usar texto fixo"),
+                    BtnOpts::new(Btn::Ghost)
+                        .small()
+                        .min_width(ui.available_width()),
+                )
+                .clicked()
+                {
+                    it.settings.extra.remove("textFile");
+                    changed = true;
+                }
+            }
+        });
+    changed
 }
 
 // ------------------------------------------------------------------ Sidebar Direita: Multichat

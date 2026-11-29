@@ -41,6 +41,7 @@ pub mod gpu_capture;
 pub mod gpu_compositor;
 pub mod hotkeys;
 pub mod kit;
+pub mod media_source;
 pub mod multichat;
 pub mod multistream;
 pub mod native_capture;

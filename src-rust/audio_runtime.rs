@@ -1618,6 +1618,10 @@ impl AudioRuntime {
                         },
                     );
                 }
+                AudioChannelKind::Media => {
+                    // Alimentado pelo `MediaRuntime` (decodificação do arquivo), sem worker próprio.
+                    update_channel_status(&self.mixer, &self.status_cb, &ch.id, "ok", None);
+                }
                 AudioChannelKind::PartyVoice => {
                     let st = if settings.party_voice_enabled {
                         "ok"

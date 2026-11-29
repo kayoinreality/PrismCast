@@ -1136,7 +1136,7 @@ impl AudioMixerEngine {
             };
             if matches!(
                 strip.config.kind,
-                AudioChannelKind::Desktop | AudioChannelKind::App
+                AudioChannelKind::Desktop | AudioChannelKind::App | AudioChannelKind::Media
             ) {
                 strip.process_quantum(
                     &self.duck_triggers,
