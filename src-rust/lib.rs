@@ -35,6 +35,7 @@ pub mod auth_twitch;
 pub mod capture;
 pub mod compositor;
 pub mod discovery;
+pub mod encoder;
 pub mod firewall;
 pub mod gpu_capture;
 pub mod gpu_compositor;

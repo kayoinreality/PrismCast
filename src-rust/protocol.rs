@@ -1852,11 +1852,141 @@ pub enum RecordingFormat {
     Webm,
 }
 
+/// Encoder de vídeo escolhido pelo usuário (`Auto` = melhor disponível detectado no FFmpeg).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum EncoderKind {
+    #[default]
+    Auto,
+    X264,
+    OpenH264,
+    Nvenc,
+    Qsv,
+    Amf,
+    Vaapi,
+    VideoToolbox,
+}
+
+/// Codec de vídeo da saída.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum EncoderCodec {
+    #[default]
+    H264,
+    Hevc,
+    Av1,
+}
+
+/// Controle de taxa: bitrate constante, variável (com pico) ou qualidade constante.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum RateControl {
+    #[default]
+    Cbr,
+    Vbr,
+    Cqp,
+}
+
+/// Compromisso velocidade × qualidade, mapeado para o preset de cada encoder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum EncoderPreset {
+    Quality,
+    #[default]
+    Balanced,
+    Performance,
+}
+
+/// Perfil H.264/HEVC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum EncoderProfile {
+    Baseline,
+    Main,
+    #[default]
+    High,
+}
+
+/// Ajustes completos de um encoder (equivalente ao modo Avançado de Saída do OBS).
+/// Na transmissão o bitrate efetivo vem do grupo/ABR; `bitrate_kbps` vale para a gravação.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EncoderSettings {
+    pub kind: EncoderKind,
+    pub codec: EncoderCodec,
+    pub rate_control: RateControl,
+    pub bitrate_kbps: u32,
+    /// Pico do VBR.
+    pub max_bitrate_kbps: u32,
+    /// Qualidade do CQP/CRF (menor = melhor).
+    pub cq: u32,
+    pub keyint_sec: u32,
+    pub preset: EncoderPreset,
+    pub profile: EncoderProfile,
+    pub bframes: u32,
+    pub audio_bitrate_kbps: u32,
+}
+
+impl Default for EncoderSettings {
+    fn default() -> Self {
+        Self {
+            kind: EncoderKind::Auto,
+            codec: EncoderCodec::H264,
+            rate_control: RateControl::Cbr,
+            bitrate_kbps: 6000,
+            max_bitrate_kbps: 9000,
+            cq: 20,
+            keyint_sec: 2,
+            preset: EncoderPreset::Balanced,
+            profile: EncoderProfile::High,
+            bframes: 2,
+            audio_bitrate_kbps: 160,
+        }
+    }
+}
+
+impl EncoderSettings {
+    /// Padrão de gravação: qualidade constante, sem limite de bitrate de rede.
+    pub fn recording_default() -> Self {
+        Self {
+            rate_control: RateControl::Cqp,
+            cq: 20,
+            bitrate_kbps: 40_000,
+            max_bitrate_kbps: 60_000,
+            preset: EncoderPreset::Quality,
+            audio_bitrate_kbps: 192,
+            ..Self::default()
+        }
+    }
+
+    pub fn normalize(&mut self) {
+        self.bitrate_kbps = self.bitrate_kbps.clamp(500, 150_000);
+        self.max_bitrate_kbps = self.max_bitrate_kbps.clamp(self.bitrate_kbps, 200_000);
+        self.cq = self.cq.clamp(0, 51);
+        self.keyint_sec = self.keyint_sec.clamp(1, 10);
+        self.bframes = self.bframes.min(4);
+        self.audio_bitrate_kbps = self.audio_bitrate_kbps.clamp(64, 320);
+    }
+}
+
 /// Ajustes de gravação local (Fase 0/1 do plano de paridade com o OBS).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RecordingSettings {
     pub format: RecordingFormat,
+    /// `true` = grava com o mesmo encoder da transmissão (como o modo Simples do OBS).
+    pub use_stream_encoder: bool,
+    pub encoder: EncoderSettings,
+}
+
+impl Default for RecordingSettings {
+    fn default() -> Self {
+        Self {
+            format: RecordingFormat::Mp4,
+            use_stream_encoder: false,
+            encoder: EncoderSettings::recording_default(),
+        }
+    }
 }
 
 /// Modo Ao Vivo: foco em troca de cena + chat enquanto a live está no ar.
@@ -1912,6 +2042,8 @@ pub struct AppSettings {
     pub onboarding_completed: bool,
     pub recording: RecordingSettings,
     pub live_mode: LiveModeSettings,
+    /// Encoder da transmissão (codec, controle de taxa, preset, keyframe, perfil, B-frames).
+    pub stream_encoder: EncoderSettings,
 }
 
 impl Default for AppSettings {
@@ -1951,6 +2083,7 @@ impl Default for AppSettings {
             onboarding_completed: false,
             recording: RecordingSettings::default(),
             live_mode: LiveModeSettings::default(),
+            stream_encoder: EncoderSettings::default(),
         }
     }
 }
@@ -1972,6 +2105,8 @@ impl AppSettings {
         self.virtual_camera.normalize();
         self.external_control.normalize();
         self.ui_appearance.normalize();
+        self.stream_encoder.normalize();
+        self.recording.encoder.normalize();
         for dest in &mut self.destinations {
             dest.normalize();
         }
