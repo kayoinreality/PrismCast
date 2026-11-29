@@ -717,6 +717,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 ui.add_space(14.0);
 
                 super::settings_output::show_output_settings(app, ui);
+                super::settings_network::show_network_settings(app, ui);
 
                 // 0. Aparência: galeria de temas Prism / clássicos, cor de destaque e material
                 GlassCard::new()

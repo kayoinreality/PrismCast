@@ -1977,6 +1977,12 @@ pub struct RecordingSettings {
     /// `true` = grava com o mesmo encoder da transmissão (como o modo Simples do OBS).
     pub use_stream_encoder: bool,
     pub encoder: EncoderSettings,
+    /// Padrão do nome do arquivo (strftime: `%Y`, `%m`, `%d`, `%H`, `%M`, `%S`), sem extensão.
+    pub filename_pattern: String,
+    /// Divide a gravação a cada N minutos (0 = não divide).
+    pub split_minutes: u32,
+    /// Divide a gravação a cada N MB (0 = não divide).
+    pub split_mb: u32,
 }
 
 impl Default for RecordingSettings {
@@ -1985,7 +1991,42 @@ impl Default for RecordingSettings {
             format: RecordingFormat::Mp4,
             use_stream_encoder: false,
             encoder: EncoderSettings::recording_default(),
+            filename_pattern: "PrismCast_%Y-%m-%d_%H-%M-%S".to_string(),
+            split_minutes: 0,
+            split_mb: 0,
         }
+    }
+}
+
+/// Rede da transmissão: reconexão automática e atraso (equivalente a Avançado → Rede/Atraso do OBS).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NetworkSettings {
+    pub reconnect_enabled: bool,
+    /// Espera entre tentativas, em segundos.
+    pub reconnect_delay_sec: u32,
+    /// Máximo de tentativas antes de desistir (0 = sem limite).
+    pub reconnect_max_retries: u32,
+    /// Atraso proposital da transmissão, em segundos (0 = ao vivo de verdade).
+    pub stream_delay_sec: u32,
+}
+
+impl Default for NetworkSettings {
+    fn default() -> Self {
+        Self {
+            reconnect_enabled: true,
+            reconnect_delay_sec: 10,
+            reconnect_max_retries: 20,
+            stream_delay_sec: 0,
+        }
+    }
+}
+
+impl NetworkSettings {
+    pub fn normalize(&mut self) {
+        self.reconnect_delay_sec = self.reconnect_delay_sec.clamp(1, 120);
+        self.reconnect_max_retries = self.reconnect_max_retries.min(1000);
+        self.stream_delay_sec = self.stream_delay_sec.min(1800);
     }
 }
 
@@ -2044,6 +2085,7 @@ pub struct AppSettings {
     pub live_mode: LiveModeSettings,
     /// Encoder da transmissão (codec, controle de taxa, preset, keyframe, perfil, B-frames).
     pub stream_encoder: EncoderSettings,
+    pub network: NetworkSettings,
 }
 
 impl Default for AppSettings {
@@ -2084,6 +2126,7 @@ impl Default for AppSettings {
             recording: RecordingSettings::default(),
             live_mode: LiveModeSettings::default(),
             stream_encoder: EncoderSettings::default(),
+            network: NetworkSettings::default(),
         }
     }
 }
@@ -2107,6 +2150,7 @@ impl AppSettings {
         self.ui_appearance.normalize();
         self.stream_encoder.normalize();
         self.recording.encoder.normalize();
+        self.network.normalize();
         for dest in &mut self.destinations {
             dest.normalize();
         }
