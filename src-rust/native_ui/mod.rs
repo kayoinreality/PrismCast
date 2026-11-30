@@ -191,6 +191,14 @@ pub struct PrismCastNativeApp {
     pub chat_input: String,
     /// Chat em janela própria pedido pelo usuário (a janela em si chega na fase 3).
     pub chat_detached: bool,
+    /// Pré-voo antes de transmitir (popover ancorado no botão Transmitir).
+    pub preflight: panels::PreflightState,
+    /// Retângulo do botão Transmitir no último quadro (âncora do pré-voo).
+    pub go_live_anchor: Option<egui::Rect>,
+    /// Diálogo "Encerrar a transmissão?" aberto.
+    pub end_live_confirm_open: bool,
+    /// `PRISMCAST_DEBUG_OPEN` já aplicado (abre um popup no primeiro quadro, para capturas).
+    debug_open_applied: bool,
     pub twitch_caps: TwitchCapabilities,
     pub twitch_login: TwitchLoginState,
     pub loaded_kit: Option<KitInfo>,
@@ -403,6 +411,10 @@ impl PrismCastNativeApp {
             chat_messages: Vec::new(),
             chat_input: String::new(),
             chat_detached: false,
+            preflight: panels::PreflightState::default(),
+            go_live_anchor: None,
+            end_live_confirm_open: false,
+            debug_open_applied: false,
             twitch_caps: TwitchCapabilities::default(),
             twitch_login: TwitchLoginState::Idle,
             loaded_kit: None,
@@ -1128,7 +1140,13 @@ impl PrismCastNativeApp {
                 self.active_tab = NavTab::Studio;
                 self.add_simple_source(t);
             }
-            A::ToggleLive => self.toggle_live(),
+            A::ToggleLive => {
+                if self.multistream.active {
+                    self.request_end_live();
+                } else {
+                    self.request_go_live();
+                }
+            }
             A::ToggleRecording => self.toggle_recording(),
             A::SaveReplay => self.save_replay(),
             A::ToggleStudioMode => {
@@ -1291,6 +1309,26 @@ impl PrismCastNativeApp {
         });
     }
 
+    /// Intenção "Transmitir" (botão e paleta): com o pré-voo ligado, abre o popover; senão inicia.
+    pub fn request_go_live(&mut self) {
+        if self.multistream.active {
+            self.request_end_live();
+            return;
+        }
+        if self.settings.ui_appearance.skip_preflight {
+            self.toggle_live();
+        } else if !self.preflight.open {
+            self.preflight.open_now();
+        }
+    }
+
+    /// Intenção "Encerrar" (botão e paleta): pede confirmação antes de parar a transmissão.
+    pub fn request_end_live(&mut self) {
+        if self.multistream.active {
+            self.end_live_confirm_open = true;
+        }
+    }
+
     pub fn toggle_live(&mut self) {
         let engine = self.engine.clone();
         let tx = self.bg_tx.clone();
@@ -1382,6 +1420,73 @@ impl PrismCastNativeApp {
                 });
             }
         });
+    }
+
+    /// Abre o modal "Adicionar fonte" na categoria indicada (botões "+" e a paleta).
+    pub fn open_add_source(&mut self, category: picker::AddCategory) {
+        let plugins = panels::settings_plugins::plugin_source_choices(self);
+        self.picker.open_add(category, plugins);
+    }
+
+    /// Cria a fonte escolhida num cartão do modal (fontes simples e de plugin).
+    pub fn apply_simple_choice(&mut self, choice: picker::SimpleChoice) {
+        self.active_tab = NavTab::Studio;
+        match choice {
+            picker::SimpleChoice::Source(t) => self.add_simple_source(t),
+            picker::SimpleChoice::Plugin(pc) => {
+                panels::settings_plugins::apply_plugin_source(self, &pc);
+            }
+        }
+    }
+
+    /// Depuração de capturas: finge uma transmissão ativa com três destinos (só em memória).
+    fn debug_force_live(&mut self) {
+        self.multistream.active = true;
+        self.multistream.destinations = (0..3)
+            .map(|i| crate::protocol::DestinationStatus {
+                id: format!("debug-{i}"),
+                state: "live".into(),
+                uptime_sec: 5_047,
+                ..Default::default()
+            })
+            .collect();
+    }
+
+    /// Depuração de capturas (`PRISMCAST_DEBUG_OPEN`): abre um popup logo no primeiro quadro.
+    /// Valores: `palette`, `addsource[:categoria]`, `preflight`, `endconfirm`, `toast`.
+    fn apply_debug_open(&mut self) {
+        let Ok(spec) = std::env::var("PRISMCAST_DEBUG_OPEN") else {
+            return;
+        };
+        let (what, arg) = spec.split_once(':').unwrap_or((spec.as_str(), ""));
+        match what {
+            "palette" => {
+                let cmds = self.palette_commands();
+                self.palette.open_with(cmds);
+            }
+            "addsource" => {
+                let cat = picker::AddCategory::ALL
+                    .into_iter()
+                    .find(|c| c.debug_key() == arg)
+                    .unwrap_or(picker::AddCategory::Window);
+                self.open_add_source(cat);
+            }
+            "toast" => self.notify(tr("Gravação salva."), false),
+            "preflight" => {
+                // Só em memória (não persiste): liga os dois primeiros destinos com chave.
+                for d in self.settings.destinations.iter_mut().take(2) {
+                    d.enabled = true;
+                    d.has_key = true;
+                }
+                self.preflight.open_now();
+                self.preflight.hold_for_capture();
+            }
+            "endconfirm" => {
+                self.debug_force_live();
+                self.end_live_confirm_open = true;
+            }
+            _ => {}
+        }
     }
 
     pub fn apply_picker_selection(&mut self, sel: PickerSelection) {
@@ -2604,6 +2709,17 @@ impl eframe::App for PrismCastNativeApp {
         self.upload_live_previews(&ctx);
         self.tick_hotkey_holds(&ctx);
         self.handle_global_shortcuts(&ctx);
+        // Depuração: espera 2 s e reaplica o estado falso de transmissão a cada quadro, porque a
+        // leitura do motor sobrescreve o estado vivo (só com PRISMCAST_DEBUG_OPEN=endconfirm).
+        if !self.debug_open_applied && self.start_instant.elapsed() > Duration::from_secs(2) {
+            self.debug_open_applied = true;
+            self.apply_debug_open();
+        }
+        if self.debug_open_applied
+            && std::env::var("PRISMCAST_DEBUG_OPEN").as_deref() == Ok("endconfirm")
+        {
+            self.debug_force_live();
+        }
 
         // Os status chegam por eventos do AppEngine (multistream/recorder/vcam/controle externo/GPU);
         // a consulta completa fica só como rede de segurança.
@@ -2656,10 +2772,17 @@ impl eframe::App for PrismCastNativeApp {
             self.apply_palette_action(action);
         }
 
-        // Modal nativo de seleção de telas/janelas com miniaturas reais
-        if let Some(sel) = self.picker.show(&ctx) {
-            self.apply_picker_selection(sel);
+        // Modal "Adicionar fonte": capturas nativas com miniaturas reais e cartões de fontes simples
+        if let Some(outcome) = self.picker.show(&ctx) {
+            match outcome {
+                picker::PickerOutcome::Capture(sel) => self.apply_picker_selection(sel),
+                picker::PickerOutcome::Simple(choice) => self.apply_simple_choice(choice),
+            }
         }
+
+        // Pré-voo (popover ancorado em Transmitir) e confirmação de encerramento
+        panels::show_preflight(self, &ctx);
+        panels::show_end_live_confirm(self, &ctx);
 
         // Modal de confirmação de saída durante live/gravação
         if self.confirm_quit_open {

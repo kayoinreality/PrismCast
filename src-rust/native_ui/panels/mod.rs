@@ -20,6 +20,7 @@ mod inspector;
 mod log_viewer;
 mod obs_import;
 mod onboarding;
+mod preflight;
 pub(crate) mod profiles_menu;
 pub(crate) mod projectors;
 mod screens;
@@ -36,7 +37,8 @@ mod studio;
 pub(crate) use audio_advanced::show_audio_advanced_window;
 pub(crate) use autoconfig::{show_autoconfig_wizard, AutoconfigUi};
 pub(crate) use chrome::{
-    show_confirm_quit_modal, show_nav_rail, show_status_bar, show_toast_overlay, show_top_bar,
+    show_confirm_quit_modal, show_end_live_confirm, show_nav_rail, show_status_bar,
+    show_toast_overlay, show_top_bar,
 };
 #[allow(unused_imports)]
 use docks::*;
@@ -45,6 +47,7 @@ use inspector::*;
 pub(crate) use log_viewer::{show_log_viewer, LogViewerState};
 pub(crate) use obs_import::{show_obs_import_card, show_obs_import_window, ObsImportState};
 pub(crate) use onboarding::show_onboarding;
+pub(crate) use preflight::{show_preflight, PreflightState};
 pub(crate) use profiles_menu::show_profile_windows;
 pub(crate) use projectors::show_projectors;
 pub(crate) use screens::{

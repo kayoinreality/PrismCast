@@ -334,7 +334,7 @@ fn show_bar_actions(app: &mut PrismCastNativeApp, ui: &mut Ui, compact: bool, pr
         // CTA de encerrar: borda espectral animada (estática com "Reduzir movimento").
         let cta = theme::spectrum_button(ui, tr("Encerrar"), BAR_CTRL_H, !reduce);
         if cta.clicked() {
-            app.toggle_live();
+            app.request_end_live();
         }
     } else {
         let cta = theme::button(
@@ -344,8 +344,9 @@ fn show_bar_actions(app: &mut PrismCastNativeApp, ui: &mut Ui, compact: bool, pr
                 .icon(Icon::Broadcast)
                 .height(BAR_CTRL_H),
         );
+        app.go_live_anchor = Some(cta.rect);
         if cta.clicked() {
-            app.toggle_live();
+            app.request_go_live();
         }
         // Transição do CTA: brilho pulsante + flash da cor nova que se dissolve.
         let now = std::time::Instant::now();
@@ -789,6 +790,95 @@ pub(crate) fn show_nav_rail(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 }
 
 // ------------------------------------------------------------------ Modais Auxiliares
+
+/// Diálogo "Encerrar a transmissão?" (SPEC §3.6): 420 px, tempo no ar e destinos. Esc cancela;
+/// Enter não confirma. O botão Encerrar é destrutivo e fica à direita.
+pub(crate) fn show_end_live_confirm(app: &mut PrismCastNativeApp, ctx: &Context) {
+    if !app.end_live_confirm_open {
+        return;
+    }
+    if !app.multistream.active {
+        app.end_live_confirm_open = false;
+        return;
+    }
+    let p = theme::palette(ctx);
+    let screen = ctx.content_rect();
+    let fade =
+        crate::native_ui::motion::fade_scale_in(ctx, egui::Id::NULL.with("end_live_fade"), true);
+    let scrim_clicked = theme::glass_modal_scrim(ctx, "end_live");
+    let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let mut cancel = esc || scrim_clicked;
+    let mut stop = false;
+
+    let elapsed = live_uptime(app).unwrap_or(0);
+    let n = app.multistream.destinations.len();
+    let recording = app.recorder.recording;
+    let template = match (n == 1, recording) {
+        (true, true) => {
+            tr("Você está ao vivo há {t} em 1 destino. A gravação continua até você pará-la.")
+        }
+        (false, true) => {
+            tr("Você está ao vivo há {t} em {n} destinos. A gravação continua até você pará-la.")
+        }
+        (true, false) => tr("Você está ao vivo há {t} em 1 destino."),
+        (false, false) => tr("Você está ao vivo há {t} em {n} destinos."),
+    };
+    let body = template
+        .replace("{t}", &theme::format_hms(elapsed))
+        .replace("{n}", &n.to_string());
+
+    egui::Area::new(egui::Id::NULL.with("end_live_confirm"))
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            ui.set_opacity(fade);
+            ui.set_width(420.0_f32.min(screen.width() * 0.92));
+            theme::glass_frame_show(ui, theme::GlassKind::Modal, Margin::same(22), |ui| {
+                ui.set_width(420.0_f32.min(screen.width() * 0.92) - 44.0);
+                ui.label(theme::text(
+                    ui,
+                    tr("Encerrar a transmissão?"),
+                    16.0,
+                    egui_prismglass::FontWeight::Semibold,
+                    p.fg,
+                ));
+                ui.add_space(8.0);
+                ui.label(theme::text(
+                    ui,
+                    &body,
+                    13.0,
+                    egui_prismglass::FontWeight::Regular,
+                    p.fg_2,
+                ));
+                ui.add_space(18.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::button(ui, tr("Encerrar"), BtnOpts::new(Btn::Danger).small())
+                            .clicked()
+                        {
+                            stop = true;
+                        }
+                        if theme::button(
+                            ui,
+                            tr("Continuar ao vivo"),
+                            BtnOpts::new(Btn::Secondary).small(),
+                        )
+                        .clicked()
+                        {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+        });
+
+    if stop {
+        app.end_live_confirm_open = false;
+        app.toggle_live();
+    } else if cancel {
+        app.end_live_confirm_open = false;
+    }
+}
 
 pub(crate) fn show_confirm_quit_modal(app: &mut PrismCastNativeApp, ctx: &Context) {
     let prism = ctx.prism_theme();

@@ -3,6 +3,7 @@
 #[allow(unused_imports)]
 use super::*;
 use crate::native_ui::layout::{self, DockAction, DockArea, DockDrag};
+use crate::native_ui::picker::AddCategory;
 use crate::native_ui::GroupAction;
 use crate::protocol::{DockId, SceneGroup};
 use egui::{Color32, Sense};
@@ -618,7 +619,7 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         .unwrap_or_default();
     let pal = theme::pal(ui);
 
-    let mut open_add_menu = None;
+    let mut open_add_modal = false;
     theme::dock_header(
         ui,
         &format!("{} · {}", tr("Fontes"), scene_name),
@@ -626,15 +627,13 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         &prism,
         |ui| {
             dock_actions(app, ui, DockId::Sources);
-            let r = theme::icon_button(ui, Icon::Plus, tr("Adicionar fonte"));
-            open_add_menu = Some(r);
+            if theme::icon_button(ui, Icon::Plus, tr("Adicionar fonte")).clicked() {
+                open_add_modal = true;
+            }
         },
     );
-    if let Some(r) = open_add_menu {
-        theme::show_glass_popup(&r, |ui| {
-            ui.set_min_width(190.0);
-            add_source_menu(app, ui);
-        });
+    if open_add_modal {
+        app.open_add_source(AddCategory::Window);
     }
 
     let (items_snapshot, groups): (Vec<SceneItem>, Vec<SceneGroup>) = app
@@ -1170,70 +1169,15 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             tr("Adicionar fonte"),
             BtnOpts::new(Btn::Secondary).icon(Icon::Plus).small(),
         );
-        theme::show_glass_popup(&add, |ui| {
-            ui.set_min_width(190.0);
-            add_source_menu(app, ui);
-        });
+        if add.clicked() {
+            app.open_add_source(AddCategory::Window);
+        }
         theme::hairline(ui, &prism);
     });
 }
 
 pub(crate) fn menu_entry(ui: &mut Ui, ic: Icon, label: &str) -> bool {
     theme::menu_item(ui, theme::MenuItem::new(label).icon(ic)).clicked()
-}
-
-pub(crate) fn add_source_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
-    let mut close = false;
-    if menu_entry(ui, Icon::Monitor, tr("Captura de tela")) {
-        app.picker
-            .open(PickerPurpose::AddNewSource, SourceKind::Screen, None);
-        close = true;
-    }
-    if menu_entry(ui, Icon::Window, tr("Captura de janela")) {
-        app.picker
-            .open(PickerPurpose::AddNewSource, SourceKind::Window, None);
-        close = true;
-    }
-    if menu_entry(ui, Icon::Image, tr("Imagem (PNG / JPG / WebP)")) {
-        app.add_simple_source(SourceType::ImageSource);
-        close = true;
-    }
-    if menu_entry(ui, Icon::Swatch, tr("Cor sólida")) {
-        app.add_simple_source(SourceType::ColorSource);
-        close = true;
-    }
-    if menu_entry(ui, Icon::Text, tr("Texto")) {
-        app.add_simple_source(SourceType::TextSource);
-        close = true;
-    }
-    super::settings_plugins::plugin_source_menu(app, ui);
-    if menu_entry(ui, Icon::Globe, tr("Widget HTML / URL")) {
-        app.add_simple_source(SourceType::BrowserSource);
-        close = true;
-    }
-    if menu_entry(ui, Icon::Camera, tr("Câmera")) {
-        app.add_simple_source(SourceType::CameraInput);
-        close = true;
-    }
-    if menu_entry(ui, Icon::Replay, tr("Arquivo de mídia")) {
-        app.add_simple_source(SourceType::MediaSource);
-        close = true;
-    }
-    if menu_entry(ui, Icon::Network, tr("Fonte NDI")) {
-        app.add_simple_source(SourceType::NdiSource);
-        close = true;
-    }
-    if menu_entry(ui, Icon::Columns, tr("Slideshow de imagens")) {
-        app.add_simple_source(SourceType::ImageSlideshow);
-        close = true;
-    }
-    if menu_entry(ui, Icon::Layers, tr("Cena")) {
-        app.add_simple_source(SourceType::SceneSource);
-        close = true;
-    }
-    if close {
-        ui.close();
-    }
 }
 
 // ------------------------------------------------------------------ Dock: Mixer de Áudio

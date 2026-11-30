@@ -685,9 +685,11 @@ pub(crate) fn plugin_filter_menu(
     action
 }
 
-/// Entradas de fontes de plugin para o menu "Adicionar fonte" (`docks.rs`).
-pub(crate) fn plugin_source_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
-    let entries: Vec<(String, String, String)> = plugins::host()
+/// Fontes de plugin ativas, oferecidas na categoria "Widget do kit" do modal "Adicionar fonte".
+pub(crate) fn plugin_source_choices(
+    app: &PrismCastNativeApp,
+) -> Vec<crate::native_ui::picker::PluginChoice> {
+    plugins::host()
         .views(&app.settings.plugins.plugins)
         .into_iter()
         .filter(|v| v.status == "ativo")
@@ -697,24 +699,32 @@ pub(crate) fn plugin_source_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             v.provides
                 .sources
                 .into_iter()
-                .map(move |d| (id.clone(), d.kind.clone(), format!("{name} · {}", d.name)))
+                .map(move |d| crate::native_ui::picker::PluginChoice {
+                    plugin_id: id.clone(),
+                    kind: d.kind.clone(),
+                    label: format!("{name} · {}", d.name),
+                })
                 .collect::<Vec<_>>()
         })
-        .collect();
-    for (plugin_id, kind, label) in entries {
-        if super::docks::menu_entry(ui, Icon::Bolt, &label) {
-            app.add_simple_source(SourceType::PluginSource);
-            // O item recém-criado é o último da cena em edição.
-            if let Some(sc) = app.editing_scene_mut() {
-                if let Some(it) = sc.items.last_mut() {
-                    it.settings
-                        .extra
-                        .insert("pluginId".into(), json!(plugin_id));
-                    it.settings.extra.insert("sourceKind".into(), json!(kind));
-                    it.name = label.clone();
-                }
-            }
-            ui.close();
+        .collect()
+}
+
+/// Cria a fonte de plugin escolhida no modal e grava o plugin e o tipo de fonte no item.
+pub(crate) fn apply_plugin_source(
+    app: &mut PrismCastNativeApp,
+    choice: &crate::native_ui::picker::PluginChoice,
+) {
+    app.add_simple_source(SourceType::PluginSource);
+    // O item recém-criado é o último da cena em edição.
+    if let Some(sc) = app.editing_scene_mut() {
+        if let Some(it) = sc.items.last_mut() {
+            it.settings
+                .extra
+                .insert("pluginId".into(), json!(choice.plugin_id));
+            it.settings
+                .extra
+                .insert("sourceKind".into(), json!(choice.kind));
+            it.name = choice.label.clone();
         }
     }
 }

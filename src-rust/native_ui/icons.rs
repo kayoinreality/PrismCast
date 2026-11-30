@@ -27,6 +27,8 @@ pub enum Icon {
     Plus,
     Close,
     Check,
+    /// Atenção: triângulo com exclamação (avisos e destinos que ficam de fora).
+    Warn,
     Volume,
     VolumeMute,
     Sliders,
@@ -185,6 +187,11 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             seg(p(0.58, -0.58), p(-0.58, 0.58));
         }
         Icon::Check => line(vec![p(-0.7, 0.05), p(-0.2, 0.55), p(0.72, -0.5)]),
+        Icon::Warn => {
+            closed(vec![p(0.0, -0.85), p(0.92, 0.72), p(-0.92, 0.72)]);
+            seg(p(0.0, -0.3), p(0.0, 0.22));
+            painter.circle_filled(p(0.0, 0.5), u * 0.1, color);
+        }
         Icon::Volume | Icon::VolumeMute => {
             closed(vec![
                 p(-0.9, -0.3),
