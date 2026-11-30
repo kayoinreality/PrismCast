@@ -868,6 +868,13 @@ pub const EN: &[(&str, &str)] = &[
     ("Nenhum plugin com filtros de áudio ativo.", "No active plugin with audio filters."),
     ("Filtro indisponível (plugin desativado ou removido)", "Filter unavailable (plugin disabled or removed)"),
     ("Parâmetros", "Parameters"),
+    // Barra superior responsiva (A5 + D1 + B2 + B6)
+    ("Menu", "Menu"),
+    (
+        "Editar, projetores, perfil, coleção de cenas e painéis",
+        "Edit, projectors, profile, scene collection and panels",
+    ),
+    ("Mais opções", "More options"),
 ];
 
 #[cfg(test)]

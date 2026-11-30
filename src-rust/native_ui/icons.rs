@@ -58,6 +58,10 @@ pub enum Icon {
     Folder,
     Search,
     Keyboard,
+    /// Três linhas horizontais (botão "☰ Menu").
+    Menu,
+    /// Três pontos (menu de overflow "⋯").
+    More,
 }
 
 /// Pinta `icon` centrado em `rect` com a cor `color`.
@@ -396,6 +400,16 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 p(-0.95, 0.8),
             ]);
         }
+        Icon::Menu => {
+            for y in [-0.6, 0.0, 0.6] {
+                seg(p(-0.8, y), p(0.8, y));
+            }
+        }
+        Icon::More => {
+            for x in [-0.65, 0.0, 0.65] {
+                painter.circle_filled(p(x, 0.0), u * 0.14, color);
+            }
+        }
     }
 }
 
@@ -466,6 +480,8 @@ mod tests {
             Icon::Folder,
             Icon::Search,
             Icon::Keyboard,
+            Icon::Menu,
+            Icon::More,
         ];
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter();
