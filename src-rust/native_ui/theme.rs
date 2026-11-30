@@ -2594,6 +2594,23 @@ mod tests {
     }
 
     #[test]
+    fn spectrum_helpers_emit_shapes_and_extreme_colors() {
+        // Começo e fim do espectro cíclico, e os extremos do medidor por nível.
+        assert_eq!(spectrum_cyclic(0.0), SPEC_RED);
+        assert_eq!(meter_color(0.0), SPEC_GREEN);
+        assert_eq!(meter_color(1.0), SPEC_RED);
+        let ctx = Context::default();
+        apply_prismcast_theme(&ctx, &UiAppearanceSettings::default());
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 2.0));
+            paint_spectrum_rect(ui.painter(), rect, 0.25);
+            paint_spectrum_stroke(ui.painter(), rect, 6.0, 0.5);
+        });
+        assert!(out.shapes.len() >= 2, "{}", out.shapes.len());
+        out.textures_delta.clear();
+    }
+
+    #[test]
     fn move_item_reorders_both_directions() {
         let mut v = vec!['a', 'b', 'c', 'd'];
         move_item(&mut v, 0, 2);
