@@ -868,6 +868,10 @@ pub const EN: &[(&str, &str)] = &[
     ("Nenhum plugin com filtros de áudio ativo.", "No active plugin with audio filters."),
     ("Filtro indisponível (plugin desativado ou removido)", "Filter unavailable (plugin disabled or removed)"),
     ("Parâmetros", "Parameters"),
+    // Inspetor: linhas que cabem em painel estreito
+    ("L", "W"),
+    ("A", "H"),
+    ("Capturar áudio da janela", "Capture window audio"),
 ];
 
 #[cfg(test)]
