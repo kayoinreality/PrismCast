@@ -1110,7 +1110,76 @@ pub fn empty_state(ui: &mut Ui, ic: Icon, title: &str, body: &str) {
     });
 }
 
-/// Cabeçalho de dock: eyebrow + contador opcional + ações alinhadas à direita.
+// ------------------------------------------------------------------ Ritmo de espaçamento
+
+/// Escala de espaçamento em px lógicos (múltiplos de 4). Use estas constantes em vez de números
+/// soltos para manter o ritmo vertical/horizontal consistente entre painéis.
+/// Espaço mínimo: respiro entre ícones de ação, entre linhas coladas.
+pub const SP_1: f32 = 4.0;
+/// Espaço pequeno: título → contador, ícone → rótulo, intervalo entre itens de lista.
+#[allow(dead_code)]
+pub const SP_2: f32 = 8.0;
+/// Espaço médio: padding interno de linhas e cartões compactos.
+#[allow(dead_code)]
+pub const SP_3: f32 = 12.0;
+/// Espaço padrão entre grupos de controles.
+#[allow(dead_code)]
+pub const SP_4: f32 = 16.0;
+/// Espaço grande: separação entre seções de um painel.
+#[allow(dead_code)]
+pub const SP_6: f32 = 24.0;
+/// Padding interno padrão de um dock (borda do painel → conteúdo).
+#[allow(dead_code)]
+pub const DOCK_PADDING: f32 = 10.0;
+
+/// Altura fixa do cabeçalho de dock (título + ações), independente do conteúdo.
+pub const DOCK_HEADER_H: f32 = 32.0;
+/// Lado mínimo do alvo de clique das ações do cabeçalho de dock.
+pub const DOCK_ACTION_MIN: f32 = 24.0;
+/// Margem entre o título do dock e o selo de contagem.
+const DOCK_COUNT_GAP: f32 = 6.0;
+
+/// Mede o texto do selo de contagem (algarismos tabulares 10.5 px).
+fn count_pill_galley(ui: &Ui, count: usize, theme: &PrismTheme) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(
+        count.to_string(),
+        num_font(ui, 10.5, FontWeight::Medium),
+        theme.palette.text_secondary,
+    )
+}
+
+/// Largura do selo de contagem: texto + padding horizontal de 6 px de cada lado.
+fn count_pill_width(galley: &egui::Galley) -> f32 {
+    galley.size().x + 12.0
+}
+
+/// Pinta o selo de contagem (fundo neutro sutil, raio cheio, padding 6×1) com a borda esquerda
+/// em `left`, centrado verticalmente em `center_y`.
+fn paint_count_pill(
+    ui: &Ui,
+    left: f32,
+    center_y: f32,
+    galley: std::sync::Arc<egui::Galley>,
+    theme: &PrismTheme,
+) {
+    let size = vec2(count_pill_width(&galley), galley.size().y + 2.0);
+    let rect = Rect::from_min_size(pos2(left, center_y - size.y * 0.5), size);
+    // Raio cheio: metade da altura.
+    let r = (size.y * 0.5).ceil().clamp(0.0, 255.0) as u8;
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(r), hover_fill(theme));
+    ui.painter().galley(
+        pos2(rect.left() + 6.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        theme.palette.text_secondary,
+    );
+}
+
+/// Cabeçalho de dock: eyebrow + selo de contagem opcional + ações alinhadas à direita.
+///
+/// Altura fixa de [`DOCK_HEADER_H`]. As ações têm prioridade de espaço (alvos de ≥ 24 px,
+/// espaçamento [`SP_1`]); o título encolhe com reticências quando a largura não basta, e o
+/// cabeçalho nunca exige mais do que a largura disponível.
 pub fn dock_header(
     ui: &mut Ui,
     title: &str,
@@ -1118,24 +1187,52 @@ pub fn dock_header(
     theme: &PrismTheme,
     actions: impl FnOnce(&mut Ui),
 ) {
-    ui.horizontal(|ui| {
-        ui.set_min_height(26.0);
-        section_heading(ui, title, theme);
-        if let Some(c) = count {
-            ui.label(num_text(
-                ui,
-                c.to_string(),
-                10.5,
-                FontWeight::Medium,
-                theme.palette.text_muted,
-            ));
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+    let full_w = ui.available_width();
+    ui.allocate_ui_with_layout(
+        vec2(full_w, DOCK_HEADER_H),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.set_height(DOCK_HEADER_H);
+            ui.spacing_mut().item_spacing.x = SP_1;
+            ui.spacing_mut().interact_size.y = DOCK_ACTION_MIN;
+            // 1) Ações primeiro (da direita para a esquerda): ficam com a largura de que precisam.
             actions(ui);
-        });
-    });
-    ui.add_space(4.0);
+
+            // 2) O título ocupa o que sobrou, com um respiro das ações.
+            let rem = (ui.available_width() - SP_1 * 2.0).max(0.0);
+            if rem <= 0.0 {
+                return;
+            }
+            let pill = count.map(|c| count_pill_galley(ui, c, theme));
+            let pill_w = pill.as_ref().map_or(0.0, |g| count_pill_width(g));
+            let gap = if pill.is_some() { DOCK_COUNT_GAP } else { 0.0 };
+            let title_max = (rem - pill_w - gap).max(0.0);
+
+            let mut job = eyebrow_job(ui, title, theme.palette.text_muted);
+            job.wrap = egui::text::TextWrapping {
+                max_width: title_max,
+                max_rows: 1,
+                break_anywhere: true,
+                overflow_character: Some('…'),
+            };
+            let galley = ui.painter().layout_job(job);
+
+            let (rect, resp) = ui.allocate_exact_size(vec2(rem, DOCK_HEADER_H), Sense::hover());
+            let cy = rect.center().y;
+            ui.painter().galley(
+                pos2(rect.left(), cy - galley.size().y * 0.5),
+                galley.clone(),
+                theme.palette.text_muted,
+            );
+            if galley.elided {
+                resp.on_hover_text(title);
+            }
+            if let Some(pg) = pill {
+                paint_count_pill(ui, rect.left() + galley.size().x + gap, cy, pg, theme);
+            }
+        },
+    );
+    ui.add_space(SP_1);
 }
 
 // ------------------------------------------------------------------ Componentes Broadcast
