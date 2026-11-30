@@ -868,6 +868,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Nenhum plugin com filtros de áudio ativo.", "No active plugin with audio filters."),
     ("Filtro indisponível (plugin desativado ou removido)", "Filter unavailable (plugin disabled or removed)"),
     ("Parâmetros", "Parameters"),
+    // A2 + D2 — cabeçalho do palco limpo
+    ("Transição", "Transition"),
 ];
 
 #[cfg(test)]

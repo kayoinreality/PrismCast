@@ -195,119 +195,85 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     egui::CentralPanel::default()
         .frame(Frame::NONE.inner_margin(Margin::symmetric(6, 4)))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.set_min_height(30.0);
-                let scene_name = app
-                    .editing_scene()
-                    .map(|s| s.name.clone())
-                    .unwrap_or_else(|| tr("Cena principal").into());
-                let studio_mode = app.settings.scenes.studio_mode;
-                theme::chip(
-                    ui,
+            // Cabeçalho do palco: altura fixa de 32 px e nunca mais largo que o painel central.
+            // O nome da cena já aparece no breadcrumb da barra superior; Desfazer vive no menu Editar.
+            let studio_mode = app.settings.scenes.studio_mode;
+            let header_w = ui.available_width();
+            ui.allocate_ui_with_layout(
+                Vec2::new(header_w, 32.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_max_width(header_w);
+                    ui.set_min_height(32.0);
+                    ui.set_max_height(32.0);
+                    ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
                     if studio_mode {
-                        tr("Prévia")
-                    } else {
-                        tr("Cena")
-                    },
-                    if studio_mode {
-                        theme::SPEC_TEAL
-                    } else {
-                        prism.palette.text_secondary
-                    },
-                );
-                ui.label(theme::text(
-                    ui,
-                    truncate(&scene_name, 32),
-                    14.0,
-                    FontWeight::Semibold,
-                    prism.palette.text_primary,
-                ));
-                let n_items = app.editing_scene().map(|s| s.items.len()).unwrap_or(0);
-                ui.label(theme::num_text(
-                    ui,
-                    format!("{n_items} {}", tr("fontes")),
-                    12.0,
-                    FontWeight::Regular,
-                    prism.palette.text_muted,
-                ));
-
-                if app.settings.studio.dual_output_enabled && !studio_mode {
-                    ui.add_space(10.0);
-                    let mut idx = usize::from(app.edit_vertical);
-                    if ui
-                        .add(
-                            GlassSegmented::new(&mut idx, &[tr("Editar 16:9"), tr("Editar 9:16")])
-                                .height(26.0),
-                        )
-                        .changed()
-                    {
-                        app.edit_vertical = idx == 1;
+                        theme::chip(ui, tr("Prévia"), theme::SPEC_TEAL);
                     }
-                }
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // Modo ao vivo: preferência persistida + revelação temporária dos ajustes.
-                    let mut hide = app.settings.live_mode.hide_settings_when_live;
-                    if ui
-                        .checkbox(&mut hide, tr("Ocultar ajustes durante a live"))
-                        .changed()
-                    {
-                        app.settings.live_mode.hide_settings_when_live = hide;
-                        app.persist_settings(
-                            json!({ "liveMode": { "hideSettingsWhenLive": hide } }),
-                        );
-                    }
-                    if app.multistream.active
-                        && app.settings.live_mode.hide_settings_when_live
-                        && theme::button(
-                            ui,
-                            if app.motion.settings_revealed() {
-                                tr("Ocultar ajustes")
-                            } else {
-                                tr("Mostrar ajustes")
-                            },
-                            BtnOpts::new(Btn::Ghost).icon(Icon::Settings).small(),
-                        )
-                        .clicked()
-                    {
-                        app.motion.toggle_settings_reveal();
-                    }
-                    if studio_mode
-                        && theme::button(
-                            ui,
-                            &format!(
-                                "Transição · {}",
-                                transition_label(app.settings.scenes.transition_type)
-                            ),
-                            BtnOpts::new(Btn::Tally).icon(Icon::Swap).small(),
-                        )
-                        .on_hover_text(tr("Leva a prévia para o programa"))
-                        .clicked()
-                        && !app.settings.scenes.preview_scene_id.is_empty()
-                    {
-                        app.settings.scenes.active_scene_id =
-                            app.settings.scenes.preview_scene_id.clone();
-                        app.persist_scenes();
-                    }
-                    let can_undo = app.undo_history.undo_len() > 0;
-                    if theme::button(
+                    let n_items = app.editing_scene().map(|s| s.items.len()).unwrap_or(0);
+                    ui.label(theme::num_text(
                         ui,
-                        tr("Desfazer"),
-                        BtnOpts::new(Btn::Ghost)
-                            .icon(Icon::Undo)
-                            .small()
-                            .enabled(can_undo),
-                    )
-                    .on_hover_text(format!(
-                        "Ctrl+Z · {} passos no histórico",
-                        app.undo_history.undo_len()
-                    ))
-                    .clicked()
-                    {
-                        app.undo();
+                        format!("{n_items} {}", tr("fontes")),
+                        11.5,
+                        FontWeight::Regular,
+                        prism.palette.text_muted,
+                    ));
+
+                    if app.settings.studio.dual_output_enabled && !studio_mode {
+                        ui.add_space(10.0);
+                        let mut idx = usize::from(app.edit_vertical);
+                        if ui
+                            .add(
+                                GlassSegmented::new(
+                                    &mut idx,
+                                    &[tr("Editar 16:9"), tr("Editar 9:16")],
+                                )
+                                .height(26.0),
+                            )
+                            .changed()
+                        {
+                            app.edit_vertical = idx == 1;
+                        }
                     }
-                });
-            });
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // Revelação temporária dos ajustes durante a live (a preferência fica em Configurações).
+                        if app.multistream.active
+                            && app.settings.live_mode.hide_settings_when_live
+                            && theme::button(
+                                ui,
+                                if app.motion.settings_revealed() {
+                                    tr("Ocultar ajustes")
+                                } else {
+                                    tr("Mostrar ajustes")
+                                },
+                                BtnOpts::new(Btn::Ghost).icon(Icon::Settings).small(),
+                            )
+                            .clicked()
+                        {
+                            app.motion.toggle_settings_reveal();
+                        }
+                        if studio_mode
+                            && theme::button(
+                                ui,
+                                &format!(
+                                    "{} · {}",
+                                    tr("Transição"),
+                                    transition_label(app.settings.scenes.transition_type)
+                                ),
+                                BtnOpts::new(Btn::Tally).icon(Icon::Swap).small(),
+                            )
+                            .on_hover_text(tr("Leva a prévia para o programa"))
+                            .clicked()
+                            && !app.settings.scenes.preview_scene_id.is_empty()
+                        {
+                            app.settings.scenes.active_scene_id =
+                                app.settings.scenes.preview_scene_id.clone();
+                            app.persist_scenes();
+                        }
+                    });
+                },
+            );
 
             ui.add_space(4.0);
 
@@ -317,7 +283,6 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             let program_scene = app.program_scene().cloned();
             let selected_id = app.selected_item_id.clone();
             let dual = app.settings.studio.dual_output_enabled;
-            let studio_mode = app.settings.scenes.studio_mode;
             let live = app.multistream.active;
 
             ui.allocate_ui_with_layout(

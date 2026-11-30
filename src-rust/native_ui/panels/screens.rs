@@ -900,6 +900,15 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 app.settings.ui_appearance.sidebar_collapsed = collapsed;
                                 app_dirty = true;
                             }
+                            // Modo ao vivo: preferência persistida (o botão temporário fica no cabeçalho do palco).
+                            let mut hide_live = app.settings.live_mode.hide_settings_when_live;
+                            if ui
+                                .add(GlassToggle::new(&mut hide_live).label(tr("Ocultar ajustes durante a live")))
+                                .changed()
+                            {
+                                app.settings.live_mode.hide_settings_when_live = hide_live;
+                                app.persist_settings(json!({ "liveMode": { "hideSettingsWhenLive": hide_live } }));
+                            }
                         });
 
                         if app_dirty {
