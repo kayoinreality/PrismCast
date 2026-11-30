@@ -870,6 +870,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Parâmetros", "Parameters"),
     // A2 + D2 — cabeçalho do palco limpo
     ("Transição", "Transition"),
+    // B4 — seleção neutra com destaque vermelho
+    ("Com destaques vermelhos, a seleção usa um tom neutro para não ser confundida com \"no ar\".", "With red accents, selection uses a neutral tone so it is not mistaken for \"on air\"."),
 ];
 
 #[cfg(test)]
