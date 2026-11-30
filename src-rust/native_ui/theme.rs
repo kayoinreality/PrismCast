@@ -2542,6 +2542,428 @@ pub fn vertical_fader(
     resp
 }
 
+// ---- Fase 2a
+
+/// Campo numérico com rótulo interno (SPEC §2, estilo Figma): 28 px, fundo `INK_2`, rótulo curto
+/// em `FG_3` à esquerda e valor em mono. `add_value` desenha o `DragValue` (sem moldura própria)
+/// na parte direita. Devolve a resposta do valor (para `.changed()`).
+pub fn labeled_field(
+    ui: &mut Ui,
+    label: &str,
+    width: f32,
+    add_value: impl FnOnce(&mut Ui) -> Response,
+) -> Response {
+    let p = palette(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return add_value(ui);
+    }
+    let cr = CornerRadius::same(7);
+    let hovered = ui.rect_contains_pointer(rect);
+    let painter = ui.painter().clone();
+    painter.rect_filled(rect, cr, p.ink_2);
+    if hovered {
+        painter.rect_stroke(rect, cr, Stroke::new(1.0, p.line_2), StrokeKind::Inside);
+    }
+    let lg = painter.layout_no_wrap(
+        label.to_owned(),
+        font(ui, 11.0, FontWeight::Regular),
+        p.fg_3,
+    );
+    let label_w = lg.size().x;
+    let label_x = rect.left() + 9.0;
+    painter.galley(
+        pos2(label_x, rect.center().y - lg.size().y * 0.5),
+        lg,
+        p.fg_3,
+    );
+    let value_rect = Rect::from_min_max(
+        pos2(label_x + label_w + 6.0, rect.top()),
+        pos2(rect.right() - 6.0, rect.bottom()),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(value_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    // O valor herda o fundo do campo: widgets transparentes e fonte mono.
+    {
+        let w = &mut child.visuals_mut().widgets;
+        for vis in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+            vis.bg_fill = Color32::TRANSPARENT;
+            vis.weak_bg_fill = Color32::TRANSPARENT;
+            vis.bg_stroke = Stroke::NONE;
+            vis.fg_stroke = Stroke::new(1.0, p.fg);
+        }
+    }
+    child.style_mut().override_font_id = Some(num_font(&child, 12.0, FontWeight::Medium));
+    add_value(&mut child)
+}
+
+/// Segmentado (SPEC §2): fundo `INK_1`, borda `LINE`, segmento ativo `INK_4` com texto `FG`,
+/// inativos `FG_3`. Com `fill_width`, ocupa a largura disponível. Devolve o índice clicado
+/// (apenas quando é um segmento inativo).
+pub fn segmented(
+    ui: &mut Ui,
+    items: &[(Option<Icon>, &str)],
+    selected: usize,
+    fill_width: bool,
+    height: f32,
+) -> Option<usize> {
+    let p = palette(ui.ctx());
+    let f = font(ui, 12.0, FontWeight::Medium);
+    let icon_w = 14.0 + 6.0;
+    let natural: Vec<f32> = items
+        .iter()
+        .map(|(icon, label)| {
+            let g = ui
+                .painter()
+                .layout_no_wrap((*label).to_owned(), f.clone(), p.fg);
+            g.size().x + 20.0 + icon.map_or(0.0, |_| icon_w)
+        })
+        .collect();
+    let natural_total: f32 = natural.iter().sum::<f32>() + 4.0;
+    let total_w = if fill_width {
+        ui.available_width().max(natural_total)
+    } else {
+        natural_total
+    };
+    let (rect, _) = ui.allocate_exact_size(vec2(total_w, height), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return None;
+    }
+    let painter = ui.painter().clone();
+    painter.rect_filled(rect, 8.0, p.ink_1);
+    painter.rect_stroke(rect, 8.0, Stroke::new(1.0, p.line), StrokeKind::Inside);
+    let inner = rect.shrink(2.0);
+    let n = items.len().max(1) as f32;
+    let mut clicked = None;
+    let mut x = inner.left();
+    for (i, (icon, label)) in items.iter().enumerate() {
+        let w = if fill_width {
+            inner.width() / n
+        } else {
+            natural[i]
+        };
+        let seg = Rect::from_min_size(pos2(x, inner.top()), vec2(w, inner.height()));
+        x += w;
+        let resp = ui.interact(seg, ui.scope_id().with(("seg", i)), Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let active = i == selected;
+        if active {
+            painter.rect_filled(seg, 6.0, p.ink_4);
+        }
+        let color = if active {
+            p.fg
+        } else if resp.hovered() {
+            p.fg_2
+        } else {
+            p.fg_3
+        };
+        // Rótulo longo demais para o segmento: corta com reticências em vez de sobrepor.
+        let room = (w - 12.0 - icon.map_or(0.0, |_| icon_w)).max(0.0);
+        let g = fit_galley(&painter, label, f.clone(), room, color);
+        let content_w = g.size().x + icon.map_or(0.0, |_| icon_w);
+        let mut cx = seg.center().x - content_w * 0.5;
+        if let Some(ic) = icon {
+            let ir = Rect::from_center_size(pos2(cx + 7.0, seg.center().y), Vec2::splat(14.0));
+            paint_icon(&painter, ir, *ic, color);
+            cx += icon_w;
+        }
+        painter.galley(pos2(cx, seg.center().y - g.size().y * 0.5), g, color);
+        if resp.clicked() && !active {
+            clicked = Some(i);
+        }
+    }
+    clicked
+}
+
+/// Chip de saúde de um destino (SPEC §2): pílula com borda `LINE`, ponto de 6 px, nome e valor mono.
+pub fn health_chip(ui: &mut Ui, name: &str, value: &str, dot: Color32) {
+    let p = palette(ui.ctx());
+    let ng =
+        ui.painter()
+            .layout_no_wrap(name.to_owned(), font(ui, 11.5, FontWeight::Medium), p.fg_2);
+    let vg = ui.painter().layout_no_wrap(
+        value.to_owned(),
+        num_font(ui, 11.0, FontWeight::Regular),
+        p.fg_2,
+    );
+    let w = 10.0 + 6.0 + 6.0 + ng.size().x + 6.0 + vg.size().x + 10.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let painter = ui.painter();
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(12),
+        Stroke::new(1.0, p.line),
+        StrokeKind::Inside,
+    );
+    let cy = rect.center().y;
+    painter.circle_filled(pos2(rect.left() + 13.0, cy), 3.0, dot);
+    let mut x = rect.left() + 22.0;
+    let nh = ng.size().y;
+    let nw = ng.size().x;
+    painter.galley(pos2(x, cy - nh * 0.5), ng, p.fg_2);
+    x += nw + 6.0;
+    let vh = vg.size().y;
+    painter.galley(pos2(x, cy - vh * 0.5), vg, p.fg_2);
+}
+
+/// Selo de letra de 16 px com a cor da plataforma (SPEC §3.3).
+pub fn letter_badge(ui: &mut Ui, letter: &str, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4.0, color);
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        letter,
+        font(ui, 8.5, FontWeight::Semibold),
+        Color32::BLACK,
+    );
+}
+
+/// Botão Gravar (SPEC §2): secundário com círculo vazado antes do texto; gravando, o círculo
+/// vira vermelho cheio e o texto (cronômetro) fica em mono.
+pub fn record_button(ui: &mut Ui, label: &str, recording: bool, height: f32) -> Response {
+    let p = palette(ui.ctx());
+    let f = if recording {
+        num_font(ui, 12.5, FontWeight::Medium)
+    } else {
+        font(ui, 12.5, FontWeight::Medium)
+    };
+    let g = ui.painter().layout_no_wrap(label.to_owned(), f, p.fg);
+    let w = 12.0 + 9.0 + 7.0 + g.size().x + 12.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, height), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let painter = ui.painter();
+    let cr = CornerRadius::same(8);
+    if resp.hovered() {
+        painter.rect_filled(rect, cr, p.ink_2);
+    }
+    painter.rect_stroke(rect, cr, Stroke::new(1.0, p.line_2), StrokeKind::Inside);
+    let c = pos2(rect.left() + 12.0 + 4.5, rect.center().y);
+    if recording {
+        painter.circle_filled(c, 4.5, SPEC_RED);
+    } else {
+        painter.circle_stroke(c, 4.0, Stroke::new(1.5, p.fg));
+    }
+    let tx = rect.left() + 12.0 + 9.0 + 7.0;
+    let gh = g.size().y;
+    painter.galley(pos2(tx, rect.center().y - gh * 0.5), g, p.fg);
+    resp
+}
+
+/// Pílula ao vivo (SPEC §3.1): ponto vermelho pulsando, "AO VIVO", cronômetro mono e, se houver,
+/// a contagem de espectadores. Sem anel animado quando `reduce_motion`.
+pub fn live_pill(ui: &mut Ui, elapsed_sec: Option<u64>, viewers: Option<u32>, reduce_motion: bool) {
+    let p = palette(ui.ctx());
+    let lg = ui.painter().layout_no_wrap(
+        tr("AO VIVO").to_owned(),
+        font(ui, 11.0, FontWeight::Semibold),
+        p.fg,
+    );
+    let tg = elapsed_sec.map(|s| {
+        ui.painter().layout_no_wrap(
+            format_hms(s),
+            num_font(ui, 11.0, FontWeight::Medium),
+            p.fg_2,
+        )
+    });
+    let vg = viewers.map(|n| {
+        ui.painter().layout_no_wrap(
+            format!("{n} {}", tr("assistindo")),
+            font(ui, 11.0, FontWeight::Regular),
+            p.fg_3,
+        )
+    });
+    let mut w = 26.0 + lg.size().x + 12.0;
+    if let Some(g) = &tg {
+        w += g.size().x + 8.0;
+    }
+    if let Some(g) = &vg {
+        w += 12.0 + g.size().x;
+    }
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let cr = CornerRadius::same(14);
+    let pulse = if reduce_motion {
+        None
+    } else {
+        Some(animate_pulse(ui.ctx(), 1.8))
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, cr, p.ink_1);
+    painter.rect_stroke(rect, cr, Stroke::new(1.0, p.line_2), StrokeKind::Inside);
+    let dc = pos2(rect.left() + 16.0, rect.center().y);
+    if let Some(t) = pulse {
+        painter.circle_stroke(
+            dc,
+            4.0 + 4.0 * t,
+            Stroke::new(1.0, with_alpha(SPEC_RED, (160.0 * (1.0 - t)) as u8)),
+        );
+    }
+    painter.circle_filled(dc, 4.0, SPEC_RED);
+    let mut x = rect.left() + 26.0;
+    let lh = lg.size().y;
+    let lw = lg.size().x;
+    painter.galley(pos2(x, rect.center().y - lh * 0.5), lg, p.fg);
+    x += lw + 8.0;
+    if let Some(g) = tg {
+        let h = g.size().y;
+        let gw = g.size().x;
+        painter.galley(pos2(x, rect.center().y - h * 0.5), g, p.fg_2);
+        x += gw + 8.0;
+    }
+    if let Some(g) = vg {
+        painter.text(
+            pos2(x, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            "·",
+            font(ui, 11.0, FontWeight::Regular),
+            p.fg_4,
+        );
+        x += 12.0;
+        let h = g.size().y;
+        painter.galley(pos2(x, rect.center().y - h * 0.5), g, p.fg_3);
+    }
+}
+
+/// Botão "Encerrar" ao vivo (SPEC §2): fundo preto, texto `FG` e borda de 1 px com o espectro
+/// que desliza (ciclo de 4 s). Com `animate` falso, a borda fica estática.
+pub fn spectrum_button(ui: &mut Ui, label: &str, height: f32, animate: bool) -> Response {
+    let p = palette(ui.ctx());
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font(ui, 12.5, FontWeight::Medium), p.fg);
+    let w = (g.size().x + 28.0).max(height * 2.6);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, height), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let time = ui.input(|i| i.time) as f32;
+    let phase = if animate { (time / 4.0).fract() } else { 0.0 };
+    let fill = if resp.hovered() { p.ink_1 } else { p.black };
+    let painter = ui.painter().clone();
+    painter.rect_filled(rect, 8.0, fill);
+    paint_spectrum_stroke(&painter, rect.shrink(0.5), 8.0, phase);
+    let gw = g.size().x;
+    let gh = g.size().y;
+    painter.galley(
+        pos2(rect.center().x - gw * 0.5, rect.center().y - gh * 0.5),
+        g,
+        p.fg,
+    );
+    if animate {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
+    }
+    resp
+}
+
+/// Linha de luz ao vivo (SPEC §3.1): faixa espectral de 2 px sob a barra, ciclo de 6 s.
+pub fn paint_live_beam(ui: &Ui, rect: Rect, animate: bool) {
+    let time = ui.input(|i| i.time) as f32;
+    let phase = if animate { (time / 6.0).fract() } else { 0.0 };
+    paint_spectrum_rect(ui.painter(), rect, phase);
+    if animate {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
+    }
+}
+
+/// Rótulo de seção do inspetor (SPEC §3.3): caixa normal, `FG_3` 11.5/500.
+pub fn panel_label(ui: &mut Ui, title: &str) {
+    let p = palette(ui.ctx());
+    ui.label(text(ui, title, 11.5, FontWeight::Medium, p.fg_3));
+}
+
+/// Rótulo do viewport acima do palco (SPEC §3.3): texto discreto em `FG_3`. No ar, a palavra
+/// "NO AR" sai em vermelho 600 e o restante (nome e resolução) em mono `FG_3`.
+pub fn paint_stage_label(
+    painter: &Painter,
+    ui: &Ui,
+    anchor: Pos2,
+    label: &str,
+    on_air: bool,
+    alpha: f32,
+) {
+    let p = palette(ui.ctx());
+    let a = alpha.clamp(0.0, 1.0);
+    let on_air_word = tr("NO AR");
+    let mut x = anchor.x;
+    let mut rest = label.to_owned();
+    if on_air && rest.contains(on_air_word) {
+        let g = painter.layout_no_wrap(
+            on_air_word.to_owned(),
+            font(ui, 10.0, FontWeight::Semibold),
+            SPEC_RED.gamma_multiply(a),
+        );
+        let h = g.size().y;
+        let w = g.size().x;
+        painter.galley(pos2(x, anchor.y - h * 0.5), g, SPEC_RED);
+        x += w + 8.0;
+        rest = rest
+            .replacen(on_air_word, "", 1)
+            .trim()
+            .trim_start_matches('·')
+            .trim()
+            .to_owned();
+    }
+    if !rest.is_empty() {
+        let g = painter.layout_no_wrap(
+            rest,
+            num_font(ui, 10.5, FontWeight::Regular),
+            p.fg_3.gamma_multiply(a),
+        );
+        let h = g.size().y;
+        painter.galley(pos2(x, anchor.y - h * 0.5), g, p.fg_3);
+    }
+}
+
+/// Layout de uma linha que cabe em `max_w`: se o texto é mais largo, corta com reticências.
+fn fit_galley(
+    painter: &Painter,
+    s: &str,
+    font: FontId,
+    max_w: f32,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let g = painter.layout_no_wrap(s.to_owned(), font.clone(), color);
+    if g.size().x <= max_w {
+        return g;
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut best = painter.layout_no_wrap("…".to_owned(), font.clone(), color);
+    for n in (1..chars.len()).rev() {
+        let cand: String = chars[..n].iter().collect::<String>() + "…";
+        let cg = painter.layout_no_wrap(cand, font.clone(), color);
+        if cg.size().x <= max_w {
+            best = cg;
+            break;
+        }
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
