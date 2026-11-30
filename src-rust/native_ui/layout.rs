@@ -574,9 +574,10 @@ pub enum WidthClass {
 /// Faixa de altura lógica da janela.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HeightClass {
-    /// ≤ 700: docks inferiores viram uma única coluna com abas.
+    /// ≤ 640: docks inferiores viram uma única coluna com abas.
+    /// (1366×768 maximizado no Windows fica em ~690 lógicos e deve continuar com 3 colunas.)
     Short,
-    /// 701–800: linhas mais compactas (28 px).
+    /// 641–800: linhas mais compactas (28 px).
     Compact,
     /// > 800.
     Regular,
@@ -602,7 +603,7 @@ impl LayoutMetrics {
         } else {
             WidthClass::S
         };
-        let hclass = if height <= 700.0 {
+        let hclass = if height <= 640.0 {
             HeightClass::Short
         } else if height <= 800.0 {
             HeightClass::Compact
@@ -657,9 +658,23 @@ mod metrics_tests {
         let m = LayoutMetrics::from_size(1280.0, 720.0);
         assert_eq!(m.wclass, WidthClass::M);
         assert_eq!(m.hclass, HeightClass::Compact);
-        assert_eq!(LayoutMetrics::from_size(1279.0, 700.0).wclass, WidthClass::S);
-        assert_eq!(LayoutMetrics::from_size(1279.0, 700.0).hclass, HeightClass::Short);
-        assert_eq!(LayoutMetrics::from_size(2560.0, 1440.0).wclass, WidthClass::Xl);
+        assert_eq!(
+            LayoutMetrics::from_size(1279.0, 700.0).wclass,
+            WidthClass::S
+        );
+        assert_eq!(
+            LayoutMetrics::from_size(1279.0, 640.0).hclass,
+            HeightClass::Short
+        );
+        // 1366×768 maximizado (~690 lógicos) continua com 3 colunas.
+        assert_eq!(
+            LayoutMetrics::from_size(1366.0, 690.0).hclass,
+            HeightClass::Compact
+        );
+        assert_eq!(
+            LayoutMetrics::from_size(2560.0, 1440.0).wclass,
+            WidthClass::Xl
+        );
     }
 }
 
@@ -684,11 +699,11 @@ mod reflow_tests {
 
     #[test]
     fn short_windows_use_a_single_tabbed_column() {
-        let short = LayoutMetrics::from_size(1366.0, 700.0);
+        let short = LayoutMetrics::from_size(1366.0, 640.0);
         let p = bottom_plan(&short, &TRIO, 960.0);
         assert!(p.tabbed && !p.mixer_to_right);
         // Com um único dock restante não há abas.
-        let narrow_short = LayoutMetrics::from_size(1100.0, 700.0);
+        let narrow_short = LayoutMetrics::from_size(1100.0, 640.0);
         let p = bottom_plan(&narrow_short, &[DockId::Scenes, DockId::Mixer], 700.0);
         assert!(p.mixer_to_right && !p.tabbed);
         let regular = LayoutMetrics::from_size(1366.0, 768.0);

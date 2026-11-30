@@ -190,7 +190,7 @@ fn show_context_group(
             .height(BAR_BTN_H),
     )
     .on_hover_text(tr("Editar, projetores, perfil, coleção de cenas e painéis"));
-    egui::Popup::menu(&menu).show(|ui| {
+    theme::show_glass_popup(&menu, |ui| {
         ui.set_min_width(190.0);
         show_main_menu(app, ui);
     });
@@ -304,9 +304,9 @@ fn show_center_group(
     } else {
         let more = bar_icon_button(ui, Icon::More, tr("Mais opções"), shield || dual || studio);
         // Fica aberto entre cliques para marcar mais de um modo; fecha ao clicar fora.
-        egui::Popup::menu(&more)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
+        theme::glass_popup_show(
+            egui::Popup::menu(&more).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+            |ui| {
                 ui.set_min_width(250.0);
                 let (mut s, mut d, mut m) = (shield, dual, studio);
                 if ui.checkbox(&mut s, shield_hint).changed() {
@@ -318,7 +318,8 @@ fn show_center_group(
                 if ui.checkbox(&mut m, studio_hint).changed() {
                     toggle_studio_mode(app);
                 }
-            });
+            },
+        );
     }
 }
 

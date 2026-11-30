@@ -355,23 +355,21 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 }
                 // O nome completo vai no tooltip (a linha trunca com reticências).
                 resp.on_hover_text(
-                    format!("{}\n", scene.name)
-                        + (if idx < 9 {
-                            crate::native_ui::i18n::pick(
-                                format!(
-                                    "Clique ou tecle {} para selecionar · duplo clique para renomear",
-                                    idx + 1
-                                ),
-                                format!(
-                                    "Click or press {} to select · double-click to rename",
-                                    idx + 1
-                                ),
-                            )
-                        } else {
-                            tr("Clique para selecionar · duplo clique para renomear").to_string()
-                        })
-                        .as_str()
-                        + tr(" · arraste para reordenar"),
+                    format!("{}\n", scene.name) + (if idx < 9 {
+                        crate::native_ui::i18n::pick(
+                            format!(
+                                "Clique ou tecle {} para selecionar · duplo clique para renomear",
+                                idx + 1
+                            ),
+                            format!(
+                                "Click or press {} to select · double-click to rename",
+                                idx + 1
+                            ),
+                        )
+                    } else {
+                        tr("Clique para selecionar · duplo clique para renomear").to_string()
+                    })
+                    .as_str() + tr(" · arraste para reordenar"),
                 );
             }
             scene_move = reorder.finish(ui, &mut app.reorder_drag, "scenes");
@@ -1233,8 +1231,13 @@ fn paint_meter_scale(ui: &mut Ui, width: f32, color: Color32) {
     ];
     for (db, label, anchor) in marks {
         let x = rect.left() + rect.width() * theme::db_to_frac(db);
-        ui.painter()
-            .text(egui::pos2(x, rect.top() + 1.0), anchor, label, f.clone(), color);
+        ui.painter().text(
+            egui::pos2(x, rect.top() + 1.0),
+            anchor,
+            label,
+            f.clone(),
+            color,
+        );
     }
 }
 
@@ -1403,7 +1406,8 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             if ch.kind == AudioChannelKind::App
-                                && theme::icon_button(ui, Icon::Trash, tr("Remover canal")).clicked()
+                                && theme::icon_button(ui, Icon::Trash, tr("Remover canal"))
+                                    .clicked()
                             {
                                 remove_ch = Some(ch.id.clone());
                             }
@@ -1458,7 +1462,10 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             prism.palette.accent
                         };
                         if ui
-                            .add(GlassSlider::new(&mut ch.volume_db, -60.0..=12.0).accent(fader_accent))
+                            .add(
+                                GlassSlider::new(&mut ch.volume_db, -60.0..=12.0)
+                                    .accent(fader_accent),
+                            )
                             .changed()
                         {
                             dirty = true;
