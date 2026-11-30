@@ -19,7 +19,9 @@ pub(crate) fn show_audio_advanced_window(app: &mut PrismCastNativeApp, ctx: &Con
         .collapsible(false)
         .default_width(820.0)
         .default_height(420.0)
+        .frame(theme::glass_modal_frame())
         .show(ctx, |ui| {
+            theme::glass_window_bg(ui);
             if app.settings.audio_mixer.channels.is_empty() {
                 theme::empty_state(
                     ui,
@@ -123,7 +125,7 @@ pub(crate) fn show_audio_advanced_window(app: &mut PrismCastNativeApp, ctx: &Con
                                     AudioMonitorMode::Monitor => tr("Monitorar e enviar"),
                                     AudioMonitorMode::MonitorOnly => tr("Apenas monitorar"),
                                 };
-                                egui::ComboBox::from_id_salt(("audio_adv_monitor", &ch.id))
+                                theme::GlassCombo::from_id_salt(("audio_adv_monitor", &ch.id))
                                     .width(170.0)
                                     .selected_text(mon_label(ch.monitor))
                                     .show_ui(ui, |ui| {

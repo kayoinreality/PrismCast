@@ -245,6 +245,7 @@ pub(crate) fn show_obs_import_window(app: &mut PrismCastNativeApp, ctx: &Context
         start_scan(app, "");
     }
     let mut open = true;
+    theme::glass_modal_scrim(ctx, "obs_import");
     egui::Window::new(tr("Importar do OBS"))
         .open(&mut open)
         .collapsible(false)
@@ -252,7 +253,9 @@ pub(crate) fn show_obs_import_window(app: &mut PrismCastNativeApp, ctx: &Context
         .default_width(560.0)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .order(egui::Order::Foreground)
+        .frame(theme::glass_modal_frame())
         .show(ctx, |ui| {
+            theme::glass_window_bg(ui);
             step_indicator(ui, app.obs_import.step);
             ui.add_space(10.0);
             if let Some(err) = app.obs_import.error.clone() {
@@ -503,7 +506,7 @@ fn combo(ui: &mut Ui, id: &str, names: &[String], selected: &mut Option<String>)
     let text = selected
         .clone()
         .unwrap_or_else(|| tr("Não importar").to_string());
-    egui::ComboBox::from_id_salt(id)
+    theme::GlassCombo::from_id_salt(id)
         .selected_text(text)
         .width(360.0)
         .show_ui(ui, |ui| {

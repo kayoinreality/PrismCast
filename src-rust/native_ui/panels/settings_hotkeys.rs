@@ -648,7 +648,7 @@ pub(crate) fn show_hotkeys_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         }
                         if let Some(i) = idx {
                             let mut scope = app.settings.hotkeys.custom[i].scope;
-                            egui::ComboBox::from_id_salt(("hotkey-scope", i))
+                            theme::GlassCombo::from_id_salt(("hotkey-scope", i))
                                 .selected_text(match scope {
                                     HotkeyScope::Global => tr("Global"),
                                     HotkeyScope::App => tr("Só no app"),

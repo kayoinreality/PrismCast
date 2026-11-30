@@ -956,9 +956,12 @@ pub(crate) fn show_confirm_quit_modal(app: &mut PrismCastNativeApp, ctx: &Contex
             let card = ui.min_rect().expand(20.0);
             ui.painter().set(
                 modal_bg,
-                egui::Shape::Vec(egui_prismglass::glass_surface_shapes(
+                egui::Shape::Vec(theme::glass_shapes_ui(
+                    ui,
                     card,
                     &prism.surface(GlassElevation::Floating),
+                    false,
+                    1.0,
                 )),
             );
         });
@@ -1056,25 +1059,42 @@ pub(crate) fn show_toast_overlay(
     clicked
 }
 
-/// Menu "Painéis": mostra ou oculta cada dock do Estúdio e restaura o layout padrão.
+/// Ícone de cada dock no menu "Painéis".
+fn dock_menu_icon(id: crate::protocol::DockId) -> Icon {
+    use crate::protocol::DockId;
+    match id {
+        DockId::Scenes => Icon::Layers,
+        DockId::Sources => Icon::Monitor,
+        DockId::Mixer => Icon::Volume,
+        DockId::Properties => Icon::Sliders,
+        DockId::Chat => Icon::Chat,
+    }
+}
+
+/// Menu "Painéis": mostra ou oculta cada dock do Estúdio (ícone + interruptor) e, no rodapé
+/// separado, restaura o layout padrão.
 fn show_panels_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
-    ui.set_min_width(200.0);
+    ui.set_min_width(220.0);
     let hidden = app.settings.ui_appearance.dock_layout.hidden.clone();
     let mut changed = false;
     for id in ALL_DOCKS {
-        let mut shown = !hidden.contains(&id);
-        if ui.checkbox(&mut shown, layout::dock_title(id)).changed() {
+        let shown = !hidden.contains(&id);
+        let item = theme::MenuItem::new(layout::dock_title(id))
+            .icon(dock_menu_icon(id))
+            .switch(shown);
+        if theme::menu_item(ui, item).clicked() {
             let action = if shown {
-                layout::DockAction::Show
-            } else {
                 layout::DockAction::Hide
+            } else {
+                layout::DockAction::Show
             };
             app.settings.ui_appearance.dock_layout.apply(id, action);
             changed = true;
         }
     }
-    ui.separator();
-    if ui.button(tr("Restaurar layout padrão")).clicked() {
+    theme::menu_separator(ui);
+    let reset = theme::MenuItem::new(tr("Restaurar layout padrão")).icon(Icon::Undo);
+    if theme::menu_item(ui, reset).clicked() {
         app.settings.ui_appearance.dock_layout = DockLayout::default();
         changed = true;
     }

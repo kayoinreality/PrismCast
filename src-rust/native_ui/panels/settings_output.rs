@@ -238,7 +238,7 @@ fn encoder_controls(
     if part == EncoderPart::Basic {
         field_label(ui, color, "Encoder de vídeo");
         let selected = encoder_kind_label(enc.kind, probe.as_ref());
-        egui::ComboBox::from_id_salt((target.salt(), "kind"))
+        theme::GlassCombo::from_id_salt((target.salt(), "kind"))
             .width(320.0)
             .selected_text(selected)
             .show_ui(ui, |ui| {

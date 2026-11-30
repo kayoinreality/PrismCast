@@ -313,6 +313,7 @@ impl PrismCastNativeApp {
         if blur_disabled_runtime && prism_theme.real_blur_enabled {
             prism_theme.real_blur_enabled = false;
             cc.egui_ctx.set_prism_theme(prism_theme.clone());
+            theme::apply_prismcast_style(&cc.egui_ctx, &prism_theme);
         }
         let applied_appearance = Some(settings.ui_appearance.clone());
 
@@ -615,6 +616,7 @@ impl PrismCastNativeApp {
             egui_prismglass::clear_blur_provider(ctx);
             self.prism_theme.real_blur_enabled = false;
             ctx.set_prism_theme(self.prism_theme.clone());
+            theme::apply_prismcast_style(ctx, &self.prism_theme);
             crate::startup_log::log_line(
                 "native-ui",
                 "Erro wgpu detectado durante a renderização; desfoque GPU real desativado automaticamente",
@@ -625,6 +627,7 @@ impl PrismCastNativeApp {
             if self.blur_disabled_runtime && self.prism_theme.real_blur_enabled {
                 self.prism_theme.real_blur_enabled = false;
                 ctx.set_prism_theme(self.prism_theme.clone());
+                theme::apply_prismcast_style(ctx, &self.prism_theme);
             }
             self.applied_appearance = Some(self.settings.ui_appearance.clone());
         }
