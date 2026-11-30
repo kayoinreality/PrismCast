@@ -630,9 +630,11 @@ impl SourcePickerModal {
         if let Some(e) = self.selected_entry() {
             return Some(e.source.name.clone());
         }
-        self.selected_simple.as_ref().map(|c| match c {
-            SimpleChoice::Source(t) => simple_title_for(*t, &self.plugins),
-            SimpleChoice::Plugin(pc) => pc.label.clone(),
+        self.selected_simple.as_ref().and_then(|sel| {
+            simple_cards(self.category, &self.plugins)
+                .into_iter()
+                .find(|c| &c.choice == sel)
+                .map(|c| c.title)
         })
     }
 
@@ -831,29 +833,6 @@ impl SourcePickerModal {
             ui.add_space(gap);
         }
     }
-}
-
-/// Título de um tipo simples (para o rótulo do botão primário).
-fn simple_title_for(t: SourceType, plugins: &[PluginChoice]) -> String {
-    let _ = plugins;
-    simple_cards(
-        match t {
-            SourceType::CameraInput => AddCategory::Camera,
-            SourceType::MediaSource => AddCategory::Media,
-            SourceType::ImageSource | SourceType::ImageSlideshow | SourceType::ColorSource => {
-                AddCategory::Image
-            }
-            SourceType::TextSource => AddCategory::Text,
-            SourceType::SceneSource => AddCategory::Scene,
-            SourceType::NdiSource => AddCategory::Ndi,
-            _ => AddCategory::Widget,
-        },
-        &[],
-    )
-    .into_iter()
-    .find(|c| c.choice == SimpleChoice::Source(t))
-    .map(|c| c.title)
-    .unwrap_or_default()
 }
 
 fn truncate(s: &str, max: usize) -> String {
