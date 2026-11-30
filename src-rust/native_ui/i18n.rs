@@ -868,6 +868,13 @@ pub const EN: &[(&str, &str)] = &[
     ("Nenhum plugin com filtros de áudio ativo.", "No active plugin with audio filters."),
     ("Filtro indisponível (plugin desativado ou removido)", "Filter unavailable (plugin disabled or removed)"),
     ("Parâmetros", "Parameters"),
+    // A4 + D4 — Mixer legível e rolável
+    ("Canal de app — isola o áudio de um único programa (WASAPI / PipeWire)", "App channel — isolates the audio of a single program (WASAPI / PipeWire)"),
+    ("Mudo", "Muted"),
+    ("Curto", "Short"),
+    ("Momentâneo", "Momentary"),
+    ("Mom.", "Mom."),
+    ("LUFS: unidade de loudness percebida (ITU-R BS.1770)", "LUFS: perceived loudness unit (ITU-R BS.1770)"),
 ];
 
 #[cfg(test)]
