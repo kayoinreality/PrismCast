@@ -2,13 +2,19 @@
   <img src="build/icon.svg" alt="PrismCast Studio" width="64" height="64" />
 </p>
 
-# PrismCast Studio (`v4.0.0`)
+# PrismCast Studio (`v4.1.0`)
 
 Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 30`)** para **Windows e Linux** — **sem Tauri, sem WebView2, sem Electron e sem popups de navegador**. Monta cenas com captura nativa direta de telas, janelas e imagens em saída dupla (**16:9 + 9:16**), transmite simultaneamente para **Twitch, YouTube, Kick, TikTok e RTMP/RTMPS próprio** com controle dinâmico de bitrate (ABR), compartilha a tela em **LAN P2P de baixíssima latência** e entrega recursos de produção profissional — GPU zero-copy, isolamento de áudio por aplicativo, plugins VST3/CLAP, câmera virtual nativa, transições personalizadas e servidor `obs-websocket` v5 para Stream Deck.
 
 ---
 
 ![PrismCast Studio v3.2 — tema Prism Carbon](docs/screenshots/studio-prism-carbon.png)
+
+## O que mudou na `v4.1.0`
+
+- **Interface polida e responsiva**: sem sobreposições de 1280×720 a 4K; o Mixer e os docks se reorganizam sozinhos em telas menores; nova opção **Escala da interface**.
+- **Vidro de verdade** em menus, listas suspensas e janelas; barra superior reorganizada com **☰ Menu**.
+- **Palco, fontes e mixer mais claros**: aviso de captura conectando, seleção que não se confunde com "no ar", canal mudo evidente e interface 100% traduzida.
 
 ## O que mudou na `v4.0.0`
 

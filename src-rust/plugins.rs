@@ -1565,6 +1565,19 @@ fn declares(m: &Manifest, kind: &str, group: Group) -> bool {
 /// Roda no loop de tempo real: não aloca (o `scratch` vem pré-dimensionado), usa `try_lock`
 /// e descarta o resultado de um bloco que excedeu [`AUDIO_BUDGET`].
 pub fn run_audio(fx: &mut [AudioFx], l: &mut [f32], r: &mut [f32], scratch: &mut Vec<f32>) {
+    run_audio_with_budget(fx, l, r, scratch, AUDIO_BUDGET);
+}
+
+/// [`run_audio`] com o orçamento de tempo por bloco explícito (os testes usam um orçamento
+/// folgado: em build de debug num runner de CI ocupado, 2 ms de tempo de parede não são
+/// garantidos e o bloco seria descartado como estouro).
+fn run_audio_with_budget(
+    fx: &mut [AudioFx],
+    l: &mut [f32],
+    r: &mut [f32],
+    scratch: &mut Vec<f32>,
+    budget: Duration,
+) {
     let frames = l.len().min(r.len());
     for f in fx.iter_mut() {
         if !f.enabled || f.guard.is_off() {
@@ -1585,7 +1598,7 @@ pub fn run_audio(fx: &mut [AudioFx], l: &mut [f32], r: &mut [f32], scratch: &mut
         drop(inst);
         match res {
             Err(msg) => f.guard.fail(msg),
-            Ok(()) if dt > AUDIO_BUDGET => f.guard.overrun(),
+            Ok(()) if dt > budget => f.guard.overrun(),
             Ok(()) => {
                 f.guard.ok();
                 for i in 0..frames {
@@ -2236,7 +2249,14 @@ mod tests {
         let mut l = vec![1.0f32; 128];
         let mut r = vec![0.5f32; 128];
         let mut scratch = Vec::with_capacity(256);
-        run_audio(&mut fx, &mut l, &mut r, &mut scratch);
+        // Orçamento folgado: o que se testa aqui é a cadeia, não o tempo de parede do runner.
+        run_audio_with_budget(
+            &mut fx,
+            &mut l,
+            &mut r,
+            &mut scratch,
+            Duration::from_secs(5),
+        );
         assert!((l[0] - 0.5).abs() < 1e-6);
         assert!((r[127] - 0.25).abs() < 1e-6);
         let _ = fs::remove_dir_all(base);

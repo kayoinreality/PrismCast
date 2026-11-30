@@ -2008,6 +2008,16 @@ mod tests {
 
     fn assert_send<T: Send>() {}
 
+    /// Um dispositivo `wgpu` real por vez nos testes. No CI o adaptador é o lavapipe (Mesa,
+    /// software); com dois dispositivos renderizando em paralelo em threads diferentes o
+    /// processo de testes caía com SIGSEGV de forma intermitente. `try_new` já serializa a
+    /// criação; este lock cobre o uso inteiro do dispositivo (renderização e readback).
+    fn gpu_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[test]
     fn test_wgpu_backend_is_send() {
         assert_send::<WgpuBackend>();
@@ -2146,6 +2156,7 @@ mod tests {
 
     #[test]
     fn test_wgpu_backend_try_new_graceful() {
+        let _gpu = gpu_test_lock();
         match WgpuBackend::try_new() {
             Ok(mut backend) => {
                 assert!(!backend.adapter_name().is_empty());
@@ -2202,6 +2213,7 @@ mod tests {
     fn test_layer_blend_modes_cpu_gpu_parity() {
         use crate::compositor::SoftwareBackend;
         use crate::protocol::{BlendMode, SceneItem, SourceSettings, SourceTransform, SourceType};
+        let _gpu = gpu_test_lock();
         let mut gpu = match WgpuBackend::try_new() {
             Ok(g) => g,
             Err(_) => return,
