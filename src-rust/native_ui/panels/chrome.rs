@@ -823,11 +823,88 @@ pub(crate) fn nav_item(
     }
 }
 
+/// Largura do trilho de ícones (barra lateral recolhida).
+const NAV_RAIL_W: f32 = 56.0;
+
+/// Memória por janela do recolhimento automático da barra lateral.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SidebarAutoState {
+    /// Faixa de largura vista no frame anterior (`LayoutMetrics::sidebar_rail`).
+    in_rail_band: bool,
+    /// O usuário expandiu a barra manualmente enquanto a faixa pede o trilho.
+    expanded_in_rail: bool,
+}
+
+/// Decide se a barra lateral aparece recolhida neste frame.
+///
+/// Em faixas estreitas (`sidebar_rail`) ela vira trilho sozinha, sem tocar na preferência salva;
+/// se o usuário a expandir ali, a escolha vale até a faixa mudar. Fora dessas faixas vale a
+/// preferência (`sidebar_collapsed`).
+fn resolve_sidebar_collapsed(
+    rail_band: bool,
+    pref_collapsed: bool,
+    mut st: SidebarAutoState,
+) -> (bool, SidebarAutoState) {
+    if st.in_rail_band != rail_band {
+        st = SidebarAutoState {
+            in_rail_band: rail_band,
+            expanded_in_rail: false,
+        };
+    }
+    let collapsed = if rail_band {
+        !st.expanded_in_rail
+    } else {
+        pref_collapsed
+    };
+    (collapsed, st)
+}
+
+#[cfg(test)]
+#[allow(clippy::items_after_test_module)]
+mod sidebar_auto_tests {
+    use super::*;
+
+    #[test]
+    fn narrow_band_collapses_without_touching_preference() {
+        let (collapsed, st) = resolve_sidebar_collapsed(true, false, SidebarAutoState::default());
+        assert!(collapsed);
+        assert!(st.in_rail_band && !st.expanded_in_rail);
+    }
+
+    #[test]
+    fn manual_expand_holds_until_band_changes() {
+        let (_, mut st) = resolve_sidebar_collapsed(true, false, SidebarAutoState::default());
+        st.expanded_in_rail = true;
+        let (collapsed, st) = resolve_sidebar_collapsed(true, false, st);
+        assert!(!collapsed);
+        // Faixa larga: vale a preferência e o override zera.
+        let (collapsed, st) = resolve_sidebar_collapsed(false, true, st);
+        assert!(collapsed);
+        assert!(!st.expanded_in_rail);
+        // Voltou para a faixa estreita: recolhe de novo.
+        let (collapsed, _) = resolve_sidebar_collapsed(true, false, st);
+        assert!(collapsed);
+    }
+}
+
 pub(crate) fn show_nav_rail(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
-    let collapsed = app.settings.ui_appearance.sidebar_collapsed;
+    let rail_band = layout::LayoutMetrics::from_ctx(ui.ctx()).sidebar_rail();
+    let state_id = egui::Id::unique("prismcast_sidebar_auto");
+    let prev_state: SidebarAutoState = ui
+        .ctx()
+        .data_mut(|d| d.get_temp(state_id))
+        .unwrap_or_default();
+    let (collapsed, auto_state) = resolve_sidebar_collapsed(
+        rail_band,
+        app.settings.ui_appearance.sidebar_collapsed,
+        prev_state,
+    );
+    ui.ctx().data_mut(|d| d.insert_temp(state_id, auto_state));
+    // Expandir/recolher no trilho automático só mexe no estado temporário, não na preferência.
+    let mut set_expanded_in_rail: Option<bool> = None;
 
-    let target_w = if collapsed { 60.0 } else { 204.0 };
+    let target_w = if collapsed { NAV_RAIL_W } else { 204.0 };
     let anim_w = animate_spring(
         ui.ctx(),
         egui::Id::unique("prismcast_sidebar_width"),
@@ -888,8 +965,12 @@ pub(crate) fn show_nav_rail(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 .on_hover_text(tr("Expandir barra lateral"))
                                 .clicked()
                             {
-                                app.settings.ui_appearance.sidebar_collapsed = false;
-                                app.persist_appearance();
+                                if rail_band {
+                                    set_expanded_in_rail = Some(true);
+                                } else {
+                                    app.settings.ui_appearance.sidebar_collapsed = false;
+                                    app.persist_appearance();
+                                }
                             }
                         } else {
                             ui.vertical(|ui| {
@@ -917,8 +998,12 @@ pub(crate) fn show_nav_rail(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 )
                                 .clicked()
                                 {
-                                    app.settings.ui_appearance.sidebar_collapsed = true;
-                                    app.persist_appearance();
+                                    if rail_band {
+                                        set_expanded_in_rail = Some(false);
+                                    } else {
+                                        app.settings.ui_appearance.sidebar_collapsed = true;
+                                        app.persist_appearance();
+                                    }
                                 }
                             });
                         }
@@ -1061,6 +1146,19 @@ pub(crate) fn show_nav_rail(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     });
                 });
         });
+
+    if let Some(expanded) = set_expanded_in_rail {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                state_id,
+                SidebarAutoState {
+                    expanded_in_rail: expanded,
+                    ..auto_state
+                },
+            )
+        });
+        ui.ctx().request_repaint();
+    }
 }
 
 // ------------------------------------------------------------------ Modais Auxiliares

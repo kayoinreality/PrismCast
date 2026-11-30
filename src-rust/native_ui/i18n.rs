@@ -1062,6 +1062,8 @@ pub const EN: &[(&str, &str)] = &[
         "Edit, projectors, profile, scene collection and panels",
     ),
     ("Mais opções", "More options"),
+    // Resoluções: janela inicial, barra lateral automática e escala da interface
+    ("Escala da interface", "Interface scale"),
 ];
 
 #[cfg(test)]

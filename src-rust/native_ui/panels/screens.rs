@@ -801,6 +801,29 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             app_dirty = true;
                         }
                         ui.add_space(14.0);
+                        theme::section_heading(ui, tr("Escala da interface"), &prism);
+                        ui.add_space(6.0);
+                        const UI_SCALES: [f32; 4] = [0.9, 1.0, 1.1, 1.25];
+                        let mut scale_idx = UI_SCALES
+                            .iter()
+                            .enumerate()
+                            .min_by(|(_, a), (_, b)| {
+                                (**a - app.settings.ui_appearance.ui_scale)
+                                    .abs()
+                                    .total_cmp(&(**b - app.settings.ui_appearance.ui_scale).abs())
+                            })
+                            .map_or(1, |(i, _)| i);
+                        if ui
+                            .add(
+                                GlassSegmented::new(&mut scale_idx, &["90%", "100%", "110%", "125%"])
+                                    .height(30.0),
+                            )
+                            .changed()
+                        {
+                            app.settings.ui_appearance.ui_scale = UI_SCALES[scale_idx];
+                            app_dirty = true;
+                        }
+                        ui.add_space(14.0);
                         theme_gallery(ui, tr("Temas Prism"), &UiThemePreset::PRISM, &mut app_dirty);
                         theme_gallery(ui, tr("Clássicos (v0.2)"), &UiThemePreset::CLASSIC, &mut app_dirty);
 

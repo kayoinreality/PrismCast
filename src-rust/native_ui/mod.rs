@@ -139,6 +139,10 @@ pub struct PrismCastNativeApp {
     pub settings: AppSettings,
     pub prism_theme: PrismTheme,
     applied_appearance: Option<UiAppearanceSettings>,
+    /// Escala da interface já enviada ao egui (`set_zoom_factor` só roda quando ela muda).
+    applied_ui_scale: f32,
+    /// Ajuste da janela inicial ao monitor ainda pendente (roda uma vez por execução).
+    window_fit: WindowFit,
     wgpu_blur_failed: Arc<AtomicBool>,
     blur_disabled_runtime: bool,
     pub undo_history: undo::UndoHistory,
@@ -317,6 +321,8 @@ impl PrismCastNativeApp {
             cc.egui_ctx.set_prism_theme(prism_theme.clone());
         }
         let applied_appearance = Some(settings.ui_appearance.clone());
+        let applied_ui_scale = settings.ui_appearance.ui_scale.clamp(0.8, 1.5);
+        cc.egui_ctx.set_zoom_factor(applied_ui_scale);
 
         // Ativa modo nativo no MultistreamEngine (sem MediaRecorder!)
         if let Ok(mut ms) = engine.multistream.try_lock() {
@@ -352,6 +358,8 @@ impl PrismCastNativeApp {
             settings,
             prism_theme,
             applied_appearance,
+            applied_ui_scale,
+            window_fit: WindowFit::Pending { frames_left: 60 },
             wgpu_blur_failed,
             blur_disabled_runtime,
             undo_history: Default::default(),
@@ -628,6 +636,12 @@ impl PrismCastNativeApp {
                 "Erro wgpu detectado durante a renderização; desfoque GPU real desativado automaticamente",
             );
         }
+        // Escala da interface: só chama o egui quando o valor muda (não a cada frame).
+        let scale = self.settings.ui_appearance.ui_scale.clamp(0.8, 1.5);
+        if (scale - self.applied_ui_scale).abs() > f32::EPSILON {
+            ctx.set_zoom_factor(scale);
+            self.applied_ui_scale = scale;
+        }
         if self.applied_appearance.as_ref() != Some(&self.settings.ui_appearance) {
             self.prism_theme = theme::apply_prismcast_theme(ctx, &self.settings.ui_appearance);
             if self.blur_disabled_runtime && self.prism_theme.real_blur_enabled {
@@ -639,6 +653,60 @@ impl PrismCastNativeApp {
                 self.settings.ui_appearance.language,
             )));
             self.applied_appearance = Some(self.settings.ui_appearance.clone());
+        }
+    }
+
+    /// Ajusta a janela inicial a ~90% do monitor (limitado a 1600×1000) e a centraliza.
+    ///
+    /// A janela nasce em 1280×720 (cabe em telas 1366×768). Como o eframe aqui não usa a feature
+    /// `persistence`, o tamanho não é salvo entre execuções: o ajuste roda uma vez por execução,
+    /// no primeiro frame em que o tamanho do monitor é conhecido, e nunca mais depois (não briga
+    /// com o redimensionamento manual do usuário).
+    fn fit_initial_window(&mut self, ctx: &Context) {
+        let WindowFit::Pending { frames_left } = self.window_fit else {
+            return;
+        };
+        let (monitor, inner, outer, maximized, fullscreen) = ctx.input(|i| {
+            let v = i.viewport();
+            (
+                v.monitor_size,
+                v.inner_rect,
+                v.outer_rect,
+                v.maximized.unwrap_or(false),
+                v.fullscreen.unwrap_or(false),
+            )
+        });
+        if maximized || fullscreen {
+            self.window_fit = WindowFit::Done;
+            return;
+        }
+        let Some(monitor) = monitor.filter(|m| m.x > 1.0 && m.y > 1.0) else {
+            // Ainda sem informação do monitor: tenta de novo nos próximos frames.
+            self.window_fit = if frames_left <= 1 {
+                WindowFit::Done
+            } else {
+                WindowFit::Pending {
+                    frames_left: frames_left - 1,
+                }
+            };
+            return;
+        };
+        self.window_fit = WindowFit::Done;
+        let target = initial_window_size(monitor);
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(target));
+        // Centraliza só se a janela está no monitor de origem (0,0): `monitor_size` não informa
+        // o deslocamento do monitor, e em outro monitor a posição absoluta ficaria errada.
+        if let (Some(inner), Some(outer)) = (inner, outer) {
+            let deco = outer.size() - inner.size();
+            let on_origin_monitor = outer.min.x >= -8.0
+                && outer.min.y >= -8.0
+                && outer.min.x < monitor.x
+                && outer.min.y < monitor.y;
+            if on_origin_monitor {
+                let x = ((monitor.x - (target.x + deco.x)) * 0.5).max(0.0);
+                let y = ((monitor.y - (target.y + deco.y)) * 0.5).max(0.0);
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(x, y)));
+            }
         }
     }
 
@@ -2521,6 +2589,7 @@ impl eframe::App for PrismCastNativeApp {
             Instant::now(),
         );
         self.sync_theme(&ctx);
+        self.fit_initial_window(&ctx);
         self.upload_live_previews(&ctx);
         self.tick_hotkey_holds(&ctx);
         self.handle_global_shortcuts(&ctx);
@@ -2778,11 +2847,42 @@ fn window_title(lang: crate::protocol::UiLanguage) -> String {
     format!("PrismCast Studio v{} — {suffix}", env!("CARGO_PKG_VERSION"))
 }
 
+/// Tamanho inicial da janela (pontos lógicos), antes de conhecermos o monitor.
+const INITIAL_WINDOW_SIZE: (f32, f32) = (1280.0, 720.0);
+/// Tamanho mínimo da janela (pontos lógicos).
+const MIN_WINDOW_SIZE: (f32, f32) = (960.0, 600.0);
+/// Teto do ajuste automático da janela inicial em monitores grandes.
+const MAX_AUTO_WINDOW_SIZE: (f32, f32) = (1600.0, 1000.0);
+
+/// Estado do ajuste da janela inicial ao monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowFit {
+    /// Aguardando o tamanho do monitor (tenta por `frames_left` frames).
+    Pending {
+        frames_left: u32,
+    },
+    Done,
+}
+
+/// ~90% do monitor, entre o mínimo e o teto, sem passar do próprio monitor (pontos lógicos).
+fn initial_window_size(monitor: Vec2) -> Vec2 {
+    let w = (monitor.x * 0.9)
+        .min(MAX_AUTO_WINDOW_SIZE.0)
+        .max(MIN_WINDOW_SIZE.0)
+        .min(monitor.x);
+    let h = (monitor.y * 0.9)
+        .min(MAX_AUTO_WINDOW_SIZE.1)
+        .max(MIN_WINDOW_SIZE.1)
+        .min(monitor.y);
+    Vec2::new(w.floor(), h.floor())
+}
+
 fn build_main_viewport(lang: crate::protocol::UiLanguage) -> egui::ViewportBuilder {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(window_title(lang))
-        .with_inner_size(Vec2::new(1380.0, 860.0))
-        .with_min_inner_size(Vec2::new(1024.0, 680.0));
+        // Cabe em telas 1366×768; no primeiro frame `fit_initial_window` amplia para ~90% do monitor.
+        .with_inner_size(Vec2::new(INITIAL_WINDOW_SIZE.0, INITIAL_WINDOW_SIZE.1))
+        .with_min_inner_size(Vec2::new(MIN_WINDOW_SIZE.0, MIN_WINDOW_SIZE.1));
 
     if let Some(icon) = load_app_icon() {
         viewport = viewport.with_icon(Arc::new(icon));
@@ -3063,6 +3163,19 @@ pub fn ensure_window_audio_channel(settings: &mut AppSettings, item_name: &str) 
 #[cfg(test)]
 mod startup_tests {
     use super::*;
+
+    #[test]
+    fn initial_window_size_fits_monitor() {
+        // 1366×768: ~90% (1229×691), cabe na tela.
+        let s = initial_window_size(Vec2::new(1366.0, 768.0));
+        assert_eq!((s.x, s.y), (1229.0, 691.0));
+        // Monitor grande: limitado a 1600×1000.
+        let s = initial_window_size(Vec2::new(3840.0, 2160.0));
+        assert_eq!((s.x, s.y), (1600.0, 1000.0));
+        // Monitor pequeno: respeita o mínimo, mas nunca passa do monitor.
+        let s = initial_window_size(Vec2::new(1024.0, 600.0));
+        assert_eq!((s.x, s.y), (960.0, 600.0));
+    }
 
     #[test]
     fn startup_attempts_respect_glow_override() {

@@ -2395,6 +2395,8 @@ pub struct UiAppearanceSettings {
     pub real_blur: bool,
     /// Disposição dos docks do Estúdio (faixa inferior, barra lateral, ocultos).
     pub dock_layout: DockLayout,
+    /// Escala da interface (zoom do egui): 0.9, 1.0, 1.1 ou 1.25. Configs antigas caem em 1.0.
+    pub ui_scale: f32,
 }
 
 impl Default for UiAppearanceSettings {
@@ -2412,6 +2414,7 @@ impl Default for UiAppearanceSettings {
             show_status_bar: true,
             real_blur: true,
             dock_layout: DockLayout::default(),
+            ui_scale: 1.0,
         }
     }
 }
@@ -2422,6 +2425,11 @@ impl UiAppearanceSettings {
         self.specular_intensity = self.specular_intensity.clamp(0.0, 1.8);
         self.radius_scale = self.radius_scale.clamp(0.5, 1.4);
         self.backdrop_intensity = self.backdrop_intensity.clamp(0.0, 1.4);
+        self.ui_scale = if self.ui_scale.is_finite() {
+            self.ui_scale.clamp(0.8, 1.5)
+        } else {
+            1.0
+        };
         self.dock_layout.normalize();
     }
 }
@@ -3292,6 +3300,8 @@ mod tests {
         .expect("deserialize legacy liveInfo");
         assert_eq!(legacy.live_info.title, "Legado");
         assert_eq!(legacy.ui_appearance.preset, UiThemePreset::PrismCarbon);
+        // Configs antigas, sem `uiScale`, voltam à escala padrão.
+        assert_eq!(legacy.ui_appearance.ui_scale, 1.0);
     }
 
     #[test]
@@ -3301,12 +3311,14 @@ mod tests {
         settings.ui_appearance.specular_intensity = -5.0;
         settings.ui_appearance.radius_scale = 0.1;
         settings.ui_appearance.backdrop_intensity = 4.0;
+        settings.ui_appearance.ui_scale = 9.0;
         settings.normalize();
 
         assert_eq!(settings.ui_appearance.glass_opacity, 1.55);
         assert_eq!(settings.ui_appearance.specular_intensity, 0.0);
         assert_eq!(settings.ui_appearance.radius_scale, 0.5);
         assert_eq!(settings.ui_appearance.backdrop_intensity, 1.4);
+        assert_eq!(settings.ui_appearance.ui_scale, 1.5);
 
         let mut p = UiThemePreset::PrismCarbon;
         for _ in 0..UiThemePreset::ALL.len() {
