@@ -481,48 +481,43 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let color = prism.palette.text_secondary;
 
     // ================================================================ Transmissão
-    GlassCard::new()
-        .elevation(GlassElevation::Elevated)
-        .padding(Margin::same(16))
-        .fill_width(true)
-        .show(ui, |ui| {
-            theme::section_heading(ui, tr("SAÍDA DE TRANSMISSÃO"), &prism);
-            ui.add_space(10.0);
+    theme::list_group(ui, Some(tr("Transmissão")), |_g, ui| {
+        ui.add_space(12.0);
 
-            encoder_controls(ui, app, EncoderTarget::Stream, EncoderPart::Basic, color);
+        encoder_controls(ui, app, EncoderTarget::Stream, EncoderPart::Basic, color);
 
-            ui.add_space(12.0);
+        ui.add_space(12.0);
 
-            // Resolução e FPS da saída vêm do cartão VÍDEO (fonte única da verdade).
-            hint(
-                ui,
-                color,
-                tr("Resolução e FPS da saída: veja o cartão VÍDEO, acima."),
-            );
+        // Resolução e FPS da saída vêm do cartão VÍDEO (fonte única da verdade).
+        hint(
+            ui,
+            color,
+            tr("Resolução e FPS da saída: veja o cartão VÍDEO, acima."),
+        );
 
-            ui.add_space(12.0);
+        ui.add_space(12.0);
 
-            // ---- Bitrate máximo (arrastar atualiza a UI; persiste ao soltar)
-            field_label(ui, color, tr("Bitrate máximo"));
-            let mut kbps = app.settings.quality.max_bitrate_kbps;
-            let commit = commit_slider(ui, &mut kbps, 1000.0..=40000.0, " kbps");
-            app.settings.quality.max_bitrate_kbps = kbps;
-            if commit {
-                app.persist_settings(json!({ "quality": { "maxBitrateKbps": kbps } }));
-            }
-            hint(
-                ui,
-                color,
-                tr("Teto de bitrate enviado à plataforma. Para 1080p, 4000–6000 kbps costuma bastar."),
-            );
+        // ---- Bitrate máximo (arrastar atualiza a UI; persiste ao soltar)
+        field_label(ui, color, tr("Bitrate máximo"));
+        let mut kbps = app.settings.quality.max_bitrate_kbps;
+        let commit = commit_slider(ui, &mut kbps, 1000.0..=40000.0, " kbps");
+        app.settings.quality.max_bitrate_kbps = kbps;
+        if commit {
+            app.persist_settings(json!({ "quality": { "maxBitrateKbps": kbps } }));
+        }
+        hint(
+            ui,
+            color,
+            tr("Teto de bitrate enviado à plataforma. Para 1080p, 4000–6000 kbps costuma bastar."),
+        );
 
-            ui.add_space(12.0);
-            encoder_controls(ui, app, EncoderTarget::Stream, EncoderPart::Advanced, color);
+        ui.add_space(12.0);
+        encoder_controls(ui, app, EncoderTarget::Stream, EncoderPart::Advanced, color);
 
-            ui.add_space(12.0);
+        ui.add_space(12.0);
 
-            // ---- Codec do preview remoto (WebRTC): não muda o encoder da transmissão
-            egui::CollapsingHeader::new(
+        // ---- Codec do preview remoto (WebRTC): não muda o encoder da transmissão
+        egui::CollapsingHeader::new(
                 RichText::new(tr("Prévia remota"))
                     .size(12.5)
                     .semibold()
@@ -551,215 +546,209 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     tr("Só afeta a prévia enviada a outros aparelhos. A transmissão usa o encoder acima."),
                 );
             });
-        });
+    });
 
     ui.add_space(14.0);
 
     // ================================================================ Gravação
-    GlassCard::new()
-        .elevation(GlassElevation::Elevated)
-        .padding(Margin::same(16))
-        .fill_width(true)
-        .show(ui, |ui| {
-            theme::section_heading(ui, tr("GRAVAÇÃO"), &prism);
-            ui.add_space(10.0);
+    theme::list_group(ui, Some(tr("Gravação")), |_g, ui| {
+        ui.add_space(12.0);
 
-            // ---- Pasta da gravação
-            let folder: PathBuf = app
-                .settings
-                .recording_dir
-                .as_deref()
-                .map(PathBuf::from)
-                .unwrap_or_else(RecorderEngine::default_output_dir);
-            field_label(ui, color, tr("Pasta da gravação"));
-            ui.label(
-                RichText::new(folder.display().to_string())
-                    .monospace()
-                    .size(12.0)
-                    .color(prism.palette.text_primary),
-            );
-            ui.horizontal(|ui| {
-                if theme::button(
-                    ui,
-                    tr("Escolher pasta…"),
-                    BtnOpts::new(Btn::Accent).icon(Icon::Folder),
-                )
-                .clicked()
-                {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        let p = dir.to_string_lossy().to_string();
-                        app.settings.recording_dir = Some(p.clone());
-                        app.persist_settings(json!({ "recordingDir": p }));
-                    }
-                }
-                if theme::button(
-                    ui,
-                    tr("Abrir pasta"),
-                    BtnOpts::new(Btn::Secondary).icon(Icon::Folder),
-                )
-                .clicked()
-                {
-                    let _ = open::that(&folder);
-                }
-            });
-
-            ui.add_space(12.0);
-
-            // ---- Formato do arquivo
-            field_label(ui, color, tr("Formato do arquivo"));
-            let mut fmt_idx = FORMATS
-                .iter()
-                .position(|(_, _, f)| *f == app.settings.recording.format)
-                .unwrap_or(0);
-            let fmt_labels: Vec<&str> = FORMATS.iter().map(|(l, _, _)| *l).collect();
-            if ui
-                .add(GlassSegmented::new(&mut fmt_idx, &fmt_labels).height(30.0))
-                .changed()
+        // ---- Pasta da gravação
+        let folder: PathBuf = app
+            .settings
+            .recording_dir
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(RecorderEngine::default_output_dir);
+        field_label(ui, color, tr("Pasta da gravação"));
+        ui.label(
+            RichText::new(folder.display().to_string())
+                .monospace()
+                .size(12.0)
+                .color(prism.palette.text_primary),
+        );
+        ui.horizontal(|ui| {
+            if theme::button(
+                ui,
+                tr("Escolher pasta…"),
+                BtnOpts::new(Btn::Accent).icon(Icon::Folder),
+            )
+            .clicked()
             {
-                let (_, key, format) = FORMATS[fmt_idx];
-                app.settings.recording.format = format;
-                app.persist_settings(json!({ "recording": { "format": key } }));
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    let p = dir.to_string_lossy().to_string();
+                    app.settings.recording_dir = Some(p.clone());
+                    app.persist_settings(json!({ "recordingDir": p }));
+                }
             }
-            hint(ui, color, format_hint(app.settings.recording.format));
-
-            ui.add_space(12.0);
-
-            // ---- Nome do arquivo (padrão strftime) com prévia ao vivo
-            field_label(ui, color, tr("Nome do arquivo"));
-            let name_resp = ui.add(
-                egui::TextEdit::singleline(&mut app.settings.recording.filename_pattern)
-                    .desired_width(f32::INFINITY),
-            );
-            if name_resp.changed() {
-                let pattern = app.settings.recording.filename_pattern.clone();
-                app.persist_settings(json!({ "recording": { "filenamePattern": pattern } }));
+            if theme::button(
+                ui,
+                tr("Abrir pasta"),
+                BtnOpts::new(Btn::Secondary).icon(Icon::Folder),
+            )
+            .clicked()
+            {
+                let _ = open::that(&folder);
             }
-            let preview = crate::native_recorder::preview_file_name(
-                &app.settings.recording.filename_pattern,
-                app.settings.recording.format,
-            );
-            hint(
+        });
+
+        ui.add_space(12.0);
+
+        // ---- Formato do arquivo
+        field_label(ui, color, tr("Formato do arquivo"));
+        let mut fmt_idx = FORMATS
+            .iter()
+            .position(|(_, _, f)| *f == app.settings.recording.format)
+            .unwrap_or(0);
+        let fmt_labels: Vec<&str> = FORMATS.iter().map(|(l, _, _)| *l).collect();
+        if ui
+            .add(GlassSegmented::new(&mut fmt_idx, &fmt_labels).height(30.0))
+            .changed()
+        {
+            let (_, key, format) = FORMATS[fmt_idx];
+            app.settings.recording.format = format;
+            app.persist_settings(json!({ "recording": { "format": key } }));
+        }
+        hint(ui, color, format_hint(app.settings.recording.format));
+
+        ui.add_space(12.0);
+
+        // ---- Nome do arquivo (padrão strftime) com prévia ao vivo
+        field_label(ui, color, tr("Nome do arquivo"));
+        let name_resp = ui.add(
+            egui::TextEdit::singleline(&mut app.settings.recording.filename_pattern)
+                .desired_width(f32::INFINITY),
+        );
+        if name_resp.changed() {
+            let pattern = app.settings.recording.filename_pattern.clone();
+            app.persist_settings(json!({ "recording": { "filenamePattern": pattern } }));
+        }
+        let preview = crate::native_recorder::preview_file_name(
+            &app.settings.recording.filename_pattern,
+            app.settings.recording.format,
+        );
+        hint(
                 ui,
                 color,
                 tr("Padrão de data e hora: %Y ano, %m mês, %d dia, %H hora, %M minuto, %S segundo. Caracteres inválidos no Windows viram _."),
             );
-            hint(ui, color, &format!("{} {preview}", tr("Prévia:")));
+        hint(ui, color, &format!("{} {preview}", tr("Prévia:")));
 
-            ui.add_space(12.0);
+        ui.add_space(12.0);
 
-            // ---- Divisão da gravação por tempo e/ou por tamanho
-            field_label(ui, color, tr("Dividir a gravação"));
-            ui.horizontal(|ui| {
-                ui.label(tr("Dividir a cada"));
-                let mut minutes = app.settings.recording.split_minutes;
-                if ui
-                    .add(egui::DragValue::new(&mut minutes).range(0..=1440).suffix(" min"))
-                    .changed()
-                {
-                    app.settings.recording.split_minutes = minutes;
-                    app.persist_settings(json!({ "recording": { "splitMinutes": minutes } }));
-                }
-                ui.label(tr("ou a cada"));
-                let mut megabytes = app.settings.recording.split_mb;
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut megabytes)
-                            .range(0..=100_000)
-                            .suffix(" MB"),
-                    )
-                    .changed()
-                {
-                    app.settings.recording.split_mb = megabytes;
-                    app.persist_settings(json!({ "recording": { "splitMb": megabytes } }));
-                }
-            });
-            hint(
+        // ---- Divisão da gravação por tempo e/ou por tamanho
+        field_label(ui, color, tr("Dividir a gravação"));
+        ui.horizontal(|ui| {
+            ui.label(tr("Dividir a cada"));
+            let mut minutes = app.settings.recording.split_minutes;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut minutes)
+                        .range(0..=1440)
+                        .suffix(" min"),
+                )
+                .changed()
+            {
+                app.settings.recording.split_minutes = minutes;
+                app.persist_settings(json!({ "recording": { "splitMinutes": minutes } }));
+            }
+            ui.label(tr("ou a cada"));
+            let mut megabytes = app.settings.recording.split_mb;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut megabytes)
+                        .range(0..=100_000)
+                        .suffix(" MB"),
+                )
+                .changed()
+            {
+                app.settings.recording.split_mb = megabytes;
+                app.persist_settings(json!({ "recording": { "splitMb": megabytes } }));
+            }
+        });
+        hint(
                 ui,
                 color,
                 tr("0 desliga a divisão. Cada trecho é um arquivo; a divisão acontece em quadros-chave."),
             );
 
-            ui.add_space(12.0);
+        ui.add_space(12.0);
 
-            // ---- Faixas de áudio gravadas no arquivo (pelo menos uma fica ligada)
-            field_label(ui, color, tr("Faixas de áudio no arquivo"));
-            ui.horizontal(|ui| {
-                let mask = app.settings.recording.audio_tracks;
-                for track in 0..6u8 {
-                    let bit = 1u8 << track;
-                    if ui
-                        .selectable_label(mask & bit != 0, (track + 1).to_string())
-                        .clicked()
-                    {
-                        let next = mask ^ bit;
-                        if next != 0 {
-                            app.settings.recording.audio_tracks = next;
-                            app.persist_settings(json!({ "recording": { "audioTracks": next } }));
-                        }
+        // ---- Faixas de áudio gravadas no arquivo (pelo menos uma fica ligada)
+        field_label(ui, color, tr("Faixas de áudio no arquivo"));
+        ui.horizontal(|ui| {
+            let mask = app.settings.recording.audio_tracks;
+            for track in 0..6u8 {
+                let bit = 1u8 << track;
+                if ui
+                    .selectable_label(mask & bit != 0, (track + 1).to_string())
+                    .clicked()
+                {
+                    let next = mask ^ bit;
+                    if next != 0 {
+                        app.settings.recording.audio_tracks = next;
+                        app.persist_settings(json!({ "recording": { "audioTracks": next } }));
                     }
                 }
-            });
+            }
+        });
+        hint(
+            ui,
+            color,
+            tr("Útil para editar depois: ex. faixa 1 = tudo, faixa 2 = só o microfone"),
+        );
+
+        ui.add_space(12.0);
+
+        // ---- Encoder da gravação (ou o mesmo da transmissão)
+        let mut use_stream = app.settings.recording.use_stream_encoder;
+        if ui
+            .add(GlassToggle::new(&mut use_stream).label(tr("Usar o mesmo encoder da transmissão")))
+            .changed()
+        {
+            app.settings.recording.use_stream_encoder = use_stream;
+            app.persist_settings(json!({ "recording": { "useStreamEncoder": use_stream } }));
+        }
+        if use_stream {
             hint(
                 ui,
                 color,
-                tr("Útil para editar depois: ex. faixa 1 = tudo, faixa 2 = só o microfone"),
+                tr("A gravação usa as mesmas configurações de encoder da transmissão."),
             );
-
+        } else {
+            ui.add_space(10.0);
+            encoder_controls(ui, app, EncoderTarget::Recording, EncoderPart::Basic, color);
             ui.add_space(12.0);
-
-            // ---- Encoder da gravação (ou o mesmo da transmissão)
-            let mut use_stream = app.settings.recording.use_stream_encoder;
-            if ui
-                .add(GlassToggle::new(&mut use_stream).label(tr("Usar o mesmo encoder da transmissão")))
-                .changed()
-            {
-                app.settings.recording.use_stream_encoder = use_stream;
-                app.persist_settings(json!({ "recording": { "useStreamEncoder": use_stream } }));
-            }
-            if use_stream {
-                hint(
-                    ui,
-                    color,
-                    tr("A gravação usa as mesmas configurações de encoder da transmissão."),
-                );
-            } else {
-                ui.add_space(10.0);
-                encoder_controls(ui, app, EncoderTarget::Recording, EncoderPart::Basic, color);
-                ui.add_space(12.0);
-                encoder_controls(
-                    ui,
-                    app,
-                    EncoderTarget::Recording,
-                    EncoderPart::Advanced,
-                    color,
-                );
-            }
-        });
+            encoder_controls(
+                ui,
+                app,
+                EncoderTarget::Recording,
+                EncoderPart::Advanced,
+                color,
+            );
+        }
+    });
 
     ui.add_space(14.0);
 
     // ================================================================ Replay
-    GlassCard::new()
-        .elevation(GlassElevation::Elevated)
-        .padding(Margin::same(16))
-        .fill_width(true)
-        .show(ui, |ui| {
-            theme::section_heading(ui, tr("REPLAY INSTANTÂNEO"), &prism);
-            ui.add_space(10.0);
+    theme::list_group(ui, Some(tr("Replay instantâneo")), |_g, ui| {
+        ui.add_space(12.0);
 
-            field_label(ui, color, tr("Duração do buffer de replay"));
-            let mut seconds = app.settings.studio.replay_buffer_seconds;
-            let commit = commit_slider(ui, &mut seconds, REPLAY_RANGE, " s");
-            app.settings.studio.replay_buffer_seconds = seconds;
-            if commit {
-                app.persist_settings(json!({ "studio": { "replayBufferSeconds": seconds } }));
-            }
-            hint(
+        field_label(ui, color, tr("Duração do buffer de replay"));
+        let mut seconds = app.settings.studio.replay_buffer_seconds;
+        let commit = commit_slider(ui, &mut seconds, REPLAY_RANGE, " s");
+        app.settings.studio.replay_buffer_seconds = seconds;
+        if commit {
+            app.persist_settings(json!({ "studio": { "replayBufferSeconds": seconds } }));
+        }
+        hint(
                 ui,
                 color,
                 tr("A tecla de replay salva os últimos segundos indicados acima, mesmo depois do momento."),
             );
-        });
+    });
 }
 
 #[cfg(test)]
