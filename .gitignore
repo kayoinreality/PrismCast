@@ -3,3 +3,4 @@ release-windows/
 release-linux/
 *.log
 .DS_Store
+.claude/worktrees/
