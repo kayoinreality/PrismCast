@@ -2383,6 +2383,165 @@ pub fn glass_modal_scrim(ctx: &Context, salt: &str) -> bool {
     clicked
 }
 
+// ---- Fase 2b
+
+/// Linha de fonte (SPEC §2): como `list_row`, mas a selecionada usa fundo `INK_2` com contorno
+/// interno de 1 px `LINE_2`, em vez do `INK_3` da linha ativa.
+pub fn list_row_selected_box(
+    ui: &mut Ui,
+    selected: bool,
+    height: f32,
+    add_contents: impl FnOnce(&mut Ui),
+) -> Response {
+    let p = pal(ui);
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
+    if ui.is_rect_visible(rect) {
+        let cr = CornerRadius::same(8);
+        if selected {
+            ui.painter().rect_filled(rect, cr, p.ink_2);
+            ui.painter()
+                .rect_stroke(rect, cr, Stroke::new(1.0, p.line_2), StrokeKind::Inside);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(rect, cr, p.ink_1);
+        }
+    }
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(vec2(10.0, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    add_contents(&mut child);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Medidor vertical de 4 px (SPEC §3.3) pintado em `rect`: trilho `INK_2`, preenchimento de baixo
+/// para cima com o gradiente do §1.2 (verde até 62%, amarelo 80%, laranja 90%, vermelho 100%)
+/// e pico retido em traço branco de 2 px. Canal mudo: `INK_4`. Medidores espectrais
+/// desligados: `FG_3`.
+pub fn paint_vertical_meter(ui: &Ui, rect: Rect, peak_db: f32, hold_db: Option<f32>, muted: bool) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let p = pal(ui);
+    let spectral = spectral_meters_on(ui.ctx());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 2.0, p.ink_2);
+    let frac = db_to_frac(peak_db);
+    if frac > 0.0 {
+        if muted {
+            paint_fill_flat(painter, rect, frac, p.ink_4);
+        } else if !spectral {
+            paint_fill_flat(painter, rect, frac, p.fg_3);
+        } else {
+            paint_fill_gradient(painter, rect, frac);
+        }
+    }
+    if let Some(h) = hold_db.filter(|h| *h > -59.0 && !muted) {
+        let y = rect.bottom() - rect.height() * db_to_frac(h);
+        painter.rect_filled(
+            Rect::from_min_max(pos2(rect.left(), y - 1.0), pos2(rect.right(), y + 1.0)),
+            0.0,
+            Color32::WHITE,
+        );
+    }
+}
+
+/// Preenchimento de cor única de um medidor vertical, de baixo até `frac` da altura.
+fn paint_fill_flat(painter: &Painter, rect: Rect, frac: f32, color: Color32) {
+    let top = rect.bottom() - rect.height() * frac;
+    painter.rect_filled(
+        Rect::from_min_max(pos2(rect.left(), top), rect.right_bottom()),
+        0.0,
+        color,
+    );
+}
+
+/// Preenchimento com o gradiente por nível (SPEC §1.2) em malha de vértices: um quad por
+/// trecho entre as paradas do gradiente, cada um com as cores das bordas.
+fn paint_fill_gradient(painter: &Painter, rect: Rect, frac: f32) {
+    const STOPS: [f32; 3] = [0.62, 0.80, 0.90];
+    let mut levels = vec![0.0_f32];
+    levels.extend(STOPS.iter().copied().filter(|s| *s < frac));
+    levels.push(frac);
+    let mut mesh = Mesh::default();
+    for pair in levels.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if b <= a {
+            continue;
+        }
+        let ya = rect.bottom() - rect.height() * a;
+        let yb = rect.bottom() - rect.height() * b;
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(pos2(rect.left(), yb), meter_color(b));
+        mesh.colored_vertex(pos2(rect.right(), yb), meter_color(b));
+        mesh.colored_vertex(pos2(rect.right(), ya), meter_color(a));
+        mesh.colored_vertex(pos2(rect.left(), ya), meter_color(a));
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base, base + 2, base + 3);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Fader vertical (SPEC §3.3) em `rect`: trilho de 2 px `INK_4`, botão branco 20×9 de raio 3 com
+/// risco preto central. Arrastar ou clicar posiciona o valor pelo ponteiro, na mesma faixa linear
+/// do slider horizontal. `dim` esmaece o botão (canal mudo).
+pub fn vertical_fader(
+    ui: &mut Ui,
+    rect: Rect,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    dim: bool,
+) -> Response {
+    let p = pal(ui);
+    let (min, max) = (*range.start(), *range.end());
+    let span = (max - min).max(f32::EPSILON);
+    let mut resp = ui.allocate_rect(rect, Sense::click_and_drag());
+    let cap = vec2(20.0, 9.0);
+    // O centro do botão percorre a altura sem sair do retângulo.
+    let top = rect.top() + cap.y * 0.5;
+    let bottom = rect.bottom() - cap.y * 0.5;
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    if resp.dragged() || resp.clicked() {
+        if let Some(pointer) = resp.interact_pointer_pos() {
+            let norm = ((bottom - pointer.y) / (bottom - top).max(1.0)).clamp(0.0, 1.0);
+            let next = min + norm * span;
+            if (*value - next).abs() > f32::EPSILON {
+                *value = next;
+                resp.mark_changed();
+            }
+        }
+    }
+    let norm = ((*value - min) / span).clamp(0.0, 1.0);
+    let cy = bottom - (bottom - top) * norm;
+    let cx = rect.center().x;
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let track = Rect::from_center_size(pos2(cx, rect.center().y), vec2(2.0, rect.height()));
+        painter.rect_filled(track, 1.0, p.ink_4);
+        let alpha = if dim { 115 } else { 255 };
+        let knob = Rect::from_center_size(pos2(cx, cy), cap);
+        painter.rect_filled(
+            knob.translate(vec2(0.0, 1.0)),
+            CornerRadius::same(3),
+            Color32::from_black_alpha(if dim { 60 } else { 150 }),
+        );
+        painter.rect_filled(
+            knob,
+            CornerRadius::same(3),
+            with_alpha(Color32::WHITE, alpha),
+        );
+        let stripe = Rect::from_center_size(knob.center(), vec2(cap.x - 8.0, 1.0));
+        painter.rect_filled(stripe, 0.0, with_alpha(Color32::BLACK, 128));
+    }
+    resp
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
