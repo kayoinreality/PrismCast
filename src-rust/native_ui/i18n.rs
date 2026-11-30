@@ -868,6 +868,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Nenhum plugin com filtros de áudio ativo.", "No active plugin with audio filters."),
     ("Filtro indisponível (plugin desativado ou removido)", "Filter unavailable (plugin disabled or removed)"),
     ("Parâmetros", "Parameters"),
+    // D3 — linhas de Fontes e Cenas
+    ("Status da captura", "Capture status"),
 ];
 
 #[cfg(test)]

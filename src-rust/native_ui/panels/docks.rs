@@ -118,9 +118,113 @@ pub(crate) fn transition_combo(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         });
 }
 
+// ------------------------------------------------------------------ Linhas de lista (ações no hover)
+
+/// Largura (e altura) de cada espaço de ação no fim de uma linha de lista.
+const ROW_SLOT: f32 = 22.0;
+
+/// Ação de ícone no fim de uma linha. `persistent` mantém o ícone sempre visível (estado
+/// fora do padrão, como fonte oculta ou travada); os demais só aparecem no hover/seleção.
+struct RowBtn {
+    icon: Icon,
+    tip: &'static str,
+    active: bool,
+    persistent: bool,
+}
+
+/// Revelação das ações de uma linha: `(mostrar, fade 0..=1)`. As ações aparecem quando o
+/// mouse está sobre a linha ou quando ela está selecionada. Chame dentro de `list_row`.
+fn row_reveal(ui: &Ui, key: &str, selected: bool) -> (bool, f32) {
+    let row = ui.max_rect().expand2(Vec2::new(10.0, 0.0));
+    let show = selected || ui.rect_contains_pointer(row);
+    let id = egui::Id::unique(("row_reveal", key));
+    (show, egui_prismglass::animate_hover(ui.ctx(), id, show))
+}
+
+/// Botão de ação de uma linha, com fade de opacidade; devolve `true` ao clicar.
+fn row_slot(ui: &mut Ui, b: &RowBtn, fade: f32) -> bool {
+    let opacity = if b.persistent { 1.0 } else { fade };
+    if opacity < 0.04 {
+        // Espaço reservado, sem desenhar nem aceitar clique.
+        ui.allocate_space(Vec2::splat(ROW_SLOT));
+        return false;
+    }
+    ui.scope(|ui| {
+        ui.set_opacity(opacity);
+        theme::icon_button_ex(ui, b.icon, b.tip, b.active, ROW_SLOT).clicked()
+    })
+    .inner
+}
+
+/// Desenha as ações no fim da linha (ordem da direita para a esquerda) e devolve o índice da
+/// ação clicada e o x máximo que sobra para o nome. Os espaços são fixos a partir da borda
+/// direita, então os ícones não pulam ao revelar; só o ponto da reticência do nome muda.
+/// `reserve_min` força a reserva dos primeiros espaços; `after` desenha extras (ex.: chip) à
+/// esquerda das ações.
+fn row_actions(
+    ui: &mut Ui,
+    btns: &[RowBtn],
+    reserve_min: usize,
+    show: bool,
+    fade: f32,
+    after: impl FnOnce(&mut Ui),
+) -> (Option<usize>, f32) {
+    let full = ui.max_rect();
+    let persistent_n = btns.iter().rposition(|b| b.persistent).map_or(0, |i| i + 1);
+    let count = if show { btns.len() } else { persistent_n }.max(reserve_min.min(btns.len()));
+    let mut clicked = None;
+    let out = ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(full)
+            .layout(Layout::right_to_left(Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (i, b) in btns.iter().take(count).enumerate() {
+                if row_slot(ui, b, fade) {
+                    clicked = Some(i);
+                }
+            }
+            after(ui);
+        },
+    );
+    let used = out.response.rect;
+    let left_max = if used.width() > 0.5 {
+        used.min.x - 6.0
+    } else {
+        full.max.x
+    };
+    (clicked, left_max)
+}
+
+/// Área à esquerda das ações onde ficam ícone e nome (nunca invade as ações).
+fn row_left_ui(ui: &mut Ui, left_max: f32, add: impl FnOnce(&mut Ui)) {
+    let full = ui.max_rect();
+    let left = egui::Rect::from_min_max(
+        full.min,
+        egui::pos2(left_max.max(full.min.x + 24.0), full.max.y),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(left)
+            .layout(Layout::left_to_right(Align::Center)),
+        add,
+    );
+}
+
+/// Nome de linha que trunca com reticências ao faltar espaço (o nome completo vai no tooltip da linha).
+fn row_name(ui: &mut Ui, text: egui::RichText) {
+    ui.add(
+        egui::Label::new(text)
+            .truncate()
+            .selectable(false)
+            .show_tooltip_when_elided(false),
+    );
+}
+
 pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
     let n = app.settings.scenes.scenes.len();
+    let row_h = layout::LayoutMetrics::from_ctx(ui.ctx()).row_height();
 
     theme::dock_header(ui, tr("Cenas"), Some(n), &prism, |ui| {
         dock_actions(app, ui, DockId::Scenes);
@@ -163,56 +267,76 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     .as_ref()
                     .is_some_and(|(id, _)| *id == scene.id);
 
+                let on_air = is_on_air && (studio_mode || app.multistream.active);
                 let resp =
-                    theme::list_row(ui, is_selected, 32.0, Some(prism.palette.accent), |ui| {
-                        if idx < 9 {
-                            // Tecla de troca rápida (1–9) desenhada como capa de tecla.
-                            theme::kbd(ui, &(idx + 1).to_string());
+                    theme::list_row(ui, is_selected, row_h, Some(prism.palette.accent), |ui| {
+                        // Ações só no hover/seleção; o chip "No ar" reserva o espaço da lixeira para não pular.
+                        let (show, fade) = row_reveal(ui, &scene.id, is_selected);
+                        let btns: Vec<RowBtn> = if n > 1 {
+                            vec![RowBtn {
+                                icon: Icon::Trash,
+                                tip: tr("Remover cena"),
+                                active: false,
+                                persistent: false,
+                            }]
                         } else {
-                            ui.label(theme::num_text(
-                                ui,
-                                format!("{:02}", idx + 1),
-                                11.0,
-                                FontWeight::Medium,
-                                prism.palette.text_muted,
-                            ));
-                        }
-                        if renaming {
-                            if let Some((_, buf)) = app.renaming_scene.as_mut() {
-                                let r = ui.add(
-                                    egui::TextEdit::singleline(buf)
-                                        .desired_width(ui.available_width() - 34.0),
-                                );
-                                r.request_focus();
-                                if r.lost_focus() {
-                                    commit_rename = true;
+                            Vec::new()
+                        };
+                        let reserve = if on_air { btns.len() } else { 0 };
+                        let (clicked, left_max) =
+                            row_actions(ui, &btns, reserve, show, fade, |ui| {
+                                if on_air {
+                                    ui.add_space(4.0);
+                                    theme::chip(ui, tr("No ar"), theme::SPEC_RED);
                                 }
-                            }
-                        } else {
-                            ui.label(theme::text(
-                                ui,
-                                truncate(&scene.name, 22),
-                                12.5,
-                                if is_selected {
-                                    FontWeight::Medium
-                                } else {
-                                    FontWeight::Regular
-                                },
-                                if is_selected {
-                                    prism.palette.text_primary
-                                } else {
-                                    prism.palette.text_secondary
-                                },
-                            ));
+                            });
+                        if clicked.is_some() {
+                            delete_scene = Some(scene.id.clone());
                         }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if n > 1
-                                && theme::icon_button(ui, Icon::Trash, tr("Remover cena")).clicked()
-                            {
-                                delete_scene = Some(scene.id.clone());
+                        row_left_ui(ui, left_max, |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if idx < 9 {
+                                // Tecla de troca rápida (1–9) desenhada como capa de tecla.
+                                theme::kbd(ui, &(idx + 1).to_string());
+                            } else {
+                                ui.label(theme::num_text(
+                                    ui,
+                                    format!("{:02}", idx + 1),
+                                    11.0,
+                                    FontWeight::Medium,
+                                    prism.palette.text_muted,
+                                ));
                             }
-                            if is_on_air && (studio_mode || app.multistream.active) {
-                                theme::chip(ui, tr("No ar"), theme::SPEC_RED);
+                            if renaming {
+                                if let Some((_, buf)) = app.renaming_scene.as_mut() {
+                                    let r = ui.add(
+                                        egui::TextEdit::singleline(buf)
+                                            .desired_width(ui.available_width()),
+                                    );
+                                    r.request_focus();
+                                    if r.lost_focus() {
+                                        commit_rename = true;
+                                    }
+                                }
+                            } else {
+                                row_name(
+                                    ui,
+                                    theme::text(
+                                        ui,
+                                        scene.name.as_str(),
+                                        12.5,
+                                        if is_selected {
+                                            FontWeight::Medium
+                                        } else {
+                                            FontWeight::Regular
+                                        },
+                                        if is_selected {
+                                            prism.palette.text_primary
+                                        } else {
+                                            prism.palette.text_secondary
+                                        },
+                                    ),
+                                );
                             }
                         });
                     });
@@ -229,15 +353,19 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 if resp.double_clicked() {
                     start_rename = Some((scene.id.clone(), scene.name.clone()));
                 }
+                // O nome completo vai no tooltip (a linha trunca com reticências).
                 resp.on_hover_text(
-                    if idx < 9 {
-                        format!(
-                            "Clique ou tecle {} para selecionar · duplo clique para renomear",
-                            idx + 1
-                        )
-                    } else {
-                        tr("Clique para selecionar · duplo clique para renomear").to_string()
-                    } + tr(" · arraste para reordenar"),
+                    format!("{}\n", scene.name)
+                        + if idx < 9 {
+                            format!(
+                                "Clique ou tecle {} para selecionar · duplo clique para renomear",
+                                idx + 1
+                            )
+                        } else {
+                            tr("Clique para selecionar · duplo clique para renomear").to_string()
+                        }
+                        .as_str()
+                        + tr(" · arraste para reordenar"),
                 );
             }
             scene_move = reorder.finish(ui, &mut app.reorder_drag, "scenes");
@@ -383,6 +511,7 @@ fn duplicate_scene_in_place(app: &mut PrismCastNativeApp, id: &str) {
 
 pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
+    let row_h = layout::LayoutMetrics::from_ctx(ui.ctx()).row_height();
     let count = app.editing_scene().map(|s| s.items.len()).unwrap_or(0);
 
     let mut open_add_menu = None;
@@ -484,80 +613,97 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             .renaming_group
                             .as_ref()
                             .is_some_and(|(id, _)| *id == g.id);
-                        let resp = theme::list_row(
-                            ui,
-                            group_selected,
-                            30.0,
-                            Some(prism.palette.accent),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                let chev = if g.collapsed {
-                                    Icon::ChevronRight
-                                } else {
-                                    Icon::ChevronDown
-                                };
-                                if theme::icon_button(ui, chev, tr("Expandir / recolher")).clicked()
-                                {
-                                    group_actions.push(GroupAction::ToggleCollapsed(g.id.clone()));
-                                }
-                                let col = if !g.visible {
-                                    prism.palette.text_muted
-                                } else {
-                                    prism.palette.text_secondary
-                                };
-                                theme::icon(ui, Icon::Folder, 15.0, col);
-                                if renaming {
-                                    if let Some((_, buf)) = app.renaming_group.as_mut() {
-                                        let r = ui.add(
-                                            egui::TextEdit::singleline(buf)
-                                                .desired_width(ui.available_width() - 96.0),
-                                        );
-                                        r.request_focus();
-                                        if r.lost_focus() {
-                                            rename_commit = true;
-                                        }
-                                    }
-                                } else {
-                                    ui.label(theme::text(
-                                        ui,
-                                        format!("{} ({})", truncate(&g.name, 18), members.len()),
-                                        12.5,
-                                        if group_selected {
-                                            FontWeight::Medium
-                                        } else {
-                                            FontWeight::Regular
+                        let resp =
+                            theme::list_row(
+                                ui,
+                                group_selected,
+                                row_h,
+                                Some(prism.palette.accent),
+                                |ui| {
+                                    // Olho/cadeado: sempre visíveis só fora do padrão (oculto/travado), senão no hover.
+                                    let (show, fade) = row_reveal(ui, &g.id, group_selected);
+                                    let btns = [
+                                        RowBtn {
+                                            icon: if g.locked { Icon::Lock } else { Icon::Unlock },
+                                            tip: tr("Travar / destravar grupo"),
+                                            active: g.locked,
+                                            persistent: g.locked,
                                         },
-                                        if !g.visible {
+                                        RowBtn {
+                                            icon: if g.visible { Icon::Eye } else { Icon::EyeOff },
+                                            tip: tr("Mostrar / ocultar grupo"),
+                                            active: false,
+                                            persistent: !g.visible,
+                                        },
+                                    ];
+                                    let (clicked, left_max) =
+                                        row_actions(ui, &btns, 0, show, fade, |_| {});
+                                    match clicked {
+                                        Some(0) => group_actions
+                                            .push(GroupAction::ToggleLock(g.id.clone())),
+                                        Some(1) => group_actions
+                                            .push(GroupAction::ToggleVisible(g.id.clone())),
+                                        _ => {}
+                                    }
+                                    row_left_ui(ui, left_max, |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let chev = if g.collapsed {
+                                            Icon::ChevronRight
+                                        } else {
+                                            Icon::ChevronDown
+                                        };
+                                        if theme::icon_button_ex(
+                                            ui,
+                                            chev,
+                                            tr("Expandir / recolher"),
+                                            false,
+                                            ROW_SLOT,
+                                        )
+                                        .clicked()
+                                        {
+                                            group_actions
+                                                .push(GroupAction::ToggleCollapsed(g.id.clone()));
+                                        }
+                                        let col = if !g.visible {
                                             prism.palette.text_muted
                                         } else {
-                                            prism.palette.text_primary
-                                        },
-                                    ));
-                                }
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = 0.0;
-                                    if theme::icon_button(
-                                        ui,
-                                        if g.locked { Icon::Lock } else { Icon::Unlock },
-                                        tr("Travar / destravar grupo"),
-                                    )
-                                    .clicked()
-                                    {
-                                        group_actions.push(GroupAction::ToggleLock(g.id.clone()));
-                                    }
-                                    if theme::icon_button(
-                                        ui,
-                                        if g.visible { Icon::Eye } else { Icon::EyeOff },
-                                        tr("Mostrar / ocultar grupo"),
-                                    )
-                                    .clicked()
-                                    {
-                                        group_actions
-                                            .push(GroupAction::ToggleVisible(g.id.clone()));
-                                    }
-                                });
-                            },
-                        );
+                                            prism.palette.text_secondary
+                                        };
+                                        theme::icon(ui, Icon::Folder, 15.0, col);
+                                        if renaming {
+                                            if let Some((_, buf)) = app.renaming_group.as_mut() {
+                                                let r = ui.add(
+                                                    egui::TextEdit::singleline(buf)
+                                                        .desired_width(ui.available_width()),
+                                                );
+                                                r.request_focus();
+                                                if r.lost_focus() {
+                                                    rename_commit = true;
+                                                }
+                                            }
+                                        } else {
+                                            row_name(
+                                                ui,
+                                                theme::text(
+                                                    ui,
+                                                    format!("{} ({})", g.name, members.len()),
+                                                    12.5,
+                                                    if group_selected {
+                                                        FontWeight::Medium
+                                                    } else {
+                                                        FontWeight::Regular
+                                                    },
+                                                    if !g.visible {
+                                                        prism.palette.text_muted
+                                                    } else {
+                                                        prism.palette.text_primary
+                                                    },
+                                                ),
+                                            );
+                                        }
+                                    });
+                                },
+                            );
                         if resp.clicked() {
                             group_actions.push(GroupAction::SelectMembers(g.id.clone()));
                         }
@@ -575,7 +721,12 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 ui.close();
                             }
                         });
-                        resp.on_hover_text(tr("Clique para selecionar os membros do grupo"));
+                        resp.on_hover_text(format!(
+                            "{} ({})\n{}",
+                            g.name,
+                            members.len(),
+                            tr("Clique para selecionar os membros do grupo")
+                        ));
                         continue;
                     }
                     SourceRow::Item { idx, indent } => (idx, indent),
@@ -593,90 +744,101 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 );
                 item_rows.push(item.id.clone());
 
-                let resp = theme::list_row(ui, selected, 32.0, Some(prism.palette.accent), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if indent {
-                        ui.add_space(16.0);
-                    }
-                    let icon_col = if !item.visible {
-                        prism.palette.text_muted
-                    } else if selected {
-                        prism.palette.accent
-                    } else {
-                        prism.palette.text_secondary
-                    };
-                    theme::icon(ui, source_icon(item.source_type), 15.0, icon_col);
-                    ui.label(theme::text(
-                        ui,
-                        truncate(&item.name, 20),
-                        12.5,
-                        if selected {
-                            FontWeight::Medium
-                        } else {
-                            FontWeight::Regular
+                let resp = theme::list_row(ui, selected, row_h, Some(prism.palette.accent), |ui| {
+                    // Lixeira só no hover/seleção; olho e cadeado também ficam visíveis fora do padrão
+                    // (fonte oculta/travada). Reordenar é por arraste (e ↑↓ no menu de contexto).
+                    let (show, fade) = row_reveal(ui, &item.id, selected);
+                    let btns = [
+                        RowBtn {
+                            icon: Icon::Trash,
+                            tip: tr("Remover fonte"),
+                            active: false,
+                            persistent: false,
                         },
-                        if !item.visible {
-                            prism.palette.text_muted
-                        } else if selected {
-                            prism.palette.text_primary
-                        } else {
-                            prism.palette.text_secondary
-                        },
-                    ));
-                    if is_capture {
-                        let (col, tip) = match status {
-                            Some(CaptureStatus::Ok) => (theme::METER_OK, tr("Capturando")),
-                            Some(CaptureStatus::Missing) => {
-                                (theme::SPEC_AMBER, tr("Janela fechada"))
-                            }
-                            Some(CaptureStatus::Error) => {
-                                (theme::METER_CLIP, tr("Erro de captura"))
-                            }
-                            _ => (prism.palette.text_muted, tr("Conectando…")),
-                        };
-                        let (r, resp) =
-                            ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
-                        ui.painter().circle_filled(r.center(), 3.0, col);
-                        resp.on_hover_text(tip);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        if theme::icon_button(ui, Icon::Trash, tr("Remover fonte")).clicked() {
-                            remove_id = Some(item.id.clone());
-                        }
-                        if theme::icon_button(
-                            ui,
-                            if item.locked {
+                        RowBtn {
+                            icon: if item.locked {
                                 Icon::Lock
                             } else {
                                 Icon::Unlock
                             },
-                            tr("Travar / destravar"),
-                        )
-                        .clicked()
-                        {
-                            toggle_lock = Some(item.id.clone());
-                        }
-                        if theme::icon_button(
-                            ui,
-                            if item.visible {
+                            tip: tr("Travar / destravar"),
+                            active: item.locked,
+                            persistent: item.locked,
+                        },
+                        RowBtn {
+                            icon: if item.visible {
                                 Icon::Eye
                             } else {
                                 Icon::EyeOff
                             },
-                            tr("Mostrar / ocultar"),
-                        )
-                        .clicked()
-                        {
-                            toggle_vis = Some(item.id.clone());
+                            tip: tr("Mostrar / ocultar"),
+                            active: false,
+                            persistent: !item.visible,
+                        },
+                    ];
+                    let (clicked, left_max) = row_actions(ui, &btns, 0, show, fade, |_| {});
+                    match clicked {
+                        Some(0) => remove_id = Some(item.id.clone()),
+                        Some(1) => toggle_lock = Some(item.id.clone()),
+                        Some(2) => toggle_vis = Some(item.id.clone()),
+                        _ => {}
+                    }
+                    row_left_ui(ui, left_max, |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if indent {
+                            ui.add_space(16.0);
                         }
-                        if theme::icon_button(ui, Icon::ChevronDown, tr("Descer camada")).clicked()
-                        {
-                            move_delta = Some((item.id.clone(), -1));
+                        let icon_col = if !item.visible {
+                            prism.palette.text_muted
+                        } else if selected {
+                            prism.palette.accent
+                        } else {
+                            prism.palette.text_secondary
+                        };
+                        let icon_resp =
+                            theme::icon(ui, source_icon(item.source_type), 15.0, icon_col);
+                        if is_capture {
+                            // Ponto de status da captura no canto do ícone: verde = capturando,
+                            // âmbar = janela fechada, vermelho = erro, cinza = conectando.
+                            let (col, tip) = match status {
+                                Some(CaptureStatus::Ok) => (theme::METER_OK, tr("Capturando")),
+                                Some(CaptureStatus::Missing) => {
+                                    (theme::SPEC_AMBER, tr("Janela fechada"))
+                                }
+                                Some(CaptureStatus::Error) => {
+                                    (theme::METER_CLIP, tr("Erro de captura"))
+                                }
+                                _ => (prism.palette.text_muted, tr("Conectando…")),
+                            };
+                            let c = icon_resp.rect.right_bottom() - Vec2::splat(1.0);
+                            ui.painter().circle_filled(c, 5.0, col.gamma_multiply(0.28));
+                            ui.painter().circle_filled(c, 3.0, col);
+                            icon_resp.on_hover_text(format!(
+                                "{}: {}",
+                                tr("Status da captura"),
+                                tip
+                            ));
                         }
-                        if theme::icon_button(ui, Icon::ChevronUp, tr("Subir camada")).clicked() {
-                            move_delta = Some((item.id.clone(), 1));
-                        }
+                        row_name(
+                            ui,
+                            theme::text(
+                                ui,
+                                item.name.as_str(),
+                                12.5,
+                                if selected {
+                                    FontWeight::Medium
+                                } else {
+                                    FontWeight::Regular
+                                },
+                                if !item.visible {
+                                    prism.palette.text_muted
+                                } else if selected {
+                                    prism.palette.text_primary
+                                } else {
+                                    prism.palette.text_secondary
+                                },
+                            ),
+                        );
                     });
                 });
                 reorder.track(item_rows.len() - 1, &resp);
@@ -684,6 +846,16 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     select_id = Some((item.id.clone(), ui.input(|i| i.modifiers)));
                 }
                 resp.context_menu(|ui| {
+                    ui.set_min_width(190.0);
+                    if menu_entry(ui, Icon::ChevronUp, tr("Subir camada")) {
+                        move_delta = Some((item.id.clone(), 1));
+                        ui.close();
+                    }
+                    if menu_entry(ui, Icon::ChevronDown, tr("Descer camada")) {
+                        move_delta = Some((item.id.clone(), -1));
+                        ui.close();
+                    }
+                    ui.separator();
                     if selection.len() >= 2 && ui.button(tr("Agrupar itens selecionados")).clicked()
                     {
                         group_actions.push(GroupAction::Create(selection.clone()));
@@ -713,8 +885,10 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         ui.close();
                     }
                 });
+                // O nome completo vai no tooltip (a linha trunca com reticências).
                 resp.on_hover_text(format!(
-                    "{} · arraste para mudar a camada",
+                    "{}\n{} · arraste para mudar a camada",
+                    item.name,
                     source_type_badge(item.source_type)
                 ));
             }
