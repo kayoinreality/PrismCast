@@ -26,15 +26,37 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         let _ = fade_scale_in(&ctx, reveal_id(*id), false);
     }
 
+    let metrics = layout::LayoutMetrics::from_ctx(&ctx);
+    let avail_w = ui.available_width();
+    let avail_h = ui.available_height();
+
     // 1. Docks da barra lateral direita (abas), montados a partir do layout salvo.
-    let right_docks: Vec<DockId> = layout_now
+    let mut right_docks: Vec<DockId> = layout_now
         .right
         .iter()
         .copied()
         .filter(|d| !focus || *d == DockId::Chat)
         .collect();
-    let right_max_w = (ui.available_width() - 480.0).max(240.0);
-    let right_w = layout_now.right_width.min(right_max_w).max(240.0);
+    let mut bottom_docks: Vec<DockId> = layout_now
+        .bottom
+        .iter()
+        .copied()
+        .filter(|d| !focus || *d == DockId::Scenes)
+        .collect();
+    let right_max_w = (avail_w - 480.0).max(layout::RIGHT_MIN_W);
+    let right_w = layout::right_panel_width(layout_now.right_width, &metrics, avail_w);
+
+    // Reflow responsivo (só apresentação, o layout salvo não muda): em janelas estreitas o Mixer
+    // vira aba do painel direito; em janelas baixas a faixa inferior vira uma coluna com abas.
+    let right_reserved = if right_docks.is_empty() { 0.0 } else { right_w };
+    let plan = layout::bottom_plan(&metrics, &bottom_docks, avail_w - right_reserved - 4.0);
+    if plan.mixer_to_right {
+        bottom_docks.retain(|d| *d != DockId::Mixer);
+        if !right_docks.contains(&DockId::Mixer) {
+            right_docks.push(DockId::Mixer);
+        }
+    }
+
     let mut right_rect: Option<Rect> = None;
     if !right_docks.is_empty() {
         let right_resp = egui::Panel::right("studio_right_panel")
@@ -54,75 +76,78 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     .interact(handle, Id::unique("studio_right_splitter"), Sense::drag())
                     .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
                 if hr.dragged() {
-                    app.settings.ui_appearance.dock_layout.right_width =
-                        (right_w - hr.drag_delta().x).min(right_max_w).max(240.0);
+                    app.settings.ui_appearance.dock_layout.right_width = (right_w
+                        - hr.drag_delta().x)
+                        .min(right_max_w)
+                        .max(layout::RIGHT_MIN_W);
                 }
                 if hr.drag_stopped() {
                     app.persist_appearance();
                 }
 
-                let panel_h = ui.available_height();
-                GlassPanel::new()
-                    .padding(Margin::same(12))
-                    .min_height((panel_h - 24.0).max(180.0))
-                    .show(ui, |ui| {
-                        if focus {
-                            // Modo ao vivo: só o chat, sem abas.
-                            show_dock_body(app, ui, DockId::Chat);
-                            return;
-                        }
-                        let active = active_right_dock(app, &right_docks);
-                        let mut idx = right_docks.iter().position(|d| *d == active).unwrap_or(0);
-                        let labels: Vec<String> =
-                            right_docks.iter().map(|d| tab_label(app, *d)).collect();
-                        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                        // Scenes/Fontes/Mixer já trazem o próprio cabeçalho com as ações.
-                        let own_header =
-                            matches!(active, DockId::Scenes | DockId::Sources | DockId::Mixer);
-                        ui.horizontal(|ui| {
-                            let actions_w = if own_header { 0.0 } else { 40.0 };
-                            let seg_w = (ui.available_width() - actions_w).max(120.0);
-                            ui.allocate_ui(Vec2::new(seg_w, 30.0), |ui| {
-                                if ui
-                                    .add(
-                                        GlassSegmented::new(&mut idx, &refs)
-                                            .fill_width(true)
-                                            .height(30.0),
-                                    )
-                                    .changed()
-                                {
-                                    app.right_tab = RightTab::from_dock(right_docks[idx]);
+                // O conteúdo mora num Ui filho preso à área do painel: se ele for mais largo (ou
+                // mais alto) que o painel, só é recortado. Crescer o Ui do próprio painel faria o
+                // egui deslocar o retângulo reservado e os vizinhos passariam por cima dele.
+                let body = ui.available_rect_before_wrap();
+                show_in_rect(ui, body, body, "studio_right_body", |ui| {
+                    let panel_h = ui.available_height();
+                    GlassPanel::new()
+                        .padding(Margin::same(12))
+                        .min_height((panel_h - 24.0).max(180.0))
+                        .show(ui, |ui| {
+                            if focus {
+                                // Modo ao vivo: só o chat, sem abas.
+                                show_dock_body(app, ui, DockId::Chat);
+                                return;
+                            }
+                            let active = active_right_dock(app, &right_docks);
+                            let mut idx =
+                                right_docks.iter().position(|d| *d == active).unwrap_or(0);
+                            let labels: Vec<String> =
+                                right_docks.iter().map(|d| tab_label(app, *d)).collect();
+                            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                            // Scenes/Fontes/Mixer já trazem o próprio cabeçalho com as ações.
+                            let own_header =
+                                matches!(active, DockId::Scenes | DockId::Sources | DockId::Mixer);
+                            ui.horizontal(|ui| {
+                                let actions_w = if own_header { 0.0 } else { 40.0 };
+                                let seg_w = (ui.available_width() - actions_w).max(120.0);
+                                ui.allocate_ui(Vec2::new(seg_w, 30.0), |ui| {
+                                    if ui
+                                        .add(
+                                            GlassSegmented::new(&mut idx, &refs)
+                                                .fill_width(true)
+                                                .height(30.0),
+                                        )
+                                        .changed()
+                                    {
+                                        app.right_tab = RightTab::from_dock(right_docks[idx]);
+                                    }
+                                });
+                                if !own_header {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        dock_actions(app, ui, active);
+                                    });
                                 }
                             });
-                            if !own_header {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    dock_actions(app, ui, active);
-                                });
+                            // Abas inativas zeram a animação: a aba que entra faz fade ao ser escolhida.
+                            for d in right_docks.iter().filter(|d| **d != active) {
+                                let _ = fade_scale_in(&ctx, reveal_id(*d), false);
                             }
+                            ui.add_space(12.0);
+                            ui.scope(|ui| {
+                                ui.set_opacity(reveal(&ctx, active));
+                                show_dock_body(app, ui, active);
+                            });
                         });
-                        // Abas inativas zeram a animação: a aba que entra faz fade ao ser escolhida.
-                        for d in right_docks.iter().filter(|d| **d != active) {
-                            let _ = fade_scale_in(&ctx, reveal_id(*d), false);
-                        }
-                        ui.add_space(12.0);
-                        ui.scope(|ui| {
-                            ui.set_opacity(reveal(&ctx, active));
-                            show_dock_body(app, ui, active);
-                        });
-                    });
+                });
             });
         right_rect = Some(right_resp.response.rect);
     }
 
     // 2. Faixa inferior: docks lado a lado, com splitters entre eles e na borda superior.
-    let bottom_docks: Vec<DockId> = layout_now
-        .bottom
-        .iter()
-        .copied()
-        .filter(|d| !focus || *d == DockId::Scenes)
-        .collect();
-    let bottom_max_h = (ui.available_height() - 240.0).max(160.0);
-    let bottom_h = layout_now.bottom_height.min(bottom_max_h).max(160.0);
+    let bottom_max_h = layout::bottom_panel_max_height(avail_h);
+    let bottom_h = layout::bottom_panel_height(layout_now.bottom_height, &metrics, avail_h);
     let mut bottom_rect: Option<Rect> = None;
     let mut col_rects: Vec<(DockId, Rect)> = Vec::new();
     if !bottom_docks.is_empty() {
@@ -142,35 +167,91 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     .interact(handle, Id::unique("studio_bottom_splitter"), Sense::drag())
                     .on_hover_cursor(egui::CursorIcon::ResizeVertical);
                 if hr.dragged() {
-                    app.settings.ui_appearance.dock_layout.bottom_height =
-                        (bottom_h - hr.drag_delta().y).min(bottom_max_h).max(160.0);
+                    app.settings.ui_appearance.dock_layout.bottom_height = (bottom_h
+                        - hr.drag_delta().y)
+                        .min(bottom_max_h)
+                        .max(layout::BOTTOM_MIN_H);
                 }
                 if hr.drag_stopped() {
                     app.persist_appearance();
                 }
 
-                let total_w = ui.available_width();
-                let dock_h = ui.available_height();
-                let widths = layout::bottom_column_widths(&layout_now, &bottom_docks, total_w);
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let n = bottom_docks.len();
+                // Cada coluna é um Ui filho preso ao próprio retângulo (ver o painel direito).
+                let body = ui.available_rect_before_wrap();
+                let total_w = body.width();
+                let dock_h = body.height();
+                let n = bottom_docks.len();
+                if plan.tabbed {
+                    // Janela baixa: uma única coluna com abas, para devolver altura ao palco.
+                    for id in &bottom_docks {
+                        col_rects.push((*id, body));
+                    }
+                    let active = bottom_active_tab(&ctx, &bottom_docks);
+                    show_in_rect(ui, body, body, "studio_bottom_tabs", |ui| {
+                        GlassPanel::new()
+                            .padding(Margin::symmetric(10, 10))
+                            .min_height((dock_h - 20.0).max(140.0))
+                            .show(ui, |ui| {
+                                let mut idx =
+                                    bottom_docks.iter().position(|d| *d == active).unwrap_or(0);
+                                let labels: Vec<String> =
+                                    bottom_docks.iter().map(|d| tab_label(app, *d)).collect();
+                                let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                                ui.allocate_ui(Vec2::new(ui.available_width(), 30.0), |ui| {
+                                    if ui
+                                        .add(
+                                            GlassSegmented::new(&mut idx, &refs)
+                                                .fill_width(true)
+                                                .height(30.0),
+                                        )
+                                        .changed()
+                                    {
+                                        ctx.data_mut(|d| {
+                                            d.insert_temp(bottom_tab_id(), bottom_docks[idx]);
+                                        });
+                                    }
+                                });
+                                // Abas inativas zeram a animação: a que entra faz fade ao ser escolhida.
+                                for d in bottom_docks.iter().filter(|d| **d != active) {
+                                    let _ = fade_scale_in(&ctx, reveal_id(*d), false);
+                                }
+                                ui.add_space(8.0);
+                                ui.scope(|ui| {
+                                    ui.set_opacity(reveal(&ctx, active));
+                                    show_dock_with_header(app, ui, active);
+                                });
+                            });
+                    });
+                } else {
+                    let widths = layout::bottom_column_widths(&layout_now, &bottom_docks, total_w);
+                    let mut x = body.min.x;
                     for (i, id) in bottom_docks.iter().copied().enumerate() {
-                        let col = ui.allocate_ui_with_layout(
+                        let col = Rect::from_min_size(
+                            egui::pos2(x, body.min.y),
                             Vec2::new(widths[i], dock_h),
-                            Layout::top_down(Align::LEFT),
-                            |ui| {
-                                ui.set_opacity(reveal(&ctx, id));
-                                GlassPanel::new()
-                                    .padding(Margin::symmetric(10, 10))
-                                    .min_height((dock_h - 20.0).max(140.0))
-                                    .show(ui, |ui| show_dock_with_header(app, ui, id));
-                            },
                         );
-                        col_rects.push((id, col.response.rect));
+                        // O recorte tem meia folga de cada lado só para não cortar a sombra do vidro.
+                        let clip = col.expand2(Vec2::new(DOCK_GAP * 0.5, 0.0));
+                        show_in_rect(ui, col, clip, ("studio_bottom_col", id), |ui| {
+                            ui.set_opacity(reveal(&ctx, id));
+                            GlassPanel::new()
+                                .padding(Margin::symmetric(10, 10))
+                                .min_height((dock_h - 20.0).max(140.0))
+                                .show(ui, |ui| show_dock_with_header(app, ui, id));
+                        });
+                        col_rects.push((id, col));
+                        x += widths[i];
                         if i + 1 < n {
+                            let gap_rect = Rect::from_min_size(
+                                egui::pos2(x, body.min.y),
+                                Vec2::new(DOCK_GAP, dock_h),
+                            );
                             let gap = ui
-                                .allocate_response(Vec2::new(DOCK_GAP, dock_h), Sense::drag())
+                                .interact(
+                                    gap_rect,
+                                    Id::unique(("studio_bottom_gap", i)),
+                                    Sense::drag(),
+                                )
                                 .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
                             if gap.dragged() {
                                 layout::drag_column_splitter(
@@ -184,9 +265,10 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             if gap.drag_stopped() {
                                 app.persist_appearance();
                             }
+                            x += DOCK_GAP;
                         }
                     }
-                });
+                }
             });
         bottom_rect = Some(bottom_resp.response.rect);
     }
@@ -538,6 +620,40 @@ fn reveal_id(id: DockId) -> egui::Id {
 /// Progresso 0..1 da entrada de um dock (fade, com o helper de movimento do app).
 fn reveal(ctx: &egui::Context, id: DockId) -> f32 {
     fade_scale_in(ctx, reveal_id(id), true)
+}
+
+/// Executa `add` num Ui filho preso a `rect`, com o desenho recortado em `clip`.
+///
+/// Crescer o conteúdo não altera o Ui pai nem o retângulo reservado: o excedente é só recortado,
+/// então um dock largo demais nunca invade o vizinho nem desloca o painel que o contém.
+fn show_in_rect<R>(
+    ui: &mut Ui,
+    rect: Rect,
+    clip: Rect,
+    salt: impl egui::AsIdSalt,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(salt)
+            .max_rect(rect)
+            .layout(Layout::top_down(Align::LEFT)),
+    );
+    child.shrink_clip_rect(clip);
+    add(&mut child)
+}
+
+fn bottom_tab_id() -> Id {
+    Id::unique("studio_bottom_tab")
+}
+
+/// Aba ativa da faixa inferior em modo de abas (janela baixa); não é persistida.
+fn bottom_active_tab(ctx: &egui::Context, docks: &[DockId]) -> DockId {
+    let wanted = ctx.data(|d| d.get_temp::<DockId>(bottom_tab_id()));
+    match wanted {
+        Some(w) if docks.contains(&w) => w,
+        _ => docks[0],
+    }
 }
 
 /// Aba ativa da barra lateral; cai no primeiro dock se a aba salva não estiver mais nela.

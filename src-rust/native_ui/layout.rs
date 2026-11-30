@@ -149,10 +149,70 @@ impl DockLayout {
     }
 }
 
+/// Largura padrão salva do painel direito (`DockLayout::default`); valor diferente = ajuste do usuário.
+pub const DEFAULT_RIGHT_W: f32 = 320.0;
+/// Altura padrão salva da faixa inferior (`DockLayout::default`); valor diferente = ajuste do usuário.
+pub const DEFAULT_BOTTOM_H: f32 = 262.0;
+/// Largura mínima do painel direito.
+pub const RIGHT_MIN_W: f32 = 240.0;
+/// Altura mínima da faixa inferior.
+pub const BOTTOM_MIN_H: f32 = 160.0;
+/// Altura mínima da faixa inferior quando a altura padrão é proporcional à janela.
+pub const BOTTOM_COMPACT_MIN_H: f32 = 180.0;
+
+/// Largura mínima confortável de um dock quando ele ocupa uma coluna da faixa inferior.
+pub fn dock_min_width(id: DockId) -> f32 {
+    match id {
+        DockId::Scenes => 200.0,
+        DockId::Chat => 220.0,
+        DockId::Sources | DockId::Mixer | DockId::Properties => 240.0,
+    }
+}
+
+/// Soma dos mínimos dos `docks` mais os espaçamentos entre as colunas.
+pub fn bottom_min_total(docks: &[DockId]) -> f32 {
+    let mins: f32 = docks.iter().map(|d| dock_min_width(*d)).sum();
+    mins + DOCK_GAP * docks.len().saturating_sub(1) as f32
+}
+
+/// Os mínimos das colunas (com os espaçamentos) cabem em `total`, a largura da faixa?
+pub fn bottom_fits(docks: &[DockId], total: f32) -> bool {
+    bottom_min_total(docks) <= total
+}
+
+/// Ajusta larguras desejadas (`raw`) para somarem no máximo `avail`.
+///
+/// Se passar, reduz só a folga acima dos mínimos (`mins`), proporcionalmente; se nem os mínimos
+/// couberem, reduz os próprios mínimos na mesma proporção. Nunca devolve soma maior que `avail`.
+fn fit_widths(raw: &[f32], mins: &[f32], avail: f32) -> Vec<f32> {
+    let sum: f32 = raw.iter().sum();
+    if sum <= avail + 0.01 {
+        return raw.to_vec();
+    }
+    let min_sum: f32 = mins.iter().sum();
+    if min_sum >= avail {
+        let k = if min_sum > 0.0 { avail / min_sum } else { 0.0 };
+        return mins.iter().map(|m| m * k).collect();
+    }
+    let excess: f32 = raw
+        .iter()
+        .zip(mins)
+        .map(|(r, m)| (r - m).max(0.0))
+        .sum::<f32>()
+        .max(f32::EPSILON);
+    let room = avail - min_sum;
+    raw.iter()
+        .zip(mins)
+        .map(|(r, m)| m + (r - m).max(0.0) * room / excess)
+        .collect()
+}
+
 /// Larguras (px) das colunas da faixa inferior para os docks `docks`, em ordem.
 ///
 /// `total` é a largura disponível da faixa, sem os espaçamentos. Sem arraste de splitter,
-/// usa o cálculo automático que reproduz o layout original (Cenas | Fontes | Mixer).
+/// usa o cálculo automático que reproduz o layout original (Cenas | Fontes | Mixer). A soma das
+/// larguras mais os espaçamentos nunca passa de `total`: se os mínimos não couberem, eles são
+/// reduzidos proporcionalmente.
 pub fn bottom_column_widths(layout: &DockLayout, docks: &[DockId], total: f32) -> Vec<f32> {
     let n = docks.len();
     if n == 0 {
@@ -185,7 +245,8 @@ pub fn bottom_column_widths(layout: &DockLayout, docks: &[DockId], total: f32) -
         let scenes = (total * 0.26).clamp(200.0, 300.0);
         let sources = (total * 0.34).clamp(240.0, 400.0);
         let mixer = (total - scenes - sources - DOCK_GAP * 2.0).max(240.0);
-        return vec![scenes, sources, mixer];
+        let mins: Vec<f32> = docks.iter().map(|d| dock_min_width(*d)).collect();
+        return fit_widths(&[scenes, sources, mixer], &mins, avail);
     }
     vec![avail / n as f32; n]
 }
@@ -221,6 +282,60 @@ pub fn drag_column_splitter(
         }
     }
     layout.column_widths = weights;
+}
+
+/// Largura do painel direito: o valor salvo, ou o teto de `metrics` enquanto o usuário não o ajustou.
+///
+/// `avail_w` é a largura da área do workspace; sempre sobram 480 px para o palco (mínimo 240 px
+/// para o painel).
+pub fn right_panel_width(saved: f32, metrics: &LayoutMetrics, avail_w: f32) -> f32 {
+    let max_w = (avail_w - 480.0).max(RIGHT_MIN_W);
+    let w = if (saved - DEFAULT_RIGHT_W).abs() < 0.5 {
+        saved.min(metrics.right_panel_width())
+    } else {
+        saved
+    };
+    w.min(max_w).max(RIGHT_MIN_W)
+}
+
+/// Altura máxima da faixa inferior (o palco mantém ao menos 240 px).
+pub fn bottom_panel_max_height(avail_h: f32) -> f32 {
+    (avail_h - 240.0).max(BOTTOM_MIN_H)
+}
+
+/// Altura da faixa inferior: o valor salvo, ou ~30% da altura disponível (mínimo 180) em janelas
+/// de até 800 px de altura enquanto o usuário não a ajustou.
+pub fn bottom_panel_height(saved: f32, metrics: &LayoutMetrics, avail_h: f32) -> f32 {
+    let h = if metrics.hclass != HeightClass::Regular && (saved - DEFAULT_BOTTOM_H).abs() < 0.5 {
+        (avail_h * 0.30).max(BOTTOM_COMPACT_MIN_H)
+    } else {
+        saved
+    };
+    h.min(bottom_panel_max_height(avail_h)).max(BOTTOM_MIN_H)
+}
+
+/// Como a faixa inferior se apresenta numa janela (só apresentação: o layout salvo não muda).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BottomPlan {
+    /// O Mixer sai da faixa e aparece como aba do painel direito.
+    pub mixer_to_right: bool,
+    /// Os docks restantes viram uma única coluna com abas.
+    pub tabbed: bool,
+}
+
+/// Decide o reflow da faixa inferior para `docks` (já filtrados) e a largura `total` da faixa.
+///
+/// - `WidthClass::S`, ou mínimos que não cabem em `total`: o Mixer vai para o painel direito;
+/// - `HeightClass::Short`: os docks restantes (2 ou mais) viram uma coluna com abas.
+pub fn bottom_plan(metrics: &LayoutMetrics, docks: &[DockId], total: f32) -> BottomPlan {
+    let short = metrics.hclass == HeightClass::Short;
+    let mixer_to_right = docks.contains(&DockId::Mixer)
+        && (metrics.wclass == WidthClass::S || (!short && !bottom_fits(docks, total)));
+    let remaining = docks.len() - usize::from(mixer_to_right);
+    BottomPlan {
+        mixer_to_right,
+        tabbed: short && remaining >= 2,
+    }
 }
 
 /// Arraste de um dock pelo cabeçalho, guardado na memória do egui entre os quadros.
@@ -389,6 +504,53 @@ mod tests {
         assert!((total - (1400.0 - 16.0)).abs() < 0.5);
         assert_eq!(l.column_widths.len(), 3);
     }
+
+    #[test]
+    fn automatic_widths_never_exceed_total() {
+        let l = DockLayout::default();
+        for total in [0.0_f32, 100.0, 450.0, 600.0, 820.0, 1100.0, 1600.0] {
+            for docks in [
+                l.bottom.clone(),
+                vec![DockId::Scenes, DockId::Sources],
+                vec![
+                    DockId::Sources,
+                    DockId::Mixer,
+                    DockId::Chat,
+                    DockId::Properties,
+                ],
+            ] {
+                let gaps = DOCK_GAP * (docks.len() as f32 - 1.0);
+                let w = bottom_column_widths(&l, &docks, total);
+                assert_eq!(w.len(), docks.len());
+                let used: f32 = w.iter().sum::<f32>() + gaps;
+                assert!(
+                    used <= total.max(gaps) + 0.01,
+                    "total {total}: soma {used} passa do disponível ({w:?})"
+                );
+                assert!(w.iter().all(|x| *x >= 0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn small_totals_shrink_minimums_proportionally() {
+        let l = DockLayout::default();
+        // 600 px: os mínimos (200+240+240) não cabem em 584 e são reduzidos na mesma proporção.
+        let w = bottom_column_widths(&l, &l.bottom, 600.0);
+        assert!((w.iter().sum::<f32>() - 584.0).abs() < 0.01, "{w:?}");
+        assert!((w[0] / w[1] - 200.0 / 240.0).abs() < 0.001, "{w:?}");
+        // 820 px: os mínimos cabem; só a folga acima deles é reduzida.
+        let w = bottom_column_widths(&l, &l.bottom, 820.0);
+        assert!((w.iter().sum::<f32>() - 804.0).abs() < 0.01, "{w:?}");
+        assert!(w[0] >= 200.0 && w[1] >= 240.0 && w[2] >= 240.0, "{w:?}");
+        // 1100 px: o cálculo original já cabia e permanece.
+        let w = bottom_column_widths(&l, &l.bottom, 1100.0);
+        assert!(
+            (w[0] - 286.0).abs() < 0.01 && (w[1] - 374.0).abs() < 0.01,
+            "{w:?}"
+        );
+        assert!((w.iter().sum::<f32>() - 1084.0).abs() < 0.01, "{w:?}");
+    }
 }
 
 // ------------------------------------------------------------------ Faixas de resolução
@@ -498,5 +660,66 @@ mod metrics_tests {
         assert_eq!(LayoutMetrics::from_size(1279.0, 700.0).wclass, WidthClass::S);
         assert_eq!(LayoutMetrics::from_size(1279.0, 700.0).hclass, HeightClass::Short);
         assert_eq!(LayoutMetrics::from_size(2560.0, 1440.0).wclass, WidthClass::Xl);
+    }
+}
+
+#[cfg(test)]
+mod reflow_tests {
+    use super::*;
+
+    const TRIO: [DockId; 3] = [DockId::Scenes, DockId::Sources, DockId::Mixer];
+
+    #[test]
+    fn mixer_moves_to_right_panel_on_narrow_windows() {
+        let s = LayoutMetrics::from_size(1100.0, 900.0);
+        let p = bottom_plan(&s, &TRIO, 700.0);
+        assert!(p.mixer_to_right && !p.tabbed);
+        let m = LayoutMetrics::from_size(1366.0, 900.0);
+        assert!(!bottom_plan(&m, &TRIO, 960.0).mixer_to_right);
+        // Mínimos que não cabem também tiram o Mixer, mesmo fora da faixa S.
+        assert!(bottom_plan(&m, &TRIO, 600.0).mixer_to_right);
+        // Sem Mixer na faixa não há o que mover.
+        assert!(!bottom_plan(&s, &TRIO[..2], 700.0).mixer_to_right);
+    }
+
+    #[test]
+    fn short_windows_use_a_single_tabbed_column() {
+        let short = LayoutMetrics::from_size(1366.0, 700.0);
+        let p = bottom_plan(&short, &TRIO, 960.0);
+        assert!(p.tabbed && !p.mixer_to_right);
+        // Com um único dock restante não há abas.
+        let narrow_short = LayoutMetrics::from_size(1100.0, 700.0);
+        let p = bottom_plan(&narrow_short, &[DockId::Scenes, DockId::Mixer], 700.0);
+        assert!(p.mixer_to_right && !p.tabbed);
+        let regular = LayoutMetrics::from_size(1366.0, 768.0);
+        assert!(!bottom_plan(&regular, &TRIO, 960.0).tabbed);
+    }
+
+    #[test]
+    fn right_width_is_capped_until_the_user_resizes() {
+        let m = LayoutMetrics::from_size(1366.0, 768.0);
+        assert_eq!(right_panel_width(DEFAULT_RIGHT_W, &m, 1294.0), 300.0);
+        // Ajuste manual vale, respeitando o mínimo e a folga para o palco.
+        assert_eq!(right_panel_width(400.0, &m, 1294.0), 400.0);
+        assert_eq!(right_panel_width(210.0, &m, 1294.0), RIGHT_MIN_W);
+        assert_eq!(right_panel_width(560.0, &m, 900.0), 420.0);
+    }
+
+    #[test]
+    fn bottom_height_is_proportional_on_short_windows_only() {
+        let compact = LayoutMetrics::from_size(1366.0, 720.0);
+        assert_eq!(
+            bottom_panel_height(DEFAULT_BOTTOM_H, &compact, 560.0),
+            180.0
+        );
+        let h = bottom_panel_height(DEFAULT_BOTTOM_H, &compact, 700.0);
+        assert!((h - 210.0).abs() < 0.01, "{h}");
+        // Valor ajustado pelo usuário é respeitado.
+        assert_eq!(bottom_panel_height(300.0, &compact, 560.0), 300.0);
+        let regular = LayoutMetrics::from_size(1920.0, 1080.0);
+        assert_eq!(
+            bottom_panel_height(DEFAULT_BOTTOM_H, &regular, 900.0),
+            DEFAULT_BOTTOM_H
+        );
     }
 }
