@@ -6,6 +6,45 @@ use crate::protocol::{BlendMode, SourceSettings, SourceTransform, VideoFilter, V
 use crate::text_source::{parse_rgba, text_capture_key};
 use crate::video_filters::parse_hex_rgb;
 
+/// Seção do inspetor sem cartão (SPEC §3.3): hairline acima, sem fundo nem borda. Só o padding
+/// vertical vale; a largura é a do painel.
+struct InspectorSection {
+    pad: Margin,
+}
+
+impl InspectorSection {
+    fn new() -> Self {
+        Self {
+            pad: Margin::symmetric(0, 12),
+        }
+    }
+
+    fn padding(mut self, pad: Margin) -> Self {
+        self.pad = Margin {
+            left: 0,
+            right: 0,
+            top: pad.top.max(10),
+            bottom: pad.bottom.max(12),
+        };
+        self
+    }
+
+    fn show<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+        let p = theme::palette(ui.ctx());
+        let (rule, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter()
+            .hline(rule.x_range(), rule.top(), egui::Stroke::new(1.0, p.line));
+        Frame::NONE
+            .inner_margin(self.pad)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                add(ui)
+            })
+            .inner
+    }
+}
+
 // ------------------------------------------------------------------ Sidebar Direita: Propriedades
 
 pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
@@ -15,20 +54,22 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
 
     let Some(sel_id) = app.selected_item_id.clone() else {
-        ui.add_space(24.0);
-        theme::empty_state(
-            ui,
-            Icon::Layers,
-            tr("Nenhuma fonte selecionada"),
-            "Clique em uma fonte no palco ou na lista de Fontes\npara editar posição, recorte e captura.",
-        );
+        ui.add_space(28.0);
         ui.vertical_centered(|ui| {
+            ui.label(theme::text(
+                ui,
+                tr("Selecione uma fonte no palco ou na lista"),
+                12.5,
+                FontWeight::Regular,
+                prism.palette.text_muted,
+            ));
+            ui.add_space(12.0);
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(((ui.available_width() - 190.0) * 0.5).max(0.0));
                 if theme::button(
                     ui,
                     tr("Tela"),
-                    BtnOpts::new(Btn::Accent).icon(Icon::Monitor).small(),
+                    BtnOpts::new(Btn::Secondary).icon(Icon::Monitor).small(),
                 )
                 .clicked()
                 {
@@ -100,47 +141,51 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     egui::ScrollArea::vertical()
         .id_salt("props_scroll")
         .show(ui, |ui| {
+            // Cabeçalho (SPEC §3.3): ícone em quadrado de 30 px `INK_3`, nome 14/600 e subtítulo
+            // `FG_3` com o tipo da fonte. O nome é cortado com reticências.
+            let p = theme::palette(ui.ctx());
             ui.horizontal(|ui| {
-                // O chip do tipo fica à direita; o nome ocupa o que sobrar e é cortado com "…".
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    theme::chip(
-                        ui,
-                        &source_type_badge(item_snapshot.source_type).to_uppercase(),
-                        prism.palette.text_secondary,
-                    );
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        theme::icon(
+                let (sq, _) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(sq, egui::CornerRadius::same(8), p.ink_3);
+                crate::native_ui::icons::paint_icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(sq.center(), Vec2::splat(16.0)),
+                    source_icon(item_snapshot.source_type),
+                    p.fg_2,
+                );
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.add(
+                        egui::Label::new(theme::text(
                             ui,
-                            source_icon(item_snapshot.source_type),
-                            18.0,
-                            prism.palette.accent,
-                        );
-                        ui.add(
-                            egui::Label::new(theme::text(
-                                ui,
-                                item_snapshot.name.clone(),
-                                15.0,
-                                FontWeight::Semibold,
-                                prism.palette.text_primary,
-                            ))
-                            .truncate(),
-                        )
-                        .on_hover_text(&item_snapshot.name);
-                    });
+                            item_snapshot.name.clone(),
+                            14.0,
+                            FontWeight::Semibold,
+                            prism.palette.text_primary,
+                        ))
+                        .truncate(),
+                    )
+                    .on_hover_text(&item_snapshot.name);
+                    ui.label(theme::text(
+                        ui,
+                        source_type_badge(item_snapshot.source_type),
+                        11.5,
+                        FontWeight::Regular,
+                        prism.palette.text_muted,
+                    ));
                 });
             });
 
-            ui.add_space(8.0);
+            ui.add_space(12.0);
 
             // Seção específica por tipo de fonte
             if matches!(
                 item_snapshot.source_type,
                 SourceType::ScreenCapture | SourceType::WindowCapture
             ) {
-                GlassCard::new()
-                    .elevation(GlassElevation::Subtle)
+                InspectorSection::new()
                     .padding(Margin::same(11))
-                    .fill_width(true)
                     .show(ui, |ui| {
                         let (badge_txt, badge_var) = match status {
                             Some(CaptureStatus::Ok) => {
@@ -205,10 +250,8 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         }
                     });
             } else if item_snapshot.source_type == SourceType::ImageSource {
-                GlassCard::new()
-                    .elevation(GlassElevation::Subtle)
+                InspectorSection::new()
                     .padding(Margin::same(11))
-                    .fill_width(true)
                     .show(ui, |ui| {
                         let cur = item_snapshot
                             .settings
@@ -238,10 +281,8 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             if let Some(sc) = app.editing_scene_mut() {
                 if let Some(it) = sc.items.iter_mut().find(|i| i.id == sel_id) {
                     if it.source_type == SourceType::SceneSource {
-                        GlassCard::new()
-                            .elevation(GlassElevation::Subtle)
+                        InspectorSection::new()
                             .padding(Margin::same(10))
-                            .fill_width(true)
                             .show(ui, |ui| {
                                 ui.label(tr("Cena de origem"));
                                 let current = it.settings.scene_id.clone().unwrap_or_default();
@@ -266,10 +307,8 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         ui.add_space(8.0);
                     }
                     if it.source_type == SourceType::ColorSource {
-                        GlassCard::new()
-                            .elevation(GlassElevation::Subtle)
+                        InspectorSection::new()
                             .padding(Margin::same(10))
-                            .fill_width(true)
                             .show(ui, |ui| {
                                 let mut hex = it
                                     .settings
@@ -294,10 +333,8 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     }
 
                     if it.source_type == SourceType::BrowserSource {
-                        GlassCard::new()
-                            .elevation(GlassElevation::Subtle)
+                        InspectorSection::new()
                             .padding(Margin::same(10))
-                            .fill_width(true)
                             .show(ui, |ui| {
                                 let mut url = it.settings.url.clone().unwrap_or_default();
                                 ui.label(tr("URL do Widget:"));
@@ -353,20 +390,26 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     };
 
                     // Cartão de Posição & Dimensões
-                    GlassCard::new()
-                        .elevation(GlassElevation::Subtle)
+                    InspectorSection::new()
                         .padding(Margin::same(11))
-                        .fill_width(true)
                         .show(ui, |ui| {
-                            theme::section_heading(
-                                ui,
-                                if vertical {
-                                    tr("POSIÇÃO NO 9:16")
-                                } else {
-                                    tr("POSIÇÃO NO 16:9")
-                                },
-                                &prism,
-                            );
+                            ui.horizontal(|ui| {
+                                theme::section_heading(ui, tr("Posição e tamanho"), &prism);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(theme::num_text(
+                                        ui,
+                                        format!(
+                                            "{} {}×{}",
+                                            tr("px em"),
+                                            base_w as i32,
+                                            base_h as i32
+                                        ),
+                                        10.5,
+                                        FontWeight::Regular,
+                                        prism.palette.text_muted,
+                                    ));
+                                });
+                            });
                             ui.add_space(6.0);
 
                             let mut px_x = (tf.x * cw).round() as i32;
@@ -374,58 +417,46 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             let mut px_w = (tf.width * cw).round() as i32;
                             let mut px_h = (tf.height * ch).round() as i32;
 
-                            // Campos numéricos em 2 pares por linha, preenchendo a largura do cartão.
-                            let drag_w = pair_drag_width(ui, 14.0);
-                            ui.scope(|ui| {
-                                ui.spacing_mut().interact_size.x = drag_w;
-                                egui::Grid::new("tf_grid")
-                                    .num_columns(4)
-                                    .min_col_width(0.0)
-                                    .spacing(Vec2::new(6.0, 6.0))
-                                    .show(ui, |ui| {
-                                        ui.label("X");
-                                        if ui
-                                            .add(egui::DragValue::new(&mut px_x).speed(2))
-                                            .changed()
-                                        {
-                                            tf.x = px_x as f32 / cw;
-                                            dirty = true;
-                                        }
-                                        ui.label("Y");
-                                        if ui
-                                            .add(egui::DragValue::new(&mut px_y).speed(2))
-                                            .changed()
-                                        {
-                                            tf.y = px_y as f32 / ch;
-                                            dirty = true;
-                                        }
-                                        ui.end_row();
-                                        ui.label(tr("L"));
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut px_w)
-                                                    .range(32..=7680)
-                                                    .speed(4),
-                                            )
-                                            .changed()
-                                        {
-                                            tf.width = px_w as f32 / cw;
-                                            dirty = true;
-                                        }
-                                        ui.label(tr("A"));
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut px_h)
-                                                    .range(32..=7680)
-                                                    .speed(4),
-                                            )
-                                            .changed()
-                                        {
-                                            tf.height = px_h as f32 / ch;
-                                            dirty = true;
-                                        }
-                                        ui.end_row();
-                                    });
+                            // Campos com rótulo interno (X, Y, L, A), dois por linha (SPEC §2).
+                            let fw = ((ui.available_width() - 8.0) * 0.5).max(60.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let rx = theme::labeled_field(ui, "X", fw, |ui| {
+                                    ui.add(egui::DragValue::new(&mut px_x).speed(2))
+                                });
+                                if rx.changed() {
+                                    tf.x = px_x as f32 / cw;
+                                    dirty = true;
+                                }
+                                let ry = theme::labeled_field(ui, "Y", fw, |ui| {
+                                    ui.add(egui::DragValue::new(&mut px_y).speed(2))
+                                });
+                                if ry.changed() {
+                                    tf.y = px_y as f32 / ch;
+                                    dirty = true;
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let rw = theme::labeled_field(ui, tr("L"), fw, |ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut px_w).range(32..=7680).speed(4),
+                                    )
+                                });
+                                if rw.changed() {
+                                    tf.width = px_w as f32 / cw;
+                                    dirty = true;
+                                }
+                                let rh = theme::labeled_field(ui, tr("A"), fw, |ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut px_h).range(32..=7680).speed(4),
+                                    )
+                                });
+                                if rh.changed() {
+                                    tf.height = px_h as f32 / ch;
+                                    dirty = true;
+                                }
                             });
 
                             ui.add_space(8.0);
@@ -463,12 +494,10 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     // Trabalha numa cópia e aplica depois do palco, para que o desfazer guarde o estado anterior.
                     let mut ntf = tf.clone();
                     let mut tf_changed: Option<bool> = None;
-                    GlassCard::new()
-                        .elevation(GlassElevation::Subtle)
+                    InspectorSection::new()
                         .padding(Margin::same(11))
-                        .fill_width(true)
                         .show(ui, |ui| {
-                            theme::section_heading(ui, tr("TRANSFORMAÇÃO"), &prism);
+                            theme::section_heading(ui, tr("Transformação"), &prism);
                             ui.add_space(6.0);
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(tr("Rotação (°)"));
@@ -542,7 +571,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             }
                             ui.add_space(8.0);
                             ui.label(
-                                RichText::new(tr("ALINHAMENTO"))
+                                RichText::new(tr("Alinhamento"))
                                     .size(10.5)
                                     .color(prism.palette.text_secondary),
                             );
@@ -648,89 +677,66 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     }
                     ui.add_space(8.0);
                     // Cartão de Recorte
-                    GlassCard::new()
-                        .elevation(GlassElevation::Subtle)
+                    InspectorSection::new()
                         .padding(Margin::same(11))
-                        .fill_width(true)
                         .show(ui, |ui| {
-                            theme::section_heading(ui, tr("RECORTE (%) · ALT + ARRASTAR"), &prism);
+                            theme::section_heading(ui, tr("Recorte (%) · Alt + arrastar"), &prism);
                             ui.add_space(6.0);
                             let mut ct = (tf.crop_top.unwrap_or(0.0) * 100.0).round();
                             let mut cb = (tf.crop_bottom.unwrap_or(0.0) * 100.0).round();
                             let mut cl = (tf.crop_left.unwrap_or(0.0) * 100.0).round();
                             let mut cr = (tf.crop_right.unwrap_or(0.0) * 100.0).round();
 
-                            let drag_w = pair_drag_width(ui, 30.0);
-                            ui.scope(|ui| {
-                                ui.spacing_mut().interact_size.x = drag_w;
-                                egui::Grid::new("crop_grid")
-                                    .num_columns(4)
-                                    .min_col_width(0.0)
-                                    .spacing(Vec2::new(6.0, 4.0))
-                                    .show(ui, |ui| {
-                                        ui.label(tr("Topo"));
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut ct)
-                                                    .range(0.0..=85.0)
-                                                    .suffix("%"),
-                                            )
-                                            .changed()
-                                        {
-                                            tf.crop_top = Some(ct / 100.0);
-                                            dirty = true;
-                                        }
-                                        ui.label(tr("Base"));
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut cb)
-                                                    .range(0.0..=85.0)
-                                                    .suffix("%"),
-                                            )
-                                            .changed()
-                                        {
-                                            tf.crop_bottom = Some(cb / 100.0);
-                                            dirty = true;
-                                        }
-                                        ui.end_row();
-                                        ui.label(tr("Esq"));
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut cl)
-                                                    .range(0.0..=85.0)
-                                                    .suffix("%"),
-                                            )
-                                            .changed()
-                                        {
-                                            tf.crop_left = Some(cl / 100.0);
-                                            dirty = true;
-                                        }
-                                        ui.label(tr("Dir"));
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut cr)
-                                                    .range(0.0..=85.0)
-                                                    .suffix("%"),
-                                            )
-                                            .changed()
-                                        {
-                                            tf.crop_right = Some(cr / 100.0);
-                                            dirty = true;
-                                        }
-                                        ui.end_row();
-                                    });
+                            // Quatro campos com rótulo interno (↑ ↓ ← →), em uma linha (SPEC §3.3).
+                            let fw = ((ui.available_width() - 18.0) / 4.0).max(40.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let r_top = theme::labeled_field(ui, "↑", fw, |ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut ct).range(0.0..=85.0).suffix("%"),
+                                    )
+                                });
+                                if r_top.changed() {
+                                    tf.crop_top = Some(ct / 100.0);
+                                    dirty = true;
+                                }
+                                let r_bottom = theme::labeled_field(ui, "↓", fw, |ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut cb).range(0.0..=85.0).suffix("%"),
+                                    )
+                                });
+                                if r_bottom.changed() {
+                                    tf.crop_bottom = Some(cb / 100.0);
+                                    dirty = true;
+                                }
+                                let r_left = theme::labeled_field(ui, "←", fw, |ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut cl).range(0.0..=85.0).suffix("%"),
+                                    )
+                                });
+                                if r_left.changed() {
+                                    tf.crop_left = Some(cl / 100.0);
+                                    dirty = true;
+                                }
+                                let r_right = theme::labeled_field(ui, "→", fw, |ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut cr).range(0.0..=85.0).suffix("%"),
+                                    )
+                                });
+                                if r_right.changed() {
+                                    tf.crop_right = Some(cr / 100.0);
+                                    dirty = true;
+                                }
                             });
                         });
 
                     ui.add_space(8.0);
 
                     // Cartão de Estilo Visual da Fonte
-                    GlassCard::new()
-                        .elevation(GlassElevation::Subtle)
+                    InspectorSection::new()
                         .padding(Margin::same(11))
-                        .fill_width(true)
                         .show(ui, |ui| {
-                            theme::section_heading(ui, tr("ESTILO DA CAMADA"), &prism);
+                            theme::section_heading(ui, tr("Aparência"), &prism);
                             ui.add_space(6.0);
                             let mut op_pct = tf.opacity * 100.0;
                             if ui
@@ -761,10 +767,8 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             }
 
             ui.add_space(8.0);
-            GlassCard::new()
-                .elevation(GlassElevation::Subtle)
+            InspectorSection::new()
                 .padding(Margin::same(11))
-                .fill_width(true)
                 .show(ui, |ui| {
                     let mut nf = item_snapshot.video_filters.clone();
                     if let Some(commit) = show_filters_section(ui, &mut nf, &prism) {
@@ -912,12 +916,6 @@ fn blend_label(mode: BlendMode) -> &'static str {
     }
 }
 
-/// Largura de cada campo numérico numa grade de 2 pares "rótulo + campo" por linha, para que
-/// os campos preencham a largura disponível (com respiro de 6 pt entre as 4 colunas).
-fn pair_drag_width(ui: &Ui, label_w: f32) -> f32 {
-    ((ui.available_width() - 2.0 * label_w - 3.0 * 6.0) * 0.5).clamp(44.0, 140.0)
-}
-
 /// Slider que preenche a largura disponível (reserva ~64 pt para o campo numérico ao lado).
 fn fill_slider(
     ui: &mut Ui,
@@ -1012,12 +1010,10 @@ fn show_ndi_props(
     let mut changed = false;
     let mut list_requested = false;
     let snap = super::settings_ndi::snapshot();
-    GlassCard::new()
-        .elevation(GlassElevation::Subtle)
+    InspectorSection::new()
         .padding(Margin::same(10))
-        .fill_width(true)
         .show(ui, |ui| {
-            theme::section_heading(ui, tr("FONTE NDI"), prism);
+            theme::section_heading(ui, tr("Fonte NDI"), prism);
             ui.add_space(6.0);
             if snap.found == Some(false) {
                 ui.label(
@@ -1103,12 +1099,10 @@ fn show_ndi_props(
 
 fn show_media_props(ui: &mut Ui, it: &mut SceneItem, prism: &egui_prismglass::PrismTheme) -> bool {
     let mut changed = false;
-    GlassCard::new()
-        .elevation(GlassElevation::Subtle)
+    InspectorSection::new()
         .padding(Margin::same(10))
-        .fill_width(true)
         .show(ui, |ui| {
-            theme::section_heading(ui, tr("ARQUIVO DE MÍDIA"), prism);
+            theme::section_heading(ui, tr("Arquivo de mídia"), prism);
             ui.add_space(6.0);
 
             let mut list = media_playlist(it);
@@ -1230,12 +1224,10 @@ fn show_slideshow_props(
     prism: &egui_prismglass::PrismTheme,
 ) -> bool {
     let mut changed = false;
-    GlassCard::new()
-        .elevation(GlassElevation::Subtle)
+    InspectorSection::new()
         .padding(Margin::same(10))
-        .fill_width(true)
         .show(ui, |ui| {
-            theme::section_heading(ui, tr("SLIDESHOW DE IMAGENS"), prism);
+            theme::section_heading(ui, tr("Slideshow de imagens"), prism);
             ui.add_space(6.0);
             let folder = it
                 .settings
@@ -1370,12 +1362,10 @@ fn show_text_props(
     }
     let mut out = TextPropsOutcome::default();
     let mut changed = false;
-    GlassCard::new()
-        .elevation(GlassElevation::Subtle)
+    InspectorSection::new()
         .padding(Margin::same(10))
-        .fill_width(true)
         .show(ui, |ui| {
-            theme::section_heading(ui, tr("TEXTO"), prism);
+            theme::section_heading(ui, tr("Texto"), prism);
             ui.add_space(6.0);
 
             // Conteúdo digitado (usado quando não há arquivo lido com sucesso).
@@ -1762,8 +1752,52 @@ fn show_text_props(
 
 // ------------------------------------------------------------------ Sidebar Direita: Multichat
 
+/// Filtro de plataforma do chat (SPEC §3.3): 0 = todos, 1 = Twitch, 2 = YouTube, 3 = Kick.
+fn chat_filter_id() -> egui::Id {
+    egui::Id::NULL.with("chat_platform_filter")
+}
+
+/// Chip clicável de filtro do chat: pílula de 24 px; ativo com texto `FG` e borda `FG_3`.
+fn chat_filter_chip(ui: &mut Ui, label: &str, active: bool) -> egui::Response {
+    let p = theme::palette(ui.ctx());
+    let g = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        theme::font(ui, 11.5, FontWeight::Medium),
+        p.fg_2,
+    );
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(g.size().x + 20.0, 24.0), egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        let (stroke, text) = if active {
+            (p.fg_3, p.fg)
+        } else if resp.hovered() {
+            (p.line_2, p.fg)
+        } else {
+            (p.line_2, p.fg_2)
+        };
+        let painter = ui.painter();
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(12),
+            egui::Stroke::new(1.0, stroke),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(rect.center() - g.size() * 0.5, g, text);
+    }
+    resp
+}
+
 pub(crate) fn show_chat_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
+    let p = theme::palette(ui.ctx());
+    let filter_id = chat_filter_id();
+    let filter: usize = ui
+        .ctx()
+        .data(|d| d.get_temp::<usize>(filter_id))
+        .unwrap_or(0);
 
     theme::dock_header(ui, tr("Multichat ao vivo"), None, &prism, |ui| {
         if theme::icon_button(ui, Icon::Refresh, tr("Reconectar Twitch, YouTube e Kick")).clicked()
@@ -1775,9 +1809,71 @@ pub(crate) fn show_chat_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     .await;
             });
         }
+        if theme::icon_button(ui, Icon::Window, tr("Abrir em janela própria")).clicked() {
+            app.chat_detached = true;
+        }
     });
 
-    let feed_h = (ui.available_height() - 46.0).max(120.0);
+    if app.chat_detached {
+        // Chat destacado: a aba mostra o aviso e devolve o chat ao painel quando pedido.
+        ui.add_space(28.0);
+        ui.vertical_centered(|ui| {
+            ui.label(theme::text(
+                ui,
+                tr("O chat está em outra janela"),
+                14.0,
+                FontWeight::Semibold,
+                p.fg,
+            ));
+            ui.add_space(10.0);
+            if theme::button(
+                ui,
+                tr("Trazer de volta"),
+                BtnOpts::new(Btn::Secondary).small(),
+            )
+            .clicked()
+            {
+                app.chat_detached = false;
+            }
+        });
+        return;
+    }
+    chat_body(app, ui, filter_id, filter);
+}
+
+/// Corpo do chat: chips de plataforma, mensagens e caixa de resposta. Usado pela aba do painel e
+/// pela janela própria; o filtro selecionado fica guardado na memória do egui.
+pub(crate) fn chat_body(
+    app: &mut PrismCastNativeApp,
+    ui: &mut Ui,
+    filter_id: egui::Id,
+    mut filter: usize,
+) {
+    let p = theme::palette(ui.ctx());
+
+    // Chips de filtro por plataforma (SPEC §3.3).
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let labels = [tr("Todos"), "Twitch", "YouTube", "Kick"];
+        for (i, label) in labels.iter().enumerate() {
+            if chat_filter_chip(ui, label, filter == i).clicked() {
+                filter = i;
+            }
+        }
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(filter_id, filter));
+    ui.add_space(8.0);
+
+    let platform_ok = |m: &crate::protocol::MultiChatMessage| match filter {
+        1 => m.platform == ChatPlatform::Twitch,
+        2 => m.platform == ChatPlatform::Youtube,
+        3 => m.platform == ChatPlatform::Kick,
+        _ => true,
+    };
+
+    // Caixa de resposta no rodapé: raio 12, borda `LINE_2`, fundo `INK_1` (SPEC §3.3).
+    let composer_h = 84.0;
+    let feed_h = (ui.available_height() - composer_h - 8.0).max(120.0);
     egui::ScrollArea::vertical()
         .id_salt("multichat_feed")
         .stick_to_bottom(true)
@@ -1804,11 +1900,11 @@ pub(crate) fn show_chat_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     }
                 });
             }
-            for msg in &app.chat_messages {
-                let (plat_lbl, plat_col) = match msg.platform {
-                    ChatPlatform::Twitch => ("TW", theme::TWITCH),
-                    ChatPlatform::Youtube => ("YT", theme::YOUTUBE),
-                    ChatPlatform::Kick => ("KK", theme::KICK),
+            for msg in app.chat_messages.iter().filter(|m| platform_ok(m)) {
+                let (letter, color) = match msg.platform {
+                    ChatPlatform::Twitch => ("T", theme::TWITCH),
+                    ChatPlatform::Youtube => ("Y", theme::YOUTUBE),
+                    ChatPlatform::Kick => ("K", theme::KICK),
                 };
                 let text_body: String = msg
                     .fragments
@@ -1820,63 +1916,159 @@ pub(crate) fn show_chat_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     .collect();
 
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    theme::chip(ui, plat_lbl, plat_col);
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    theme::letter_badge(ui, letter, color);
                     ui.label(theme::text(
                         ui,
                         &msg.name,
                         12.5,
                         FontWeight::Semibold,
-                        prism.palette.text_primary,
+                        p.fg,
                     ));
-                    ui.label(theme::text(
-                        ui,
-                        text_body,
-                        12.5,
-                        FontWeight::Regular,
-                        prism.palette.text_secondary,
-                    ));
+                    ui.label(theme::text(ui, text_body, 12.5, FontWeight::Regular, p.fg_2));
                 });
-                ui.add_space(5.0);
+                ui.add_space(7.0);
             }
         });
 
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        let resp = ui.add(
-            egui::TextEdit::singleline(&mut app.chat_input)
-                .desired_width((ui.available_width() - 40.0).max(80.0))
-                .margin(Margin::symmetric(10, 7))
-                .hint_text(tr("Enviar no chat da Twitch…")),
-        );
-        let send = (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-            || theme::button(
-                ui,
-                "",
-                BtnOpts::new(Btn::Accent).icon(Icon::Send).height(32.0),
-            )
-            .on_hover_text(tr("Enviar (Enter)"))
-            .clicked();
-        if send && !app.chat_input.trim().is_empty() {
-            let text = app.chat_input.trim().to_string();
-            app.chat_input.clear();
-            let engine = app.engine.clone();
-            let tx = app.bg_tx.clone();
-            app.rt.spawn(async move {
-                let res = engine
-                    .handle_command("twitch_send_chat", json!({ "message": text }))
-                    .await;
-                if res.get("ok").and_then(|v| v.as_bool()) == Some(false) {
-                    let err = res
-                        .get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(tr("Conecte a Twitch em Destinos para enviar mensagens."));
-                    let _ = tx.send(BgUiMsg::Toast {
-                        message: err.to_string(),
-                        is_error: true,
-                    });
-                }
+    ui.add_space(8.0);
+    let mut send_now = false;
+    egui::Frame::NONE
+        .stroke(egui::Stroke::new(1.0, p.line_2))
+        .corner_radius(egui::CornerRadius::same(12))
+        .fill(p.ink_1)
+        .inner_margin(Margin {
+            left: 12,
+            right: 10,
+            top: 10,
+            bottom: 8,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut app.chat_input)
+                    .frame(egui::Frame::NONE)
+                    .desired_width(ui.available_width())
+                    .font(theme::font(ui, 12.5, FontWeight::Regular))
+                    .hint_text(
+                        egui::RichText::new(tr("Responder no chat da Twitch…")).color(p.fg_3),
+                    ),
+            );
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                send_now = true;
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                // Destino atual do envio: a Twitch (único chat com envio nesta versão).
+                theme::chip(ui, "Twitch", p.fg_2);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::button(
+                        ui,
+                        "",
+                        BtnOpts::new(Btn::Accent)
+                            .icon(Icon::Send)
+                            .height(26.0)
+                            .pill(true),
+                    )
+                    .on_hover_text(tr("Enviar (Enter)"))
+                    .clicked()
+                    {
+                        send_now = true;
+                    }
+                });
             });
+        });
+
+    if send_now && !app.chat_input.trim().is_empty() {
+        let text = app.chat_input.trim().to_string();
+        app.chat_input.clear();
+        let engine = app.engine.clone();
+        let tx = app.bg_tx.clone();
+        app.rt.spawn(async move {
+            let res = engine
+                .handle_command("twitch_send_chat", json!({ "message": text }))
+                .await;
+            if res.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                let err = res
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(tr("Conecte a Twitch em Destinos para enviar mensagens."));
+                let _ = tx.send(BgUiMsg::Toast {
+                    message: err.to_string(),
+                    is_error: true,
+                });
+            }
+        });
+    }
+}
+
+/// Janela própria do chat (SPEC §3.6): viewport separada de 420×640 com título "Chat · PrismCast",
+/// cabeçalho "● Ao vivo · cronômetro" (ou "Fora do ar") e o mesmo corpo do painel. Fechar a janela
+/// devolve o chat ao painel. Sem viewports múltiplos, o egui a mostra como janela flutuante.
+pub(crate) fn show_chat_window(app: &mut PrismCastNativeApp, ctx: &Context) {
+    if !app.chat_detached {
+        return;
+    }
+    let mut builder = egui::ViewportBuilder::default()
+        .with_title(tr("Chat · PrismCast"))
+        .with_inner_size([420.0, 640.0])
+        .with_min_inner_size([320.0, 360.0]);
+    if let Some(icon) = crate::native_ui::load_app_icon() {
+        builder = builder.with_icon(std::sync::Arc::new(icon));
+    }
+    ctx.show_viewport_immediate(
+        egui::ViewportId::from_hash_of("prismcast-chat-window"),
+        builder,
+        |ui, _class| {
+            if ui.ctx().input(|i| i.viewport().close_requested()) {
+                app.chat_detached = false;
+                return;
+            }
+            let p = theme::palette(ui.ctx());
+            egui::CentralPanel::default()
+                .frame(Frame::NONE.fill(p.black).inner_margin(Margin::same(12)))
+                .show(ui, |ui| {
+                    chat_window_header(app, ui, &p);
+                    ui.add_space(8.0);
+                    let filter_id = chat_filter_id();
+                    let filter = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<usize>(filter_id))
+                        .unwrap_or(0);
+                    chat_body(app, ui, filter_id, filter);
+                });
+        },
+    );
+}
+
+/// Cabeçalho da janela do chat: ponto vermelho, "Ao vivo" e o cronômetro mono; ou "Fora do ar".
+fn chat_window_header(app: &PrismCastNativeApp, ui: &mut Ui, p: &theme::Palette) {
+    ui.horizontal(|ui| {
+        if let Some(secs) = live_uptime(app).filter(|_| app.multistream.active) {
+            theme::status_dot(ui, theme::SPEC_RED, false);
+            ui.label(theme::text(
+                ui,
+                tr("Ao vivo"),
+                12.0,
+                FontWeight::Medium,
+                p.fg_2,
+            ));
+            ui.label(theme::num_text(
+                ui,
+                theme::format_hms(secs),
+                12.0,
+                FontWeight::Regular,
+                p.fg_3,
+            ));
+        } else {
+            theme::status_dot(ui, p.fg_4, false);
+            ui.label(theme::text(
+                ui,
+                tr("Fora do ar"),
+                12.0,
+                FontWeight::Regular,
+                p.fg_3,
+            ));
         }
     });
 }
@@ -1975,7 +2167,7 @@ fn show_filters_section(
     prism: &egui_prismglass::PrismTheme,
 ) -> Option<bool> {
     let mut commit: Option<bool> = None;
-    theme::section_heading(ui, tr("FILTROS"), prism);
+    theme::section_heading(ui, tr("Filtros"), prism);
     ui.add_space(6.0);
     if filters.is_empty() {
         ui.label(tr("Nenhum filtro aplicado."));

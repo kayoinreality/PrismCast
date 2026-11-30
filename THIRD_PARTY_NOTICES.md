@@ -38,3 +38,13 @@ aplicativo: o **NDI Runtime** é carregado em tempo de execução, quando instal
 (`https://ndi.video/tools/`).
 
 NDI® is a registered trademark of Vizrt NDI AB.
+
+## Geist e Geist Mono (fontes da interface)
+
+O PrismCast Studio usa as fontes **Geist** e **Geist Mono** para o texto e os números da
+interface. Os arquivos estão em `assets/fonts/` (`Geist-Regular`, `Geist-Medium`,
+`Geist-SemiBold`, `GeistMono-Regular` e `GeistMono-Medium`).
+
+- **Copyright:** 2024 The Geist Project Authors (https://github.com/vercel/geist-font.git)
+- **Licença:** SIL Open Font License, versão 1.1. O texto completo acompanha o projeto em
+  `assets/fonts/OFL.txt`.

@@ -20,6 +20,7 @@ mod inspector;
 mod log_viewer;
 mod obs_import;
 mod onboarding;
+mod preflight;
 pub(crate) mod profiles_menu;
 pub(crate) mod projectors;
 mod screens;
@@ -36,15 +37,18 @@ mod studio;
 pub(crate) use audio_advanced::show_audio_advanced_window;
 pub(crate) use autoconfig::{show_autoconfig_wizard, AutoconfigUi};
 pub(crate) use chrome::{
-    show_confirm_quit_modal, show_nav_rail, show_status_bar, show_toast_overlay, show_top_bar,
+    show_confirm_quit_modal, show_end_live_confirm, show_nav_rail, show_status_bar,
+    show_toast_overlay, show_top_bar,
 };
 #[allow(unused_imports)]
 use docks::*;
+pub(crate) use inspector::show_chat_window;
 #[allow(unused_imports)]
 use inspector::*;
 pub(crate) use log_viewer::{show_log_viewer, LogViewerState};
 pub(crate) use obs_import::{show_obs_import_card, show_obs_import_window, ObsImportState};
 pub(crate) use onboarding::show_onboarding;
+pub(crate) use preflight::{show_preflight, PreflightState};
 pub(crate) use profiles_menu::show_profile_windows;
 pub(crate) use projectors::show_projectors;
 pub(crate) use screens::{
@@ -57,13 +61,15 @@ use crate::capture::CaptureStatus;
 #[allow(unused_imports)]
 use crate::compositor::capture_key_for_item;
 #[allow(unused_imports)]
-use crate::native_ui::i18n::tr;
+use crate::native_ui::i18n::{pick, tr};
 #[allow(unused_imports)]
-use crate::native_ui::icons::Icon;
+use crate::native_ui::icons::{paint_icon, Icon};
 #[allow(unused_imports)]
 use crate::native_ui::picker::PickerPurpose;
 #[allow(unused_imports)]
 use crate::native_ui::stage::{show_stage_viewport, StageAction, StageInteraction};
+#[allow(unused_imports)]
+use crate::native_ui::theme::pal;
 #[allow(unused_imports)]
 use crate::native_ui::theme::{self, Btn, BtnOpts, RichTextWeight};
 #[allow(unused_imports)]
@@ -78,6 +84,8 @@ use crate::protocol::{
     SourceKind, SourceType, TransitionType, TwitchLoginState, UiAccent, UiAppearanceSettings,
     UiLanguage, UiThemePreset, UpdateState, PROGRAM_BUS_LEVEL_ID,
 };
+#[allow(unused_imports)]
+use egui::{pos2, vec2, CornerRadius, Sense, Stroke};
 #[allow(unused_imports)]
 use egui::{
     Align, Align2, Color32, Context, Frame, Layout, Margin, RichText, Ui, Vec2, ViewportCommand,
@@ -167,14 +175,26 @@ pub(crate) fn live_uptime(app: &PrismCastNativeApp) -> Option<u64> {
     }
 }
 
-/// Margem das telas de página: centraliza o conteúdo numa coluna de até 1000 pt.
-pub(crate) fn page_margin(ui: &Ui) -> Margin {
-    let w = ui.available_width();
-    let side = ((w - 1000.0) * 0.5).clamp(18.0, 400.0);
-    Margin {
-        left: side as i8,
-        right: side as i8,
-        top: 14,
-        bottom: 12,
-    }
+/// Coluna central de uma página (SPEC §3.5): `max_w` centralizada, com rolagem vertical.
+/// Padding 40 em cima e nas laterais (24 na largura `S`). Nunca passa da largura disponível.
+pub(crate) fn page(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui)) {
+    let narrow = crate::native_ui::layout::LayoutMetrics::from_ctx(ui.ctx()).wclass
+        == crate::native_ui::layout::WidthClass::S;
+    let pad = if narrow { 24.0 } else { 40.0 };
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let avail = ui.available_width();
+            let col = max_w.min(avail - 2.0 * pad).max(120.0);
+            let side = ((avail - col) * 0.5).max(pad);
+            ui.add_space(pad);
+            ui.horizontal_top(|ui| {
+                ui.add_space(side);
+                ui.vertical(|ui| {
+                    ui.set_width(col);
+                    add(ui);
+                });
+            });
+            ui.add_space(pad);
+        });
 }

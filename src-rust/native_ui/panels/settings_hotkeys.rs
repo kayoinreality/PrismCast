@@ -541,151 +541,188 @@ fn hint(ui: &mut Ui, color: egui::Color32, text: &str) {
     ui.label(RichText::new(text).size(11.5).color(color));
 }
 
+/// Pílula de atalho: teclas como kbd (ou "Sem atalho" em `fg_4`); durante a captura, pílula
+/// com borda `fg`, ponto vermelho pulsando e "Pressione as teclas…". Clicar alterna a captura.
+fn key_pill(ui: &mut Ui, accelerator: &str, capturing: bool) -> egui::Response {
+    let p = pal(ui);
+    let inner = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if capturing {
+            Frame::NONE
+                .stroke(Stroke::new(1.0, p.fg))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::symmetric(10, 0))
+                .show(ui, |ui| {
+                    ui.set_height(26.0);
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        theme::status_dot(ui, theme::SPEC_RED, true);
+                        ui.label(theme::text(
+                            ui,
+                            tr("Pressione as teclas…"),
+                            12.0,
+                            FontWeight::Regular,
+                            p.fg,
+                        ));
+                    });
+                });
+        } else if accelerator.trim().is_empty() {
+            ui.label(theme::text(
+                ui,
+                tr("Sem atalho"),
+                12.0,
+                FontWeight::Regular,
+                p.fg_4,
+            ));
+        } else {
+            for key in display_accelerator(accelerator).split('+').rev() {
+                theme::kbd(ui, key.trim());
+            }
+        }
+    });
+    ui.interact(
+        inner.response.rect,
+        inner.response.id.with("keys"),
+        Sense::click(),
+    )
+}
+
 pub(crate) fn show_hotkeys_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
-    let prism = ui.ctx().prism_theme();
-    let color = prism.palette.text_secondary;
+    let p = pal(ui);
     let ctx = ui.ctx().clone();
     let mut changed = capture_keys(app, &ctx);
 
-    GlassCard::new()
-        .elevation(GlassElevation::Elevated)
-        .padding(Margin::same(16))
-        .fill_width(true)
-        .show(ui, |ui| {
-            theme::section_heading(ui, tr("ATALHOS"), &prism);
-            ui.add_space(6.0);
-            hint(
-                ui,
-                color,
-                tr("Teclas para transmitir, gravar, trocar cenas, mostrar fontes e controlar o áudio."),
-            );
-            if !global_hotkeys_supported() {
-                hint(
-                    ui,
-                    color,
-                    tr("Este sistema não permite atalhos globais (Wayland): os atalhos funcionam só com a janela do PrismCast em foco."),
-                );
-            }
-            ui.add_space(8.0);
+    hint(
+        ui,
+        p.fg_3,
+        tr("Teclas para transmitir, gravar, trocar cenas, mostrar fontes e controlar o áudio."),
+    );
+    if !global_hotkeys_supported() {
+        hint(
+            ui,
+            p.fg_3,
+            tr("Este sistema não permite atalhos globais (Wayland): os atalhos funcionam só com a janela do PrismCast em foco."),
+        );
+    }
+    ui.add_space(10.0);
+    theme::search_field(ui, &mut app.hotkey_ui.search, tr("Buscar ação"));
+    ui.add_space(10.0);
 
-            ui.add(
-                egui::TextEdit::singleline(&mut app.hotkey_ui.search)
-                    .hint_text(tr("Buscar ação"))
-                    .desired_width(f32::INFINITY),
-            );
+    if let Some(msg) = app.hotkey_ui.capture_error.clone() {
+        ui.label(theme::text(
+            ui,
+            msg,
+            11.5,
+            FontWeight::Regular,
+            theme::SPEC_RED,
+        ));
+        ui.add_space(6.0);
+    }
 
-            if let Some(msg) = app.hotkey_ui.capture_error.clone() {
-                ui.add_space(4.0);
-                ui.label(RichText::new(msg).size(11.5).color(prism.palette.danger));
-            }
+    // Conflitos: o mesmo acelerador em mais de uma ação.
+    let rows = action_rows(app);
+    for conflict in detect_conflicts(&app.settings.hotkeys) {
+        let names: Vec<String> = conflict
+            .ids
+            .iter()
+            .filter_map(|id| {
+                let binding = app
+                    .settings
+                    .hotkeys
+                    .entries()
+                    .into_iter()
+                    .find(|b| &b.id == id)?;
+                rows.iter()
+                    .find(|r| r.target == binding.action)
+                    .map(|r| r.label.clone())
+            })
+            .collect();
+        ui.label(theme::text(
+            ui,
+            format!(
+                "{} {}: {}",
+                tr("Conflito:"),
+                display_accelerator(&conflict.accelerator),
+                names.join(" · ")
+            ),
+            11.5,
+            FontWeight::Regular,
+            theme::SPEC_RED,
+        ));
+        ui.add_space(4.0);
+    }
 
-            // Conflitos: o mesmo acelerador em mais de uma ação.
-            let rows = action_rows(app);
-            for conflict in detect_conflicts(&app.settings.hotkeys) {
-                let names: Vec<String> = conflict
-                    .ids
-                    .iter()
-                    .filter_map(|id| {
-                        let binding = app.settings.hotkeys.entries().into_iter().find(|b| &b.id == id)?;
-                        rows.iter()
-                            .find(|r| r.target == binding.action)
-                            .map(|r| r.label.clone())
-                    })
-                    .collect();
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!(
-                        "{} {}: {}",
-                        tr("Conflito:"),
-                        display_accelerator(&conflict.accelerator),
-                        names.join(" · ")
-                    ))
-                    .size(11.5)
-                    .color(prism.palette.danger),
-                );
-            }
-            ui.add_space(8.0);
-
-            let search = palette::normalize(app.hotkey_ui.search.trim());
-            for category in CATEGORY_ORDER {
-                let matching: Vec<&ActionRow> = rows
-                    .iter()
-                    .filter(|r| r.category == category)
-                    .filter(|r| search.is_empty() || palette::normalize(&r.label).contains(&search))
-                    .collect();
-                if matching.is_empty() {
-                    continue;
-                }
-                ui.label(RichText::new(category_label(category)).size(12.5).semibold().color(color));
-                for row in matching {
-                    let idx = binding_index(&app.settings.hotkeys.custom, &row.target);
-                    let accelerator = idx
-                        .map(|i| app.settings.hotkeys.custom[i].accelerator.clone())
-                        .unwrap_or_default();
-                    let capturing = app.hotkey_ui.capturing.as_ref() == Some(&row.target);
-                    ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [240.0, 24.0],
-                            egui::Label::new(RichText::new(&row.label).size(12.5)).truncate(),
-                        );
-                        let text = if capturing {
-                            tr("Pressione as teclas… (Esc cancela)").to_string()
-                        } else if accelerator.trim().is_empty() {
-                            tr("Sem atalho").to_string()
+    let search = palette::normalize(app.hotkey_ui.search.trim());
+    for category in CATEGORY_ORDER {
+        let matching: Vec<&ActionRow> = rows
+            .iter()
+            .filter(|r| r.category == category)
+            .filter(|r| search.is_empty() || palette::normalize(&r.label).contains(&search))
+            .collect();
+        if matching.is_empty() {
+            continue;
+        }
+        theme::list_group(ui, Some(category_label(category)), |g, ui| {
+            for row in matching {
+                let idx = binding_index(&app.settings.hotkeys.custom, &row.target);
+                let accelerator = idx
+                    .map(|i| app.settings.hotkeys.custom[i].accelerator.clone())
+                    .unwrap_or_default();
+                let capturing = app.hotkey_ui.capturing.as_ref() == Some(&row.target);
+                g.row(ui, &row.label, None, |ui| {
+                    // Da direita para a esquerda: "×", escopo e a pílula com as teclas.
+                    if let Some(i) = idx {
+                        if theme::icon_button(ui, Icon::Close, tr("Remover atalho")).clicked() {
+                            set_accelerator(app, &row.target, None);
+                            changed = true;
+                        }
+                        let mut scope = app.settings.hotkeys.custom[i].scope;
+                        theme::GlassCombo::from_id_salt(("hotkey-scope", i))
+                            .selected_text(match scope {
+                                HotkeyScope::Global => tr("Global"),
+                                HotkeyScope::App => tr("Só no app"),
+                            })
+                            .width(110.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut scope, HotkeyScope::Global, tr("Global"));
+                                ui.selectable_value(&mut scope, HotkeyScope::App, tr("Só no app"));
+                            });
+                        if scope != app.settings.hotkeys.custom[i].scope {
+                            app.settings.hotkeys.custom[i].scope = scope;
+                            changed = true;
+                        }
+                    }
+                    if key_pill(ui, &accelerator, capturing).clicked() {
+                        app.hotkey_ui.capturing = if capturing {
+                            None
                         } else {
-                            display_accelerator(&accelerator)
+                            Some(row.target.clone())
                         };
-                        if ui
-                            .add(egui::Button::new(text).min_size(egui::vec2(200.0, 24.0)))
-                            .clicked()
-                        {
-                            app.hotkey_ui.capturing = if capturing {
-                                None
-                            } else {
-                                Some(row.target.clone())
-                            };
-                            app.hotkey_ui.capture_error = None;
-                        }
-                        if let Some(i) = idx {
-                            let mut scope = app.settings.hotkeys.custom[i].scope;
-                            theme::GlassCombo::from_id_salt(("hotkey-scope", i))
-                                .selected_text(match scope {
-                                    HotkeyScope::Global => tr("Global"),
-                                    HotkeyScope::App => tr("Só no app"),
-                                })
-                                .width(110.0)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut scope, HotkeyScope::Global, tr("Global"));
-                                    ui.selectable_value(&mut scope, HotkeyScope::App, tr("Só no app"));
-                                });
-                            if scope != app.settings.hotkeys.custom[i].scope {
-                                app.settings.hotkeys.custom[i].scope = scope;
-                                changed = true;
-                            }
-                            if ui.small_button("×").on_hover_text(tr("Remover atalho")).clicked() {
-                                set_accelerator(app, &row.target, None);
-                                changed = true;
-                            }
-                        }
-                    });
-                }
-                ui.add_space(8.0);
-            }
-
-            ui.add_space(4.0);
-            hint(
-                ui,
-                color,
-                tr("Pressionar para falar e para silenciar valem enquanto a tecla está segurada; ao soltar, o canal volta ao estado anterior após 200 ms."),
-            );
-            ui.add_space(8.0);
-            if ui.button(tr("Restaurar padrão")).clicked() {
-                app.settings.hotkeys.reset_to_defaults();
-                app.hotkey_ui.capturing = None;
-                app.hotkey_ui.capture_error = None;
-                changed = true;
+                        app.hotkey_ui.capture_error = None;
+                    }
+                });
             }
         });
+    }
+
+    hint(
+        ui,
+        p.fg_3,
+        tr("Pressionar para falar e para silenciar valem enquanto a tecla está segurada; ao soltar, o canal volta ao estado anterior após 200 ms."),
+    );
+    ui.add_space(10.0);
+    if theme::button(
+        ui,
+        tr("Restaurar padrão"),
+        BtnOpts::new(Btn::Secondary).small(),
+    )
+    .clicked()
+    {
+        app.settings.hotkeys.reset_to_defaults();
+        app.hotkey_ui.capturing = None;
+        app.hotkey_ui.capture_error = None;
+        changed = true;
+    }
 
     if changed {
         if let Ok(val) = serde_json::to_value(&app.settings.hotkeys) {

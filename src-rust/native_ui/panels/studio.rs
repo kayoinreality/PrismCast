@@ -91,55 +91,55 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 let body = ui.available_rect_before_wrap();
                 show_in_rect(ui, body, body, "studio_right_body", |ui| {
                     let panel_h = ui.available_height();
-                    GlassPanel::new()
-                        .padding(Margin::same(12))
-                        .min_height((panel_h - 24.0).max(180.0))
-                        .show(ui, |ui| {
-                            if focus {
-                                // Modo ao vivo: só o chat, sem abas.
-                                show_dock_body(app, ui, DockId::Chat);
-                                return;
-                            }
-                            let active = active_right_dock(app, &right_docks);
-                            let mut idx =
-                                right_docks.iter().position(|d| *d == active).unwrap_or(0);
-                            let labels: Vec<String> =
-                                right_docks.iter().map(|d| tab_label(app, *d)).collect();
-                            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                            // Scenes/Fontes/Mixer já trazem o próprio cabeçalho com as ações.
-                            let own_header =
-                                matches!(active, DockId::Scenes | DockId::Sources | DockId::Mixer);
-                            ui.horizontal(|ui| {
-                                let actions_w = if own_header { 0.0 } else { 40.0 };
-                                let seg_w = (ui.available_width() - actions_w).max(120.0);
-                                ui.allocate_ui(Vec2::new(seg_w, 30.0), |ui| {
-                                    if ui
-                                        .add(
-                                            GlassSegmented::new(&mut idx, &refs)
-                                                .fill_width(true)
-                                                .height(30.0),
-                                        )
-                                        .changed()
-                                    {
-                                        app.right_tab = RightTab::from_dock(right_docks[idx]);
-                                    }
-                                });
-                                if !own_header {
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        dock_actions(app, ui, active);
-                                    });
+                    flat_dock(ui, Margin::same(12), (panel_h - 24.0).max(180.0), |ui| {
+                        if focus {
+                            // Modo ao vivo: só o chat, sem abas.
+                            show_dock_body(app, ui, DockId::Chat);
+                            return;
+                        }
+                        // Ao vivo sem seleção, o painel vira o chat automaticamente (SPEC §3.3).
+                        let live_no_sel = app.multistream.active
+                            && app.selected_item_id.is_none()
+                            && right_docks.contains(&DockId::Chat);
+                        let active = if live_no_sel {
+                            DockId::Chat
+                        } else {
+                            active_right_dock(app, &right_docks)
+                        };
+                        let mut idx = right_docks.iter().position(|d| *d == active).unwrap_or(0);
+                        let labels: Vec<String> =
+                            right_docks.iter().map(|d| tab_label(app, *d)).collect();
+                        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                        // Scenes/Fontes/Mixer já trazem o próprio cabeçalho com as ações.
+                        let own_header =
+                            matches!(active, DockId::Scenes | DockId::Sources | DockId::Mixer);
+                        ui.horizontal(|ui| {
+                            let actions_w = if own_header { 0.0 } else { 40.0 };
+                            let seg_w = (ui.available_width() - actions_w).max(120.0);
+                            ui.allocate_ui(Vec2::new(seg_w, 30.0), |ui| {
+                                if let Some(i) =
+                                    theme::segmented(ui, &seg_items(&refs), idx, true, 30.0)
+                                {
+                                    idx = i;
+                                    app.right_tab = RightTab::from_dock(right_docks[idx]);
                                 }
                             });
-                            // Abas inativas zeram a animação: a aba que entra faz fade ao ser escolhida.
-                            for d in right_docks.iter().filter(|d| **d != active) {
-                                let _ = fade_scale_in(&ctx, reveal_id(*d), false);
+                            if !own_header {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    dock_actions(app, ui, active);
+                                });
                             }
-                            ui.add_space(12.0);
-                            ui.scope(|ui| {
-                                ui.set_opacity(reveal(&ctx, active));
-                                show_dock_body(app, ui, active);
-                            });
                         });
+                        // Abas inativas zeram a animação: a aba que entra faz fade ao ser escolhida.
+                        for d in right_docks.iter().filter(|d| **d != active) {
+                            let _ = fade_scale_in(&ctx, reveal_id(*d), false);
+                        }
+                        ui.add_space(12.0);
+                        ui.scope(|ui| {
+                            ui.set_opacity(reveal(&ctx, active));
+                            show_dock_body(app, ui, active);
+                        });
+                    });
                 });
             });
         right_rect = Some(right_resp.response.rect);
@@ -188,24 +188,21 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     }
                     let active = bottom_active_tab(&ctx, &bottom_docks);
                     show_in_rect(ui, body, body, "studio_bottom_tabs", |ui| {
-                        GlassPanel::new()
-                            .padding(Margin::symmetric(10, 10))
-                            .min_height((dock_h - 20.0).max(140.0))
-                            .show(ui, |ui| {
+                        flat_dock(
+                            ui,
+                            Margin::symmetric(10, 10),
+                            (dock_h - 20.0).max(140.0),
+                            |ui| {
                                 let mut idx =
                                     bottom_docks.iter().position(|d| *d == active).unwrap_or(0);
                                 let labels: Vec<String> =
                                     bottom_docks.iter().map(|d| tab_label(app, *d)).collect();
                                 let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
                                 ui.allocate_ui(Vec2::new(ui.available_width(), 30.0), |ui| {
-                                    if ui
-                                        .add(
-                                            GlassSegmented::new(&mut idx, &refs)
-                                                .fill_width(true)
-                                                .height(30.0),
-                                        )
-                                        .changed()
+                                    if let Some(i) =
+                                        theme::segmented(ui, &seg_items(&refs), idx, true, 30.0)
                                     {
+                                        idx = i;
                                         ctx.data_mut(|d| {
                                             d.insert_temp(bottom_tab_id(), bottom_docks[idx]);
                                         });
@@ -220,7 +217,8 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     ui.set_opacity(reveal(&ctx, active));
                                     show_dock_with_header(app, ui, active);
                                 });
-                            });
+                            },
+                        );
                     });
                 } else {
                     let widths = layout::bottom_column_widths(&layout_now, &bottom_docks, total_w);
@@ -234,10 +232,12 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         let clip = col.expand2(Vec2::new(DOCK_GAP * 0.5, 0.0));
                         show_in_rect(ui, col, clip, ("studio_bottom_col", id), |ui| {
                             ui.set_opacity(reveal(&ctx, id));
-                            GlassPanel::new()
-                                .padding(Margin::symmetric(10, 10))
-                                .min_height((dock_h - 20.0).max(140.0))
-                                .show(ui, |ui| show_dock_with_header(app, ui, id));
+                            flat_dock(
+                                ui,
+                                Margin::symmetric(10, 10),
+                                (dock_h - 20.0).max(140.0),
+                                |ui| show_dock_with_header(app, ui, id),
+                            );
                         });
                         col_rects.push((id, col));
                         x += widths[i];
@@ -253,6 +253,19 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     Sense::drag(),
                                 )
                                 .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                            // Hairline entre as colunas da doca (SPEC §3.3); mais clara ao arrastar.
+                            let p = theme::pal(ui);
+                            let line = if gap.hovered() || gap.dragged() {
+                                p.line_2
+                            } else {
+                                p.line
+                            };
+                            let cx = gap_rect.center().x.round() + 0.5;
+                            ui.painter().vline(
+                                cx,
+                                gap_rect.y_range(),
+                                egui::Stroke::new(1.0, line),
+                            );
                             if gap.dragged() {
                                 layout::drag_column_splitter(
                                     &mut app.settings.ui_appearance.dock_layout,
@@ -277,87 +290,134 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     egui::CentralPanel::default()
         .frame(Frame::NONE.inner_margin(Margin::symmetric(6, 4)))
         .show(ui, |ui| {
-            // Cabeçalho do palco: altura fixa de 32 px e nunca mais largo que o painel central.
-            // O nome da cena já aparece no breadcrumb da barra superior; Desfazer vive no menu Editar.
+            // Barra do palco (SPEC §3.3): 40 px. À esquerda, o modo de saída (16:9 | 9:16 | Ambos);
+            // à direita, o estado ao vivo (saúde por destino) e as ações da cena.
             let studio_mode = app.settings.scenes.studio_mode;
+            let live = app.multistream.active;
             let header_w = ui.available_width();
             ui.allocate_ui_with_layout(
-                Vec2::new(header_w, 32.0),
+                Vec2::new(header_w, 40.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.set_max_width(header_w);
-                    ui.set_min_height(32.0);
-                    ui.set_max_height(32.0);
+                    ui.set_min_height(40.0);
+                    ui.set_max_height(40.0);
                     ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
                     if studio_mode {
                         theme::chip(ui, tr("Prévia"), theme::SPEC_TEAL);
-                    }
-                    let n_items = app.editing_scene().map(|s| s.items.len()).unwrap_or(0);
-                    ui.label(theme::num_text(
-                        ui,
-                        format!("{n_items} {}", tr("fontes")),
-                        11.5,
-                        FontWeight::Regular,
-                        prism.palette.text_muted,
-                    ));
-
-                    if app.settings.studio.dual_output_enabled && !studio_mode {
-                        ui.add_space(10.0);
-                        let mut idx = usize::from(app.edit_vertical);
-                        if ui
-                            .add(
-                                GlassSegmented::new(
-                                    &mut idx,
-                                    &[tr("Editar 16:9"), tr("Editar 9:16")],
-                                )
-                                .height(26.0),
-                            )
-                            .changed()
-                        {
-                            app.edit_vertical = idx == 1;
-                        }
+                    } else {
+                        stage_mode_segmented(app, ui);
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // Revelação temporária dos ajustes durante a live (a preferência fica em Configurações).
-                        if app.multistream.active
-                            && app.settings.live_mode.hide_settings_when_live
-                            && theme::button(
+                        if !studio_mode {
+                            ui.label(theme::text(
                                 ui,
-                                if app.motion.settings_revealed() {
-                                    tr("Ocultar ajustes")
-                                } else {
-                                    tr("Mostrar ajustes")
-                                },
-                                BtnOpts::new(Btn::Ghost).icon(Icon::Settings).small(),
-                            )
-                            .clicked()
-                        {
-                            app.motion.toggle_settings_reveal();
+                                tr("Ajustar à janela"),
+                                11.5,
+                                FontWeight::Regular,
+                                prism.palette.text_muted,
+                            ));
+                            ui.add_space(12.0);
                         }
-                        if studio_mode
-                            && theme::button(
-                                ui,
-                                &format!(
-                                    "{} · {}",
-                                    tr("Transição"),
-                                    transition_label(app.settings.scenes.transition_type)
-                                ),
-                                BtnOpts::new(Btn::Tally).icon(Icon::Swap).small(),
-                            )
-                            .on_hover_text(tr("Leva a prévia para o programa"))
-                            .clicked()
-                            && !app.settings.scenes.preview_scene_id.is_empty()
+                        if live {
+                            // Saúde por destino, em ordem da esquerda para a direita. Os chips usam no
+                            // máximo metade da barra: os que não cabem viram "+N" (não empurram o palco).
+                            let dests: Vec<crate::protocol::DestinationStatus> =
+                                app.multistream.destinations.clone();
+                            let budget = (header_w * 0.5 - 24.0).max(0.0);
+                            let mut used = 0.0_f32;
+                            let mut chips: Vec<(String, String, Color32)> = Vec::new();
+                            let mut hidden = 0usize;
+                            for d in dests.iter().rev() {
+                                let name = app
+                                    .settings
+                                    .destinations
+                                    .iter()
+                                    .find(|x| x.id == d.id)
+                                    .map(|x| x.name.clone())
+                                    .unwrap_or_else(|| d.id.clone());
+                                let level = crate::native_ui::motion::health_level(
+                                    &d.state,
+                                    d.error.is_some(),
+                                    d.bitrate_kbps,
+                                );
+                                let col = match level {
+                                    crate::native_ui::motion::HealthLevel::Good => theme::METER_OK,
+                                    crate::native_ui::motion::HealthLevel::Warning => {
+                                        theme::METER_WARN
+                                    }
+                                    crate::native_ui::motion::HealthLevel::Critical => {
+                                        theme::METER_CLIP
+                                    }
+                                };
+                                let mbps = format!("{:.1} Mbps", d.bitrate_kbps as f32 / 1000.0);
+                                let w = theme::health_chip_width(ui, &name, &mbps) + 6.0;
+                                if used + w <= budget {
+                                    used += w;
+                                    chips.push((name, mbps, col));
+                                } else {
+                                    hidden += 1;
+                                }
+                            }
+                            // `chips` está da direita para a esquerda (layout right_to_left).
+                            if hidden > 0 {
+                                ui.label(theme::num_text(
+                                    ui,
+                                    format!("+{hidden}"),
+                                    11.0,
+                                    FontWeight::Regular,
+                                    prism.palette.text_muted,
+                                ));
+                                ui.add_space(6.0);
+                            }
+                            for (name, mbps, col) in &chips {
+                                theme::health_chip(ui, name, mbps, *col);
+                                ui.add_space(6.0);
+                            }
+                        }
                         {
-                            app.settings.scenes.active_scene_id =
-                                app.settings.scenes.preview_scene_id.clone();
-                            app.persist_scenes();
+                            // Revelação temporária dos ajustes durante a live (a preferência fica em Configurações).
+                            if app.multistream.active
+                                && app.settings.live_mode.hide_settings_when_live
+                                && theme::button(
+                                    ui,
+                                    if app.motion.settings_revealed() {
+                                        tr("Ocultar ajustes")
+                                    } else {
+                                        tr("Mostrar ajustes")
+                                    },
+                                    BtnOpts::new(Btn::Ghost).icon(Icon::Settings).small(),
+                                )
+                                .clicked()
+                            {
+                                app.motion.toggle_settings_reveal();
+                            }
+                            if studio_mode
+                                && theme::button(
+                                    ui,
+                                    &format!(
+                                        "{} · {}",
+                                        tr("Transição"),
+                                        transition_label(app.settings.scenes.transition_type)
+                                    ),
+                                    BtnOpts::new(Btn::Tally).icon(Icon::Swap).small(),
+                                )
+                                .on_hover_text(tr("Leva a prévia para o programa"))
+                                .clicked()
+                                && !app.settings.scenes.preview_scene_id.is_empty()
+                            {
+                                app.settings.scenes.active_scene_id =
+                                    app.settings.scenes.preview_scene_id.clone();
+                                app.persist_scenes();
+                            }
                         }
                     });
                 },
             );
 
             ui.add_space(4.0);
+            show_stage_banners(app, ui);
 
             let stage_area_h = (ui.available_height() - 26.0).max(160.0);
             let mut stage_actions: Vec<StageAction> = Vec::new();
@@ -414,6 +474,25 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 &app.capture_statuses,
                                 &mut dummy,
                                 &mut ignored,
+                            );
+                        });
+                    } else if dual && stage_view(&ctx, dual) == 1 {
+                        // 9:16 (SPEC §3.3): o palco mostra só a saída vertical.
+                        ui.allocate_ui(Vec2::new(ui.available_width(), stage_area_h), |ui| {
+                            show_stage_viewport(
+                                ui,
+                                "stage_v_only",
+                                tr("9:16 · VERTICAL"),
+                                prism.palette.accent,
+                                app.tex_program_v.as_ref(),
+                                editing_scene.as_ref(),
+                                h_aspect,
+                                true,
+                                true,
+                                selected_id.as_deref(),
+                                &app.capture_statuses,
+                                &mut app.stage_interaction,
+                                &mut stage_actions,
                             );
                         });
                     } else if dual {
@@ -500,44 +579,25 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 app.apply_stage_actions(stage_actions);
             }
 
-            // Dicas de atalho em capas de tecla: só com item selecionado e nas 3 primeiras
-            // sessões de uso (contador persistido na memória do egui, contado uma vez por execução).
-            let hint_sessions = ctx.data_mut(|d| {
-                let counted_id = Id::NULL.with("studio_hint_counted");
-                if d.get_temp::<bool>(counted_id).unwrap_or(false) {
-                    *d.get_persisted_mut_or_default::<u32>(Id::NULL.with("studio_hint_sessions"))
-                } else {
-                    d.insert_temp(counted_id, true);
-                    let n = d
-                        .get_persisted_mut_or_default::<u32>(Id::NULL.with("studio_hint_sessions"));
-                    *n = n.saturating_add(1);
-                    *n
-                }
+            // Dica de atalhos abaixo do palco, em `FG_4` com teclas (SPEC §3.3).
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let faint = theme::palette(ui.ctx()).fg_4;
+                let hint = |ui: &mut Ui, s: &str| {
+                    ui.label(theme::text(ui, s, 11.0, FontWeight::Regular, faint));
+                };
+                let avail = ui.available_width();
+                let start = ((avail - 330.0) * 0.5).max(0.0);
+                ui.add_space(start);
+                theme::kbd(ui, "Shift");
+                hint(ui, tr("proporção livre"));
+                ui.add_space(6.0);
+                theme::kbd(ui, "Alt");
+                hint(ui, tr("recortar"));
+                ui.add_space(6.0);
+                theme::kbd(ui, "Tab");
+                hint(ui, tr("só o palco"));
             });
-            if selected_id.is_some() && hint_sessions <= 3 {
-                ui.horizontal_centered(|ui| {
-                    ui.set_opacity(0.6);
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let muted = prism.palette.text_muted;
-                    let hint = |ui: &mut Ui, s: &str| {
-                        ui.label(theme::text(ui, s, 11.0, FontWeight::Regular, muted));
-                    };
-                    let avail = ui.available_width();
-                    let start = ((avail - 600.0) * 0.5).max(0.0);
-                    ui.add_space(start);
-                    hint(ui, tr("Arraste para mover ·"));
-                    theme::kbd(ui, "Shift");
-                    hint(ui, tr("solta proporção ·"));
-                    theme::kbd(ui, "Alt");
-                    hint(ui, tr("recorta ·"));
-                    theme::kbd(ui, "←↑↓→");
-                    hint(ui, tr("ajuste fino ·"));
-                    theme::kbd(ui, "Del");
-                    hint(ui, tr("remove ·"));
-                    theme::kbd(ui, "Ctrl Z");
-                    hint(ui, tr("desfaz"));
-                });
-            }
         });
 
     // Arraste de dock: destaca as áreas válidas e encaixa o dock ao soltar a alça.
@@ -593,6 +653,197 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 }
 
 // ------------------------------------------------------------------ Docks: auxiliares
+
+/// Rótulos de abas em itens de segmentado (sem ícone).
+fn seg_items<'a>(labels: &[&'a str]) -> Vec<(Option<Icon>, &'a str)> {
+    labels.iter().map(|l| (None, *l)).collect()
+}
+
+/// Coluna de dock sem moldura de vidro (SPEC §3.3): fundo preto, colunas separadas por hairline.
+fn flat_dock<R>(ui: &mut Ui, pad: Margin, min_h: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::NONE
+        .inner_margin(pad)
+        .show(ui, |ui| {
+            ui.set_min_height(min_h);
+            add(ui)
+        })
+        .inner
+}
+
+/// Visão do palco com saída dupla: 0 = só 16:9 (saída dupla desligada), 1 = só 9:16, 2 = ambas.
+/// Guardada só na memória do egui; sem saída dupla vale sempre 0.
+fn stage_view(ctx: &egui::Context, dual: bool) -> usize {
+    if !dual {
+        return 0;
+    }
+    ctx.data(|d| d.get_temp::<usize>(stage_view_id()))
+        .unwrap_or(2)
+}
+
+fn stage_view_id() -> Id {
+    Id::NULL.with("stage_view_mode")
+}
+
+/// Segmentado 16:9 | 9:16 | Ambos da barra do palco (SPEC §3.3). Liga às ações existentes:
+/// saída dupla vertical (`dual_output_enabled`) e alvo de edição (`edit_vertical`). Em "Ambos",
+/// aparece o alternador "Editar 16:9 | 9:16", que escolhe a saída que recebe as edições.
+/// Tempo sem sinal de microfone, ao vivo, até o aviso aparecer (SPEC §3.6: "há 30 s").
+const MIC_SILENT_WARN_SECS: u64 = 30;
+/// Abaixo deste nível (dB) o microfone conta como sem sinal.
+const MIC_SILENT_DB: f32 = -66.0;
+
+/// Avisos fixos no topo do palco (SPEC §3.6): problemas contínuos que o app já detecta — destino
+/// que não conectou, bitrate reduzido pelo ABR e microfone sem sinal ao vivo. Somem quando a
+/// condição acaba. Usa só dados que o motor já envia (status de destinos, telemetria, níveis).
+fn show_stage_banners(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    let live = app.multistream.active;
+    let now = std::time::Instant::now();
+
+    // Microfone: quanto tempo ao vivo ele está abaixo do limiar de sinal.
+    let mic = app
+        .settings
+        .audio_mixer
+        .channels
+        .iter()
+        .find(|c| c.kind == AudioChannelKind::Mic && !c.muted)
+        .and_then(|c| app.audio_levels.get(&c.id).map(|l| l.peak_db));
+    let mic_silent = live && mic.is_some_and(|db| db < MIC_SILENT_DB);
+    if mic_silent {
+        app.mic_silent_since.get_or_insert(now);
+    } else {
+        app.mic_silent_since = None;
+    }
+    let mic_silent_long = app
+        .mic_silent_since
+        .is_some_and(|t| now.duration_since(t).as_secs() >= MIC_SILENT_WARN_SECS);
+
+    let mut banners: Vec<(theme::BannerTone, String, String, Vec<&'static str>, u8)> = Vec::new();
+
+    if live {
+        // Destinos que falharam ao conectar (um aviso por destino, no máximo dois).
+        for st in app
+            .multistream
+            .destinations
+            .iter()
+            .filter(|d| d.state == "error")
+            .take(2)
+        {
+            let name = app
+                .settings
+                .destinations
+                .iter()
+                .find(|d| d.id == st.id)
+                .map(|d| d.name.clone())
+                .unwrap_or_else(|| st.id.clone());
+            let raw = st.error.as_deref().unwrap_or("");
+            let friendly = crate::native_ui::errors::humanize(raw);
+            // Sem tradução conhecida, o detalhe bruto do motor diz mais do que o título genérico.
+            let reason = if friendly.detail.trim().is_empty() {
+                friendly.title.clone()
+            } else {
+                friendly.detail.clone()
+            };
+            let others_live = app
+                .multistream
+                .destinations
+                .iter()
+                .any(|d| d.state == "live");
+            let tail = if others_live {
+                tr("As outras plataformas continuam no ar.")
+            } else {
+                ""
+            };
+            let detail = format!("{reason} {tail}").trim().to_string();
+            banners.push((
+                theme::BannerTone::Error,
+                format!("{name} {}", tr("não conectou.")),
+                detail,
+                vec![tr("Abrir Destinos")],
+                1,
+            ));
+        }
+
+        // ABR: bitrate agregado reduzido em relação ao configurado.
+        let t = &app.telemetry;
+        let configured: u32 = app
+            .settings
+            .destinations
+            .iter()
+            .filter(|d| d.enabled && d.has_key)
+            .map(|d| d.bitrate_kbps)
+            .sum();
+        if t.abr_active && configured > 0 && t.abr_target_bitrate_kbps > 0 {
+            let target = t.abr_target_bitrate_kbps;
+            if f64::from(target) < f64::from(configured) * 0.9 {
+                banners.push((
+                    theme::BannerTone::Warn,
+                    tr("Upload instável.").to_string(),
+                    tr("Bitrate reduzido de {a} para {b} kbps. Ele volta sozinho quando a rede estabilizar.")
+                        .replace("{a}", &theme::format_thousands(configured))
+                        .replace("{b}", &theme::format_thousands(target)),
+                    vec![tr("Detalhes")],
+                    2,
+                ));
+            }
+        }
+    }
+
+    if mic_silent_long {
+        banners.push((
+            theme::BannerTone::Warn,
+            format!("{} {MIC_SILENT_WARN_SECS} s.", tr("Microfone sem sinal há")),
+            tr("Confira se ele está silenciado no sistema.").to_string(),
+            vec![tr("Abrir áudio")],
+            3,
+        ));
+    }
+
+    if banners.is_empty() {
+        return;
+    }
+    let mut clicked: Option<(u8, usize)> = None;
+    for (tone, title, detail, actions, id) in &banners {
+        let acts: Vec<&str> = actions.iter().map(|a| a.as_ref()).collect();
+        if let Some(i) = theme::banner(ui, *tone, title, detail, &acts) {
+            clicked = Some((*id, i));
+        }
+        ui.add_space(8.0);
+    }
+    match clicked {
+        Some((1, _)) => app.active_tab = NavTab::Destinations,
+        Some((2, _)) => app.active_tab = NavTab::Destinations,
+        Some((3, _)) => app.audio_advanced_open = true,
+        _ => {}
+    }
+}
+
+fn stage_mode_segmented(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    let dual = app.settings.studio.dual_output_enabled;
+    let view = stage_view(ui.ctx(), dual);
+    let items = [(None, "16:9"), (None, "9:16"), (None, tr("Ambos"))];
+    if let Some(i) = theme::segmented(ui, &items, view, false, 28.0) {
+        match i {
+            0 => {
+                app.settings.studio.dual_output_enabled = false;
+                app.edit_vertical = false;
+            }
+            1 => {
+                app.settings.studio.dual_output_enabled = true;
+                app.edit_vertical = true;
+            }
+            _ => app.settings.studio.dual_output_enabled = true,
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(stage_view_id(), i));
+        app.persist_studio();
+    }
+    if dual && view == 2 {
+        ui.add_space(8.0);
+        let edit = [(None, tr("Editar 16:9")), (None, tr("Editar 9:16"))];
+        if let Some(i) = theme::segmented(ui, &edit, usize::from(app.edit_vertical), false, 24.0) {
+            app.edit_vertical = i == 1;
+        }
+    }
+}
 
 fn reveal_id(id: DockId) -> egui::Id {
     egui::Id::unique(("dock_reveal", id))

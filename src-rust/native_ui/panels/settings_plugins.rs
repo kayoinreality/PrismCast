@@ -57,110 +57,105 @@ pub(crate) fn show_plugins_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         ui.data_mut(|d| d.get_temp_mut_or_default::<PluginsUi>(ui_id()).clone());
     let mut actions: Vec<(&'static str, Value, &'static str)> = Vec::new();
 
-    GlassCard::new()
-        .elevation(GlassElevation::Elevated)
-        .padding(Margin::same(16))
-        .fill_width(true)
-        .show(ui, |ui| {
-            theme::section_heading(ui, "PLUGINS", &prism);
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(tr(
-                    "Plugins WASM isolados: cada um roda com as permissões que você concede.",
-                ))
-                .size(11.5)
-                .color(color),
-            );
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button(tr("Instalar plugin…")).clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("PrismCast plugin", &["zip", "pcplugin"])
-                        .pick_file()
-                    {
-                        actions.push((
-                            "plugins.install",
-                            json!({ "path": path }),
-                            tr("Plugin instalado."),
-                        ));
-                    }
+    theme::list_group(ui, Some(tr("Plugins")), |_g, ui| {
+        ui.add_space(12.0);
+        ui.label(
+            RichText::new(tr(
+                "Plugins WASM isolados: cada um roda com as permissões que você concede.",
+            ))
+            .size(11.5)
+            .color(color),
+        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button(tr("Instalar plugin…")).clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("PrismCast plugin", &["zip", "pcplugin"])
+                    .pick_file()
+                {
+                    actions.push((
+                        "plugins.install",
+                        json!({ "path": path }),
+                        tr("Plugin instalado."),
+                    ));
                 }
-                if ui.button(tr("Instalar pasta…")).clicked() {
-                    if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                        actions.push((
-                            "plugins.install",
-                            json!({ "path": path }),
-                            tr("Plugin instalado."),
-                        ));
-                    }
-                }
-                if ui.button(tr("Recarregar")).clicked() {
-                    actions.push(("plugins.reload", json!({}), tr("Plugins recarregados.")));
-                }
-            });
-            if let Some(err) = state.error.clone() {
-                ui.add_space(4.0);
-                ui.label(RichText::new(err).size(11.5).color(prism.palette.danger));
             }
-            ui.add_space(8.0);
-
-            if views.is_empty() {
-                ui.label(
-                    RichText::new(tr("Nenhum plugin instalado."))
-                        .size(11.5)
-                        .color(color),
-                );
+            if ui.button(tr("Instalar pasta…")).clicked() {
+                if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                    actions.push((
+                        "plugins.install",
+                        json!({ "path": path }),
+                        tr("Plugin instalado."),
+                    ));
+                }
             }
-            for v in &views {
-                ui.push_id(v.id.clone(), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&v.name).strong());
-                        ui.label(
-                            RichText::new(format!("v{} · {}", v.version, v.author))
-                                .size(11.0)
-                                .color(color),
-                        );
-                        ui.label(RichText::new(status_label(v.status)).size(11.0).color(
-                            if v.status == "erro" {
-                                prism.palette.danger
-                            } else {
-                                prism.palette.accent
-                            },
-                        ));
-                    });
-                    if !v.description.is_empty() {
-                        ui.label(RichText::new(&v.description).size(11.0).color(color));
-                    }
-                    if let Some(msg) = &v.message {
-                        ui.label(RichText::new(msg).size(11.0).color(prism.palette.danger));
-                    }
-                    ui.horizontal(|ui| {
-                        if v.status == "ativo" {
-                            if ui.button(tr("Desativar")).clicked() {
-                                actions.push((
-                                    "plugins.disable",
-                                    json!({ "id": v.id }),
-                                    tr("Plugin desativado."),
-                                ));
-                            }
-                        } else if v.valid && ui.button(tr("Ativar")).clicked() {
-                            state.consent = Some((v.id.clone(), v.permissions.clone()));
-                        }
-                        if ui.button(tr("Remover")).clicked() {
-                            actions.push((
-                                "plugins.remove",
-                                json!({ "id": v.id }),
-                                tr("Plugin removido."),
-                            ));
-                        }
-                    });
-                    if v.status == "ativo" {
-                        settings_form(ui, v, &mut state, &mut actions);
-                    }
-                    ui.add_space(8.0);
-                });
+            if ui.button(tr("Recarregar")).clicked() {
+                actions.push(("plugins.reload", json!({}), tr("Plugins recarregados.")));
             }
         });
+        if let Some(err) = state.error.clone() {
+            ui.add_space(4.0);
+            ui.label(RichText::new(err).size(11.5).color(prism.palette.danger));
+        }
+        ui.add_space(8.0);
+
+        if views.is_empty() {
+            ui.label(
+                RichText::new(tr("Nenhum plugin instalado."))
+                    .size(11.5)
+                    .color(color),
+            );
+        }
+        for v in &views {
+            ui.push_id(v.id.clone(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&v.name).strong());
+                    ui.label(
+                        RichText::new(format!("v{} · {}", v.version, v.author))
+                            .size(11.0)
+                            .color(color),
+                    );
+                    ui.label(RichText::new(status_label(v.status)).size(11.0).color(
+                        if v.status == "erro" {
+                            prism.palette.danger
+                        } else {
+                            prism.palette.accent
+                        },
+                    ));
+                });
+                if !v.description.is_empty() {
+                    ui.label(RichText::new(&v.description).size(11.0).color(color));
+                }
+                if let Some(msg) = &v.message {
+                    ui.label(RichText::new(msg).size(11.0).color(prism.palette.danger));
+                }
+                ui.horizontal(|ui| {
+                    if v.status == "ativo" {
+                        if ui.button(tr("Desativar")).clicked() {
+                            actions.push((
+                                "plugins.disable",
+                                json!({ "id": v.id }),
+                                tr("Plugin desativado."),
+                            ));
+                        }
+                    } else if v.valid && ui.button(tr("Ativar")).clicked() {
+                        state.consent = Some((v.id.clone(), v.permissions.clone()));
+                    }
+                    if ui.button(tr("Remover")).clicked() {
+                        actions.push((
+                            "plugins.remove",
+                            json!({ "id": v.id }),
+                            tr("Plugin removido."),
+                        ));
+                    }
+                });
+                if v.status == "ativo" {
+                    settings_form(ui, v, &mut state, &mut actions);
+                }
+                ui.add_space(8.0);
+            });
+        }
+    });
 
     // Consentimento: lista exatamente o que o plugin pede antes de liberar a ativação.
     if let Some((id, perms)) = state.consent.clone() {
@@ -690,9 +685,11 @@ pub(crate) fn plugin_filter_menu(
     action
 }
 
-/// Entradas de fontes de plugin para o menu "Adicionar fonte" (`docks.rs`).
-pub(crate) fn plugin_source_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
-    let entries: Vec<(String, String, String)> = plugins::host()
+/// Fontes de plugin ativas, oferecidas na categoria "Widget do kit" do modal "Adicionar fonte".
+pub(crate) fn plugin_source_choices(
+    app: &PrismCastNativeApp,
+) -> Vec<crate::native_ui::picker::PluginChoice> {
+    plugins::host()
         .views(&app.settings.plugins.plugins)
         .into_iter()
         .filter(|v| v.status == "ativo")
@@ -702,24 +699,32 @@ pub(crate) fn plugin_source_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             v.provides
                 .sources
                 .into_iter()
-                .map(move |d| (id.clone(), d.kind.clone(), format!("{name} · {}", d.name)))
+                .map(move |d| crate::native_ui::picker::PluginChoice {
+                    plugin_id: id.clone(),
+                    kind: d.kind.clone(),
+                    label: format!("{name} · {}", d.name),
+                })
                 .collect::<Vec<_>>()
         })
-        .collect();
-    for (plugin_id, kind, label) in entries {
-        if super::docks::menu_entry(ui, Icon::Bolt, &label) {
-            app.add_simple_source(SourceType::PluginSource);
-            // O item recém-criado é o último da cena em edição.
-            if let Some(sc) = app.editing_scene_mut() {
-                if let Some(it) = sc.items.last_mut() {
-                    it.settings
-                        .extra
-                        .insert("pluginId".into(), json!(plugin_id));
-                    it.settings.extra.insert("sourceKind".into(), json!(kind));
-                    it.name = label.clone();
-                }
-            }
-            ui.close();
+        .collect()
+}
+
+/// Cria a fonte de plugin escolhida no modal e grava o plugin e o tipo de fonte no item.
+pub(crate) fn apply_plugin_source(
+    app: &mut PrismCastNativeApp,
+    choice: &crate::native_ui::picker::PluginChoice,
+) {
+    app.add_simple_source(SourceType::PluginSource);
+    // O item recém-criado é o último da cena em edição.
+    if let Some(sc) = app.editing_scene_mut() {
+        if let Some(it) = sc.items.last_mut() {
+            it.settings
+                .extra
+                .insert("pluginId".into(), json!(choice.plugin_id));
+            it.settings
+                .extra
+                .insert("sourceKind".into(), json!(choice.kind));
+            it.name = choice.label.clone();
         }
     }
 }

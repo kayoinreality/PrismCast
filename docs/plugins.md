@@ -113,7 +113,7 @@ Entrada (JSON, escrita por `pc_alloc` no host):
 {
   "apiVersion": 1,
   "pluginId": "cor.inverte",
-  "host": { "name": "PrismCast", "version": "4.1.0", "os": "linux", "audioSampleRate": 48000, "audioChannels": 2 },
+  "host": { "name": "PrismCast", "version": "5.0.0", "os": "linux", "audioSampleRate": 48000, "audioChannels": 2 },
   "permissions": ["frames"],
   "settings": { "intensidade": 0.5 }
 }

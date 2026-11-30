@@ -2,13 +2,33 @@
   <img src="build/icon.svg" alt="PrismCast Studio" width="64" height="64" />
 </p>
 
-# PrismCast Studio (`v4.1.0`)
+# PrismCast Studio (`v5.0.0`)
 
 Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 30`)** para **Windows e Linux** — **sem Tauri, sem WebView2, sem Electron e sem popups de navegador**. Monta cenas com captura nativa direta de telas, janelas e imagens em saída dupla (**16:9 + 9:16**), transmite simultaneamente para **Twitch, YouTube, Kick, TikTok e RTMP/RTMPS próprio** com controle dinâmico de bitrate (ABR), compartilha a tela em **LAN P2P de baixíssima latência** e entrega recursos de produção profissional — GPU zero-copy, isolamento de áudio por aplicativo, plugins VST3/CLAP, câmera virtual nativa, transições personalizadas e servidor `obs-websocket` v5 para Stream Deck.
 
 ---
 
-![PrismCast Studio v3.2 — tema Prism Carbon](docs/screenshots/studio-prism-carbon.png)
+![PrismCast Studio v5.0 — Estúdio](docs/screenshots/studio.png)
+
+## O que mudou na `v5.0.0` — redesign completo
+
+**A interface é luz branca; o espectro é o sinal.** Fundo preto absoluto, neutros em quase tudo e cor só quando algo está saindo: ao vivo em vermelho, áudio do verde ao vermelho e o espectro do prisma na linha de luz ao vivo.
+
+- **Nova identidade**: ícone do prisma em linha fina, fontes **Geist** e **Geist Mono**, temas **Escuro**, **Claro** e **Sistema** (os temas antigos são convertidos sozinhos).
+- **Estúdio**: barra superior em três zonas com busca/paleta no centro, trilho de ícones, palco com seleção branca, doca **Cenas | Fontes | Mixer vertical** com faders e inspetor com campos no estilo Figma.
+- **Ao vivo**: pílula com cronômetro, linha de luz espectral sob a barra, botão Encerrar com borda espectral, contorno "NO AR" e saúde de cada destino; o chat unificado pode abrir em **janela própria**.
+- **Transmitir com segurança**: checagem antes de entrar no ar (destinos e microfone) com contagem de 3 s, e confirmação ao encerrar.
+- **Adicionar fonte** num só lugar, com categorias e miniaturas; avisos fixos no palco para destino com erro, bitrate reduzido e microfone sem sinal.
+- **Páginas e Ajustes** em listas agrupadas, com coluna de categorias e busca; **primeiro uso** em tela cheia.
+- Testado de **960×600 a 4K** sem sobreposições.
+
+| Ao vivo | Antes de transmitir | Adicionar fonte |
+| :---: | :---: | :---: |
+| ![Ao vivo](docs/screenshots/studio-live.png) | ![Pré-voo](docs/screenshots/preflight.png) | ![Adicionar fonte](docs/screenshots/add-source.png) |
+
+| Paleta `Ctrl+K` | Destinos | Primeiro uso |
+| :---: | :---: | :---: |
+| ![Paleta de comandos](docs/screenshots/command-palette.png) | ![Destinos](docs/screenshots/destinations.png) | ![Primeiro uso](docs/screenshots/onboarding.png) |
 
 ## O que mudou na `v4.1.0`
 
@@ -38,9 +58,6 @@ Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 30`)** para **Win
 - **Idioma pt-BR / English** em tempo real e **desfoque real na GPU** do `egui-prismglass`.
 - Motor: **`wgpu` 30 unificado**, status ao vivo por **eventos**, módulos `panels/` e `rpc/`, `fmt`/`clippy` no CI e **snapshots de UI** com `egui_kittest`.
 
-| Paleta `Ctrl+K` | Assistente de primeiro uso | English · Prism Glass Dark |
-| :---: | :---: | :---: |
-| ![Paleta de comandos](docs/screenshots/command-palette.png) | ![Assistente](docs/screenshots/onboarding.png) | ![English UI](docs/screenshots/studio-english-glass.png) |
 
 ## O que mudou na `v3.2.0` (UI Prism · `egui-prismglass` 0.3)
 
@@ -56,9 +73,6 @@ Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 30`)** para **Win
   - Palco com rótulo do viewport no canto oposto à fonte selecionada, seleção na cor de destaque e dicas de atalho em capas de tecla.
   - Telas de página centralizadas numa coluna legível; destinos com marca da plataforma e seletor 16:9 / 9:16.
 
-| Prism Light | Ajustes · Aparência |
-| :---: | :---: |
-| ![Prism Light](docs/screenshots/studio-prism-light.png) | ![Galeria de temas](docs/screenshots/settings-appearance.png) |
 
 ---
 

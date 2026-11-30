@@ -1,28 +1,40 @@
-# PrismCast Studio v4.1.0 — Interface polida e responsiva (Windows & Linux)
+# PrismCast Studio v5.0.0 — Redesign completo (Windows & Linux)
 
-Uma versão dedicada ao acabamento: a interface agora se adapta de verdade a qualquer tela, de notebooks 1366×768 (ou 1920×1080 com escala de 150%) a monitores 4K, e ganha o vidro fosco em todos os elementos flutuantes.
+Uma versão nova por inteiro na aparência. A ideia que guia tudo: **a interface é luz branca; o espectro é o sinal.** O app ficou preto, branco e cinza, e as cores do prisma só aparecem quando algo está saindo — ao vivo, gravando, áudio passando.
 
-### Sem sobreposições, em qualquer resolução
-- **O Mixer não invade mais o painel de Propriedades** e o cabeçalho do palco não passa por baixo das abas: cada painel fica preso à própria área.
-- **Layout que se reorganiza sozinho:** em janelas estreitas o Mixer vira uma aba do painel direito; em janelas baixas os docks inferiores viram abas para o palco ganhar altura.
-- **Barra lateral recolhe automaticamente** em telas menores e a janela abre do tamanho certo para o seu monitor.
-- **Nova opção "Escala da interface"** (90%, 100%, 110% e 125%) em Ajustes → Aparência.
+### Nova identidade
+- **Ícone novo**: o prisma em linha fina, com o feixe branco entrando e o espectro saindo, numa versão simplificada para a barra de tarefas.
+- **Fontes Geist e Geist Mono**: números de FPS, dB e cronômetros alinhados.
+- **Temas Escuro, Claro e Sistema** no lugar dos 10 temas e 9 cores de destaque. Quem usava um tema antigo é levado automaticamente para o mais próximo.
+- Em **Ajustes → Aparência**: intensidade do espectro, linha de luz ao vivo, medidores coloridos, escala, densidade e **Reduzir movimento**.
 
-### Visual
-- **Menus, listas suspensas e janelas em vidro fosco**, com o desfoque real quando ativado, e realce claro ao passar o mouse.
-- **Barra superior reorganizada:** contexto à esquerda, busca no centro e só as ações de transmissão à direita; os menus agora ficam em **☰ Menu**.
-- **Painel de Propriedades** que cabe em painéis estreitos, com os controles quebrando linha em vez de serem cortados.
-- **Contagem dos painéis** em um selo discreto e espaçamentos padronizados.
+### Estúdio
+- **Barra superior em três zonas**: cena atual à esquerda, busca e comandos (`Ctrl+K`) no centro, Gravar e Transmitir à direita.
+- **Trilho de ícones** fixo à esquerda e **palco maior**, com seleção em branco e etiqueta com o nome da fonte.
+- **Doca Cenas | Fontes | Mixer**: as cenas mostram a tecla de atalho (1–9) e as fontes dizem de qual cena são.
+- **Mixer vertical** estilo mesa de som: medidores estéreo, fader e dB em cada canal, e a Saída com escala e LUFS.
+- **Inspetor** com campos X, Y, L e A no estilo do Figma e seções sem molduras.
+- **Barra de status** discreta, em fonte mono, que só ganha cor quando algo sai do normal.
 
-### Palco, fontes e mixer
-- **Captura conectando** mostra um aviso no palco no lugar da tela preta, com atalho para escolher outra janela se ela não responder.
-- **A seleção no palco não fica mais vermelha** com destaques vermelhos/laranja, para não ser confundida com "no ar".
-- **Linhas de Fontes e Cenas mais limpas:** ações aparecem ao passar o mouse e o status da captura virou um ponto colorido com explicação.
-- **Mixer:** canal mudo esmaecido com o selo "MUDO", rótulos de loudness legíveis, escala em dB na saída e rolagem quando há muitos canais.
-- **"Volto já"** ganhou um ícone próprio e a opção "Ocultar ajustes durante a live" foi para Ajustes → Aparência.
+### Ao vivo
+- **Pílula AO VIVO** com cronômetro, **linha de luz espectral** sob a barra superior e botão **Encerrar** com borda espectral.
+- Contorno **NO AR** no palco e a saúde de cada destino (Mbps) acima dele.
+- **Antes de transmitir**, uma checagem rápida mostra o que vai sair (destinos, microfone) e conta 3 segundos; `Esc` cancela. Dá para desligar com "Não perguntar de novo".
+- **Encerrar pede confirmação**, com o tempo no ar e quantos destinos estão ativos.
+- **Chat unificado** no painel direito, que também pode abrir **em janela própria** para outro monitor.
+- **Avisos fixos** no palco para destino que caiu, bitrate reduzido pela rede e microfone sem sinal.
 
-### Idiomas
-- **Interface 100% traduzida para o inglês:** título da janela, seletor de telas, palco, destinos e todas as telas de ajustes.
+### Fontes, páginas e primeiro uso
+- **Adicionar fonte** num só lugar: categorias à esquerda e miniaturas reais das telas e janelas.
+- **Cena vazia** e **captura perdida** com instruções claras e o próximo passo.
+- **Destinos, Rede local e Ajustes** em listas agrupadas; Ajustes ganhou coluna de categorias com busca. **Atalhos** mostram as teclas desenhadas.
+- **Primeiro uso** em tela cheia, com a barra de progresso que acende o espectro a cada passo.
+
+### Qualidade
+- Testado de **960×600 a 4K**: nada se sobrepõe nem sai da janela, e em janelas baixas a doca vira abas.
+- Interface continua 100% traduzida para o inglês.
 
 ### Observações
+- Os atalhos globais de transmissão ainda iniciam a live direto, sem a checagem de 3 segundos.
+- O envio de mensagens no chat unificado continua indo só para a Twitch.
 - O FFmpeg do sistema continua sendo usado (ainda não vai junto no instalador).

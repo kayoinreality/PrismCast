@@ -189,14 +189,14 @@ fn draw_kit(ui: &mut egui::Ui) {
 
 #[test]
 fn component_kit_prism_carbon() {
-    if let Some(img) = render(vec2(620.0, 300.0), UiThemePreset::PrismCarbon, draw_kit) {
+    if let Some(img) = render(vec2(620.0, 300.0), UiThemePreset::Black, draw_kit) {
         assert_matches_golden("kit_prism_carbon", &img);
     }
 }
 
 #[test]
 fn component_kit_prism_light() {
-    if let Some(img) = render(vec2(620.0, 300.0), UiThemePreset::PrismLight, draw_kit) {
+    if let Some(img) = render(vec2(620.0, 300.0), UiThemePreset::White, draw_kit) {
         assert_matches_golden("kit_prism_light", &img);
     }
 }
@@ -263,7 +263,7 @@ fn vector_icons_grid() {
             paint_icon(ui.painter(), r, *icon, ink);
         }
     };
-    if let Some(img) = render(vec2(500.0, 190.0), UiThemePreset::PrismCarbon, draw) {
+    if let Some(img) = render(vec2(500.0, 190.0), UiThemePreset::Black, draw) {
         assert_matches_golden("icons_grid", &img);
     }
 }
@@ -291,7 +291,7 @@ fn command_palette_open() {
     let draw = move |ui: &mut egui::Ui| {
         let _ = p.borrow_mut().show(ui.ctx());
     };
-    if let Some(img) = render(vec2(760.0, 520.0), UiThemePreset::PrismCarbon, draw) {
+    if let Some(img) = render(vec2(760.0, 520.0), UiThemePreset::Black, draw) {
         assert_matches_golden("command_palette", &img);
     }
 }

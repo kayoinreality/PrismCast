@@ -2099,9 +2099,14 @@ impl Default for UpdateStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum UiThemePreset {
-    /// Identidade PrismCast: linguagem Prism (`egui-prismglass` 0.3) com neutros carbono
-    /// quentes, conteúdo sólido e vidro apenas nas camadas flutuantes.
+    /// Escuro: preto liso, neutros frios da fase 1 do redesign, branco como tinta do acento.
     #[default]
+    Black,
+    /// Claro: branco liso com a mesma escala de neutros invertida.
+    White,
+    /// Identidade PrismCast: linguagem Prism (`egui-prismglass` 0.3) com neutros carbono
+    /// quentes, conteúdo sólido e vidro apenas nas camadas flutuantes. Legado: convertido
+    /// para `Black`/`White` em `UiAppearanceSettings::normalize`.
     PrismCarbon,
     /// Prism Dark — conteúdo sólido, vidro só no que flutua (Layered).
     PrismDark,
@@ -2119,7 +2124,9 @@ pub enum UiThemePreset {
 }
 
 impl UiThemePreset {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
+        Self::Black,
+        Self::White,
         Self::PrismCarbon,
         Self::PrismDark,
         Self::PrismLight,
@@ -2133,7 +2140,9 @@ impl UiThemePreset {
     ];
 
     /// Presets da linguagem Prism (v0.3) exibidos em destaque nos Ajustes.
-    pub const PRISM: [Self; 5] = [
+    pub const PRISM: [Self; 7] = [
+        Self::Black,
+        Self::White,
         Self::PrismCarbon,
         Self::PrismDark,
         Self::PrismLight,
@@ -2152,6 +2161,8 @@ impl UiThemePreset {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Black => "Escuro",
+            Self::White => "Claro",
             Self::PrismCarbon => "Prism Carbon",
             Self::PrismDark => "Prism Dark",
             Self::PrismLight => "Prism Light",
@@ -2168,6 +2179,8 @@ impl UiThemePreset {
     /// Descrição curta exibida nos cartões de tema.
     pub fn caption(self) -> &'static str {
         match self {
+            Self::Black => "Preto liso · espectro sutil",
+            Self::White => "Branco liso · espectro sutil",
             Self::PrismCarbon => "Carbono quente · Layered",
             Self::PrismDark => "Neutro escuro · Layered",
             Self::PrismLight => "Neutro claro · Layered",
@@ -2184,7 +2197,11 @@ impl UiThemePreset {
     pub fn is_dark(self) -> bool {
         !matches!(
             self,
-            Self::PrismLight | Self::PrismGlassLight | Self::Frost | Self::MinimalLight
+            Self::White
+                | Self::PrismLight
+                | Self::PrismGlassLight
+                | Self::Frost
+                | Self::MinimalLight
         )
     }
 
@@ -2195,6 +2212,8 @@ impl UiThemePreset {
     /// Mesmo material com a polaridade oposta (atalho claro/escuro da barra lateral).
     pub fn toggled_polarity(self) -> Self {
         match self {
+            Self::Black => Self::White,
+            Self::White => Self::Black,
             Self::PrismCarbon | Self::PrismDark => Self::PrismLight,
             Self::PrismLight => Self::PrismCarbon,
             Self::PrismGlassDark => Self::PrismGlassLight,
@@ -2377,6 +2396,19 @@ impl DockLayout {
     }
 }
 
+/// Intensidade do espectro na interface (linha de luz, borda do Encerrar, logotipo).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpectrumLevel {
+    /// Sem espectro: sinais em cor sólida ou neutra.
+    Off,
+    /// Espectro só nos pontos de sinal (padrão).
+    #[default]
+    Subtle,
+    /// Espectro também nas bordas e medidores.
+    Full,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiAppearanceSettings {
@@ -2397,12 +2429,26 @@ pub struct UiAppearanceSettings {
     pub dock_layout: DockLayout,
     /// Escala da interface (zoom do egui): 0.9, 1.0, 1.1 ou 1.25. Configs antigas caem em 1.0.
     pub ui_scale: f32,
+    /// Segue o tema do sistema operacional (Escuro/Claro) em vez do preset escolhido.
+    pub follow_system: bool,
+    /// Intensidade do espectro na interface.
+    pub spectrum: SpectrumLevel,
+    /// Linha de luz espectral na base da barra superior quando ao vivo.
+    pub live_beam: bool,
+    /// Medidores de áudio com gradiente espectral (desligado: cinza).
+    pub spectral_meters: bool,
+    /// Densidade compacta das listas (linhas de 28 px).
+    pub compact_density: bool,
+    /// Reduz animações (pulsos e linha de luz ficam estáticos).
+    pub reduce_motion: bool,
+    /// Não mostrar o pré-voo ao clicar em Transmitir.
+    pub skip_preflight: bool,
 }
 
 impl Default for UiAppearanceSettings {
     fn default() -> Self {
         Self {
-            preset: UiThemePreset::PrismCarbon,
+            preset: UiThemePreset::Black,
             accent: UiAccent::Signal,
             language: UiLanguage::PtBr,
             glass_opacity: 1.0,
@@ -2415,6 +2461,13 @@ impl Default for UiAppearanceSettings {
             real_blur: true,
             dock_layout: DockLayout::default(),
             ui_scale: 1.0,
+            follow_system: false,
+            spectrum: SpectrumLevel::Subtle,
+            live_beam: true,
+            spectral_meters: true,
+            compact_density: false,
+            reduce_motion: false,
+            skip_preflight: false,
         }
     }
 }
@@ -2429,6 +2482,15 @@ impl UiAppearanceSettings {
             self.ui_scale.clamp(0.8, 1.5)
         } else {
             1.0
+        };
+        // Presets antigos (Prism, Liquid Glass, Neumórfico) viram Escuro ou Claro.
+        self.preset = match self.preset {
+            UiThemePreset::Black | UiThemePreset::White => self.preset,
+            UiThemePreset::PrismLight
+            | UiThemePreset::PrismGlassLight
+            | UiThemePreset::Frost
+            | UiThemePreset::MinimalLight => UiThemePreset::White,
+            _ => UiThemePreset::Black,
         };
         self.dock_layout.normalize();
     }
@@ -3299,7 +3361,7 @@ mod tests {
         )
         .expect("deserialize legacy liveInfo");
         assert_eq!(legacy.live_info.title, "Legado");
-        assert_eq!(legacy.ui_appearance.preset, UiThemePreset::PrismCarbon);
+        assert_eq!(legacy.ui_appearance.preset, UiThemePreset::Black);
         // Configs antigas, sem `uiScale`, voltam à escala padrão.
         assert_eq!(legacy.ui_appearance.ui_scale, 1.0);
     }
@@ -3320,11 +3382,29 @@ mod tests {
         assert_eq!(settings.ui_appearance.backdrop_intensity, 1.4);
         assert_eq!(settings.ui_appearance.ui_scale, 1.5);
 
-        let mut p = UiThemePreset::PrismCarbon;
+        let mut p = UiThemePreset::Black;
         for _ in 0..UiThemePreset::ALL.len() {
             p = p.next();
         }
-        assert_eq!(p, UiThemePreset::PrismCarbon);
+        assert_eq!(p, UiThemePreset::Black);
+
+        // Presets legados viram Escuro/Claro conforme a polaridade.
+        for (old, new) in [
+            (UiThemePreset::PrismCarbon, UiThemePreset::Black),
+            (UiThemePreset::Onyx, UiThemePreset::Black),
+            (UiThemePreset::PrismLight, UiThemePreset::White),
+            (UiThemePreset::MinimalLight, UiThemePreset::White),
+        ] {
+            let mut s = AppSettings::default();
+            s.ui_appearance.preset = old;
+            s.normalize();
+            assert_eq!(s.ui_appearance.preset, new, "{old:?}");
+        }
+        assert!(!UiThemePreset::White.is_dark());
+        assert_eq!(
+            UiThemePreset::Black.toggled_polarity(),
+            UiThemePreset::White
+        );
     }
 }
 

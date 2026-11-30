@@ -1,18 +1,32 @@
-//! Assistente de primeiro uso em 3 passos: **tela → microfone → destino**.
+//! Primeiro uso em tela cheia (SPEC §3.7): três passos — **tela → microfone → destino**.
 //!
-//! Aparece uma única vez (até `onboardingCompleted` ser salvo) e pode ser pulado a qualquer
-//! momento. Cada passo usa as mesmas ações do estúdio (seletor nativo de captura, mixer e
-//! cofre de chaves), então nada do que é configurado aqui fica "preso" ao assistente.
+//! Fase 2c: tela preta inteira (não mais um card). Marca e nome no canto superior esquerdo,
+//! "Pular configuração" no direito, barra de progresso de 3 segmentos que acende com o espectro,
+//! "Passo N de 3" em mono, título 34/600, texto `fg_2` e escolhas em cartões com miniatura.
+//! Os passos e as ações são os mesmos de antes: captura nativa, mixer e cofre de chaves.
+//!
+//! Aparece uma única vez (até `onboardingCompleted` ser salvo) e pode ser pulado a qualquer momento.
 
-use super::screens::platform_mark;
 #[allow(unused_imports)]
 use super::*;
+use crate::native_ui::theme::Palette;
+use egui::{Align, CornerRadius, Id, Painter, Rect, Sense, Stroke, UiBuilder};
 
 const STEPS: [(&str, &str); 3] = [
     ("Tela", "O que você vai transmitir"),
     ("Microfone", "Como sua voz vai soar"),
     ("Destino", "Para onde vai a live"),
 ];
+
+/// Texto de apoio de cada passo.
+const STEP_BODY: [&str; 3] = [
+    "Escolha uma tela inteira ou só a janela do jogo. A captura é nativa: sem popup de navegador e sem tirar o foco do que você está fazendo.",
+    "Fale normalmente: o medidor deve ficar perto da marca de −18 dB. O noise gate corta o ruído de fundo quando você não está falando.",
+    "Escolha a plataforma e cole a chave de transmissão. Ela fica no cofre do sistema (DPAPI / Secret Service), nunca em texto puro.",
+];
+
+/// Largura do bloco central dos passos.
+const COLUMN_W: f32 = 720.0;
 
 fn finish(app: &mut PrismCastNativeApp, skipped: bool) {
     app.settings.onboarding_completed = true;
@@ -26,77 +40,87 @@ fn finish(app: &mut PrismCastNativeApp, skipped: bool) {
     }
 }
 
-/// Indicador de progresso: 3 segmentos com número e rótulo.
-fn stepper(ui: &mut Ui, current: usize) {
-    let prism = ui.ctx().prism_theme();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        for (i, (label, _)) in STEPS.iter().enumerate() {
-            let done = i < current;
-            let active = i == current;
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
-            let fill = if done || active {
-                prism.palette.accent
-            } else {
-                theme::hover_fill(&prism).gamma_multiply(2.4)
-            };
-            ui.painter().circle_filled(r.center(), 11.0, fill);
-            if done {
-                crate::native_ui::icons::paint_icon(
-                    ui.painter(),
-                    egui::Rect::from_center_size(r.center(), Vec2::splat(11.0)),
-                    Icon::Check,
-                    prism.on_accent(),
-                );
-            } else {
-                ui.painter().text(
-                    r.center(),
-                    Align2::CENTER_CENTER,
-                    (i + 1).to_string(),
-                    theme::num_font(ui, 11.5, FontWeight::Semibold),
-                    if active {
-                        prism.on_accent()
-                    } else {
-                        prism.palette.text_muted
-                    },
-                );
-            }
-            ui.label(theme::text(
-                ui,
-                tr(label),
-                12.5,
-                if active {
-                    FontWeight::Semibold
-                } else {
-                    FontWeight::Medium
-                },
-                if active || done {
-                    prism.palette.text_primary
-                } else {
-                    prism.palette.text_muted
-                },
-            ));
-            if i + 1 < STEPS.len() {
-                let (line, _) = ui.allocate_exact_size(Vec2::new(28.0, 22.0), egui::Sense::hover());
-                ui.painter().hline(
-                    line.x_range(),
-                    line.center().y,
-                    egui::Stroke::new(
-                        1.5,
-                        if done {
-                            prism.palette.accent
-                        } else {
-                            theme::hairline_color(&prism)
-                        },
+/// Barra de 3 segmentos de 240×3 px. O passo `current` (0..=2) acende `current + 1` segmentos
+/// com o espectro: passo 1 vermelho→laranja, passo 2 até verde, passo 3 completo.
+fn progress_bar(ui: &mut Ui, current: usize) {
+    let p = pal(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(240.0, 3.0), Sense::hover());
+    let gap = 6.0;
+    let seg_w = (rect.width() - gap * 2.0) / 3.0;
+    let mut lit: Option<Rect> = None;
+    for i in 0..STEPS.len() {
+        let x = rect.left() + i as f32 * (seg_w + gap);
+        let seg = Rect::from_min_size(pos2(x, rect.top()), vec2(seg_w, rect.height()));
+        ui.painter()
+            .rect_filled(seg, CornerRadius::same(2), p.ink_4);
+        if i <= current {
+            lit = Some(lit.map_or(seg, |l| l.union(seg)));
+        }
+    }
+    if let Some(lit) = lit {
+        theme::paint_spectrum_span(ui.painter(), lit, 2 * (current + 1));
+    }
+}
+
+/// Miniatura de tela inteira, janela ou OBS para os cartões do passo 1.
+fn paint_capture_thumb(painter: &Painter, rect: Rect, kind: usize, p: Palette) {
+    painter.rect_filled(rect, CornerRadius::same(9), p.ink_2);
+    match kind {
+        0 => {
+            let screen = rect.shrink(rect.width() * 0.12);
+            painter.rect_filled(
+                screen,
+                CornerRadius::same(4),
+                Color32::from_rgb(0x12, 0x12, 0x15),
+            );
+            let mid = Rect::from_min_size(
+                pos2(
+                    screen.left() + screen.width() * 0.3,
+                    screen.top() + screen.height() * 0.3,
+                ),
+                vec2(screen.width() * 0.4, screen.height() * 0.3),
+            );
+            painter.rect_filled(mid, CornerRadius::same(3), p.ink_4);
+        }
+        1 => {
+            let win = Rect::from_center_size(
+                rect.center(),
+                vec2(rect.width() * 0.6, rect.height() * 0.55),
+            );
+            painter.rect_filled(
+                win,
+                CornerRadius::same(5),
+                Color32::from_rgb(0x12, 0x12, 0x15),
+            );
+            let bar = Rect::from_min_size(win.min, vec2(win.width(), win.height() * 0.2));
+            painter.rect_filled(bar, CornerRadius::same(5), p.ink_4);
+        }
+        _ => {
+            for i in 0..3 {
+                let offset = i as f32 * rect.width() * 0.07;
+                let r = Rect::from_min_size(
+                    pos2(
+                        rect.left() + rect.width() * 0.2 + offset,
+                        rect.top() + rect.height() * 0.2 + offset * 0.6,
                     ),
+                    vec2(rect.width() * 0.44, rect.height() * 0.52),
+                );
+                painter.rect_stroke(
+                    r,
+                    CornerRadius::same(5),
+                    Stroke::new(1.0, p.line_2),
+                    egui::StrokeKind::Inside,
                 );
             }
         }
-    });
+    }
 }
 
 fn step_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
-    let prism = ui.ctx().prism_theme();
+    let p = pal(ui);
+    let choice_id = Id::unique("onboarding_capture_choice");
+    // Nenhum cartão marcado até a primeira escolha (`usize::MAX` = nenhum).
+    let mut choice: usize = ui.data(|d| d.get_temp(choice_id)).unwrap_or(usize::MAX);
     let captures = app
         .editing_scene()
         .map(|s| {
@@ -111,71 +135,67 @@ fn step_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 .count()
         })
         .unwrap_or(0);
-    ui.label(theme::text(
-        ui,
-        tr("Escolha uma tela inteira ou só a janela do jogo. A captura é nativa: sem popup de navegador e sem tirar o foco do que você está fazendo."),
-        13.0,
-        FontWeight::Regular,
-        prism.palette.text_secondary,
-    ));
-    ui.add_space(14.0);
+
+    let gap = 16.0;
+    let w = ((COLUMN_W - gap * 2.0) / 3.0).min(220.0);
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        if theme::button(
-            ui,
-            tr("Capturar uma tela"),
-            BtnOpts::new(Btn::Accent).icon(Icon::Monitor).height(36.0),
-        )
+        ui.spacing_mut().item_spacing.x = gap;
+        if theme::choice_card(ui, tr("Tela inteira"), choice == 0, w, |painter, rect| {
+            paint_capture_thumb(painter, rect, 0, p);
+        })
         .clicked()
         {
+            choice = 0;
             app.picker
                 .open(PickerPurpose::AddNewSource, SourceKind::Screen, None);
         }
-        if theme::button(
+        if theme::choice_card(
             ui,
-            tr("Capturar uma janela"),
-            BtnOpts::new(Btn::Secondary).icon(Icon::Window).height(36.0),
+            tr("Uma janela específica"),
+            choice == 1,
+            w,
+            |painter, rect| {
+                paint_capture_thumb(painter, rect, 1, p);
+            },
         )
         .clicked()
         {
+            choice = 1;
             app.picker
                 .open(PickerPurpose::AddNewSource, SourceKind::Window, None);
         }
-    });
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        if theme::button(
+        if theme::choice_card(
             ui,
             tr("Importar do OBS"),
-            BtnOpts::new(Btn::Ghost).icon(Icon::Download).small(),
+            choice == 2,
+            w,
+            |painter, rect| {
+                paint_capture_thumb(painter, rect, 2, p);
+            },
         )
         .clicked()
         {
+            choice = 2;
             app.obs_import_open = true;
         }
-        ui.label(theme::text(
-            ui,
-            tr("Já usa o OBS? Traga suas cenas e o perfil."),
-            12.0,
-            FontWeight::Regular,
-            prism.palette.text_muted,
-        ));
     });
-    ui.add_space(12.0);
+    ui.data_mut(|d| d.insert_temp(choice_id, choice));
+
+    ui.add_space(18.0);
     ui.horizontal(|ui| {
         theme::status_dot(
             ui,
             if captures > 0 {
                 theme::METER_OK
             } else {
-                prism.palette.text_muted
+                p.fg_4
             },
             false,
         );
         ui.label(theme::text(
             ui,
             if captures > 0 {
-                crate::native_ui::i18n::pick(
+                pick(
                     format!("{captures} captura(s) na cena atual"),
                     format!("{captures} capture(s) in the current scene"),
                 )
@@ -184,23 +204,28 @@ fn step_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             },
             12.0,
             FontWeight::Medium,
-            prism.palette.text_secondary,
+            p.fg_2,
         ));
     });
 }
 
+/// Interruptor com rótulo à direita (usado no passo do microfone). Devolve `true` se mudou.
+fn labeled_toggle(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
+    let p = pal(ui);
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        if theme::toggle(ui, on).changed() {
+            changed = true;
+        }
+        ui.label(theme::text(ui, label, 12.5, FontWeight::Regular, p.fg_2));
+    });
+    changed
+}
+
 fn step_mic(app: &mut PrismCastNativeApp, ui: &mut Ui) {
-    let prism = ui.ctx().prism_theme();
-    ui.label(theme::text(
-        ui,
-        tr("Fale normalmente: o medidor deve ficar perto da marca de −18 dB. O noise gate corta o ruído de fundo quando você não está falando."),
-        13.0,
-        FontWeight::Regular,
-        prism.palette.text_secondary,
-    ));
-    ui.add_space(14.0);
+    let p = pal(ui);
     let mut dirty = false;
-    let width = ui.available_width();
+    let width = COLUMN_W;
     let levels = &app.audio_levels;
     let holds = &mut app.peak_holds;
     let Some(mic) = app
@@ -221,27 +246,21 @@ fn step_mic(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let peak = levels.get(&mic.id).map(|l| l.peak_db).unwrap_or(-60.0);
     let hold = theme::update_peak_hold(holds, &mic.id, peak);
     ui.horizontal(|ui| {
-        theme::icon(ui, Icon::Mic, 16.0, prism.palette.accent);
-        ui.label(theme::text(
-            ui,
-            &mic.name,
-            13.5,
-            FontWeight::Semibold,
-            prism.palette.text_primary,
-        ));
+        theme::icon(ui, Icon::Mic, 16.0, p.fg_2);
+        ui.label(theme::text(ui, &mic.name, 14.0, FontWeight::Semibold, p.fg));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(theme::num_text(
                 ui,
                 format!("{:+.1} dB", mic.volume_db),
                 12.0,
                 FontWeight::Medium,
-                prism.palette.text_secondary,
+                p.fg_2,
             ));
         });
     });
-    ui.add_space(6.0);
-    theme::paint_vu_meter_ex(ui, peak, Some(hold), mic.muted, width, 10.0);
     ui.add_space(8.0);
+    theme::paint_vu_meter_ex(ui, peak, Some(hold), mic.muted, width, 10.0);
+    ui.add_space(14.0);
     if ui
         .add(
             GlassSlider::new(&mut mic.volume_db, -30.0..=12.0)
@@ -253,26 +272,17 @@ fn step_mic(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     {
         dirty = true;
     }
-    ui.add_space(4.0);
+    ui.add_space(14.0);
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
-        if ui
-            .add(GlassToggle::new(&mut mic.filters.gate.enabled).label(tr("Noise gate")))
-            .changed()
-        {
+        ui.spacing_mut().item_spacing.x = 22.0;
+        if labeled_toggle(ui, tr("Noise gate"), &mut mic.filters.gate.enabled) {
             dirty = true;
         }
-        if ui
-            .add(GlassToggle::new(&mut mic.filters.compressor.enabled).label(tr("Compressor")))
-            .changed()
-        {
+        if labeled_toggle(ui, tr("Compressor"), &mut mic.filters.compressor.enabled) {
             dirty = true;
         }
         let mut live = !mic.muted;
-        if ui
-            .add(GlassToggle::new(&mut live).label(tr("Microfone ativo")))
-            .changed()
-        {
+        if labeled_toggle(ui, tr("Microfone ativo"), &mut live) {
             mic.muted = !live;
             dirty = true;
         }
@@ -283,38 +293,67 @@ fn step_mic(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 }
 
 fn step_destination(app: &mut PrismCastNativeApp, ui: &mut Ui) {
-    let prism = ui.ctx().prism_theme();
-    ui.label(theme::text(
-        ui,
-        tr("Escolha a plataforma e cole a chave de transmissão. Ela fica no cofre do sistema (DPAPI / Secret Service), nunca em texto puro."),
-        13.0,
-        FontWeight::Regular,
-        prism.palette.text_secondary,
-    ));
-    ui.add_space(14.0);
-    let labels: Vec<String> = app
+    let p = pal(ui);
+    let count = app.settings.destinations.len().min(4);
+    if count == 0 {
+        return;
+    }
+    app.onboarding_dest = app.onboarding_dest.min(count - 1);
+
+    let gap = 14.0;
+    let w = ((COLUMN_W - gap * (count as f32 - 1.0)) / count as f32).min(200.0);
+    let dests: Vec<Destination> = app
         .settings
         .destinations
         .iter()
-        .take(4)
-        .map(|d| d.name.clone())
+        .take(count)
+        .cloned()
         .collect();
-    if labels.is_empty() {
-        return;
-    }
-    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-    app.onboarding_dest = app.onboarding_dest.min(refs.len() - 1);
-    ui.add(GlassSegmented::new(&mut app.onboarding_dest, &refs).height(32.0));
-    ui.add_space(12.0);
-    let dest = app.settings.destinations[app.onboarding_dest].clone();
+    let big = theme::font(ui, 22.0, FontWeight::Semibold);
     ui.horizontal(|ui| {
-        platform_mark(ui, dest.platform);
+        ui.spacing_mut().item_spacing.x = gap;
+        for (i, dest) in dests.iter().enumerate() {
+            let (letter, dot) = match dest.platform {
+                PlatformId::Twitch => ("T", Some(theme::TWITCH)),
+                PlatformId::Youtube => ("Y", Some(theme::YOUTUBE)),
+                PlatformId::Kick => ("K", Some(theme::KICK)),
+                PlatformId::Tiktok => ("TK", Some(theme::TIKTOK)),
+                _ => ("R", None),
+            };
+            let name = dest.name.clone();
+            if theme::choice_card(ui, &name, app.onboarding_dest == i, w, |painter, rect| {
+                painter.rect_filled(rect, CornerRadius::same(9), p.ink_2);
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    letter,
+                    big.clone(),
+                    p.fg,
+                );
+                if let Some(c) = dot {
+                    painter.circle_filled(
+                        pos2(rect.center().x + 18.0, rect.center().y + 14.0),
+                        5.0,
+                        c,
+                    );
+                }
+            })
+            .clicked()
+            {
+                app.onboarding_dest = i;
+            }
+        }
+    });
+    ui.add_space(14.0);
+
+    let dest = dests[app.onboarding_dest.min(dests.len() - 1)].clone();
+    ui.horizontal(|ui| {
         ui.label(theme::text(
             ui,
             &dest.server,
             11.5,
             FontWeight::Regular,
-            prism.palette.text_muted,
+            p.fg_3,
         ));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if dest.has_key {
@@ -328,7 +367,7 @@ fn step_destination(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         let r = ui.add(
             egui::TextEdit::singleline(&mut app.onboarding_key)
                 .password(true)
-                .desired_width(ui.available_width() - 150.0)
+                .desired_width(COLUMN_W - 200.0)
                 .margin(Margin::symmetric(10, 8))
                 .hint_text(if dest.has_key {
                     tr("•••••••••• (substituir chave)")
@@ -340,7 +379,7 @@ fn step_destination(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         if (theme::button(
             ui,
             tr("Salvar e ativar"),
-            BtnOpts::new(Btn::Accent)
+            BtnOpts::new(Btn::Secondary)
                 .icon(Icon::Key)
                 .enabled(!app.onboarding_key.trim().is_empty())
                 .height(34.0),
@@ -359,7 +398,7 @@ fn step_destination(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             tr("Prefere não copiar a chave? Entre com a Twitch em Destinos depois."),
             11.5,
             FontWeight::Regular,
-            prism.palette.text_muted,
+            p.fg_3,
         ));
     }
     if save {
@@ -400,138 +439,155 @@ fn step_destination(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     }
 }
 
-/// Desenha o assistente (se ainda não concluído).
+/// Desenha o primeiro uso em tela cheia (se ainda não concluído).
 pub(crate) fn show_onboarding(app: &mut PrismCastNativeApp, ctx: &Context) {
     if app.settings.onboarding_completed || app.picker.open {
         return;
     }
-    let prism = ctx.prism_theme();
+    let p = theme::palette(ctx);
     let screen = ctx.content_rect();
-    egui::Area::new(egui::Id::unique("onboarding_scrim"))
-        .fixed_pos(screen.min)
-        .order(egui::Order::Middle)
-        .show(ctx, |ui| {
-            let _ = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-            let scrim = match prism.mode {
-                ThemeMode::Dark => Color32::from_black_alpha(150),
-                ThemeMode::Light => Color32::from_rgba_unmultiplied(15, 18, 26, 90),
-            };
-            ui.painter().rect_filled(screen, 0.0, scrim);
-        });
-
     let step = app.onboarding_step.min(STEPS.len() - 1);
     let mut next = false;
     let mut back = false;
     let mut skip = false;
     let mut open_wizard = false;
-    egui::Window::new("onboarding_modal")
-        .title_bar(false)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+
+    egui::Area::new(Id::unique("onboarding_fullscreen"))
+        .fixed_pos(screen.min)
         .order(egui::Order::Foreground)
-        .fixed_size(Vec2::new(560.0, 0.0))
-        .frame(Frame::NONE.inner_margin(Margin::same(24)))
         .show(ctx, |ui| {
-            let bg = ui.painter().add(egui::Shape::Noop);
-            ui.horizontal(|ui| {
-                let (logo, _) = ui.allocate_exact_size(Vec2::new(30.0, 26.0), egui::Sense::hover());
-                theme::paint_prism_logo(ui.painter(), logo, &prism);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
+            ui.set_min_size(screen.size());
+            ui.painter()
+                .rect_filled(screen, CornerRadius::ZERO, p.black);
+            ui.scope_builder(UiBuilder::new().max_rect(screen.shrink(28.0)), |ui| {
+                // Barra superior: marca à esquerda, "Pular configuração" à direita.
+                ui.horizontal(|ui| {
+                    let (logo, _) = ui.allocate_exact_size(vec2(22.0, 20.0), Sense::hover());
+                    theme::paint_prism_logo(ui.painter(), logo, &ctx.prism_theme());
                     ui.label(theme::text(
                         ui,
-                        tr("Boas-vindas ao PrismCast"),
-                        17.0,
+                        "PrismCast",
+                        14.0,
                         FontWeight::Semibold,
-                        prism.palette.text_primary,
+                        p.fg,
                     ));
-                    ui.label(theme::text(
-                        ui,
-                        tr("Três passos e você está pronto para entrar ao vivo."),
-                        12.0,
-                        FontWeight::Regular,
-                        prism.palette.text_muted,
-                    ));
-                });
-            });
-            ui.add_space(16.0);
-            stepper(ui, step);
-            ui.add_space(16.0);
-            theme::hairline(ui, &prism);
-            ui.add_space(14.0);
-            ui.label(theme::text(
-                ui,
-                tr(STEPS[step].1),
-                15.0,
-                FontWeight::Semibold,
-                prism.palette.text_primary,
-            ));
-            ui.add_space(4.0);
-            match step {
-                0 => step_screen(app, ui),
-                1 => step_mic(app, ui),
-                _ => step_destination(app, ui),
-            }
-            ui.add_space(20.0);
-            ui.horizontal(|ui| {
-                if theme::button(
-                    ui,
-                    tr("Pular configuração"),
-                    BtnOpts::new(Btn::Ghost).small(),
-                )
-                .clicked()
-                {
-                    skip = true;
-                }
-                if theme::button(ui, tr("Auto-configurar…"), BtnOpts::new(Btn::Ghost).small())
-                    .clicked()
-                {
-                    open_wizard = true;
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let last = step + 1 == STEPS.len();
-                    if theme::button(
-                        ui,
-                        if last { tr("Concluir") } else { tr("Próximo") },
-                        BtnOpts::new(Btn::Accent)
-                            .icon(if last {
-                                Icon::Check
-                            } else {
-                                Icon::ChevronRight
-                            })
-                            .height(34.0)
-                            .min_width(118.0),
-                    )
-                    .clicked()
-                    {
-                        next = true;
-                    }
-                    if step > 0
-                        && theme::button(
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::button(
                             ui,
-                            tr("Voltar"),
-                            BtnOpts::new(Btn::Secondary)
-                                .icon(Icon::ChevronLeft)
-                                .height(34.0),
+                            tr("Pular configuração"),
+                            BtnOpts::new(Btn::Ghost).small(),
                         )
                         .clicked()
-                    {
-                        back = true;
-                    }
+                        {
+                            skip = true;
+                        }
+                    });
+                });
+
+                ui.add_space(((screen.height() - 56.0 - 28.0 * 2.0) * 0.12).max(12.0));
+                ui.vertical_centered(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    progress_bar(ui, step);
+                    ui.add_space(22.0);
+                    ui.label(theme::num_text(
+                        ui,
+                        pick(
+                            format!("Passo {} de 3", step + 1),
+                            format!("Step {} of 3", step + 1),
+                        ),
+                        12.0,
+                        FontWeight::Regular,
+                        p.fg_3,
+                    ));
+                    ui.add_space(12.0);
+                    ui.label(theme::text(
+                        ui,
+                        tr(STEPS[step].1),
+                        34.0,
+                        FontWeight::Semibold,
+                        p.fg,
+                    ));
+                    ui.add_space(10.0);
+                    // Texto de apoio com ~46 caracteres por linha (SPEC §3.7).
+                    ui.allocate_ui_with_layout(
+                        vec2(470.0, 0.0),
+                        Layout::top_down(Align::Center),
+                        |ui| {
+                            ui.label(theme::text(
+                                ui,
+                                tr(STEP_BODY[step]),
+                                14.5,
+                                FontWeight::Regular,
+                                p.fg_2,
+                            ));
+                        },
+                    );
+                    ui.add_space(26.0);
+
+                    ui.allocate_ui_with_layout(
+                        vec2(COLUMN_W, 0.0),
+                        Layout::top_down(Align::Center),
+                        |ui| match step {
+                            0 => step_screen(app, ui),
+                            1 => step_mic(app, ui),
+                            _ => step_destination(app, ui),
+                        },
+                    );
+
+                    ui.add_space(30.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(COLUMN_W, 36.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            if theme::button(
+                                ui,
+                                tr("Auto-configurar…"),
+                                BtnOpts::new(Btn::Ghost).small(),
+                            )
+                            .clicked()
+                            {
+                                open_wizard = true;
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let last = step + 1 == STEPS.len();
+                                if theme::button(
+                                    ui,
+                                    if last {
+                                        tr("Concluir")
+                                    } else {
+                                        tr("Continuar")
+                                    },
+                                    BtnOpts::new(Btn::Accent)
+                                        .icon(if last {
+                                            Icon::Check
+                                        } else {
+                                            Icon::ChevronRight
+                                        })
+                                        .height(36.0)
+                                        .min_width(128.0),
+                                )
+                                .clicked()
+                                {
+                                    next = true;
+                                }
+                                if step > 0
+                                    && theme::button(
+                                        ui,
+                                        tr("Voltar"),
+                                        BtnOpts::new(Btn::Secondary)
+                                            .icon(Icon::ChevronLeft)
+                                            .height(36.0)
+                                            .min_width(104.0),
+                                    )
+                                    .clicked()
+                                {
+                                    back = true;
+                                }
+                            });
+                        },
+                    );
                 });
             });
-            let card = ui.min_rect().expand(24.0);
-            ui.painter().set(
-                bg,
-                egui::Shape::Vec(theme::glass_shapes_ui(
-                    ui,
-                    card,
-                    &prism.surface(GlassElevation::Floating),
-                    false,
-                    1.0,
-                )),
-            );
         });
 
     if open_wizard {

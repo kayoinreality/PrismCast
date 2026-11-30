@@ -1,23 +1,21 @@
-//! Seletor nativo de telas e janelas com miniaturas reais ao vivo e superfícies `egui-prismglass`.
+//! Modal "Adicionar fonte" (SPEC §3.6): 820×500 (até 92% da janela), centralizado sobre um scrim.
 //!
-//! - Enumera monitores e janelas diretamente pela API nativa do SO em thread dedicada.
-//! - Renderiza previews reais (`egui::TextureHandle`) em grade glassmorphism 3 colunas
-//!   com elevação 3D, micro-lift com física de mola (`animate_hover`) e badges de resolução.
-//! - Selecionar uma janela inicia a captura nativa em Rust imediatamente sem popup do SO.
+//! - Categorias à esquerda; à direita, busca e grade de 3 colunas.
+//! - Janela e Tela Inteira mostram miniaturas nativas ao vivo (`capture`), com resolução em mono.
+//! - As demais categorias mostram cartões com ícone grande, mapeados para as ações de criação que
+//!   já existiam no menu "Adicionar fonte" (`SourceType`, fontes de plugin).
+//! - Selecionar um item mostra o contorno de 2 px; duplo clique adiciona. Esc ou clique fora fecha.
 
 use crate::capture::{self, NativeSourceEntry};
 use crate::native_ui::i18n::tr;
-use crate::native_ui::theme;
-use crate::native_ui::theme::RichTextWeight;
-use crate::protocol::SourceKind;
+use crate::native_ui::icons::{paint_icon, Icon};
+use crate::native_ui::theme::{self, Btn, BtnOpts, GlassKind};
+use crate::protocol::{SourceKind, SourceType};
 use egui::{
-    Align2, Color32, ColorImage, Context, CornerRadius, FontId, Frame, Margin, Pos2, Rect,
-    RichText, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2,
+    pos2, vec2, Align2, Color32, ColorImage, Context, CornerRadius, FontId, Margin, Pos2, Rect,
+    Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2,
 };
-use egui_prismglass::{
-    animate_hover, paint_glass_surface, BadgeVariant, GlassBadge, GlassButton, GlassElevation,
-    PrismContextExt, ThemeMode,
-};
+use egui_prismglass::{FontWeight, PrismContextExt, ThemeMode};
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
 
@@ -35,14 +33,215 @@ pub struct PickerSelection {
     pub kind: SourceKind,
 }
 
+/// Categoria da coluna da esquerda do modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddCategory {
+    Window,
+    Screen,
+    Camera,
+    Media,
+    Image,
+    Text,
+    Widget,
+    Scene,
+    Ndi,
+}
+
+impl AddCategory {
+    /// Ordem da coluna da esquerda (SPEC §3.6).
+    pub const ALL: [AddCategory; 9] = [
+        AddCategory::Window,
+        AddCategory::Screen,
+        AddCategory::Camera,
+        AddCategory::Media,
+        AddCategory::Image,
+        AddCategory::Text,
+        AddCategory::Widget,
+        AddCategory::Scene,
+        AddCategory::Ndi,
+    ];
+
+    fn title(self) -> String {
+        match self {
+            Self::Window => tr("Janela").to_string(),
+            Self::Screen => tr("Tela inteira").to_string(),
+            Self::Camera => tr("Câmera").to_string(),
+            Self::Media => tr("Vídeo e mídia").to_string(),
+            Self::Image => tr("Imagem").to_string(),
+            Self::Text => tr("Texto").to_string(),
+            Self::Widget => tr("Widget do kit").to_string(),
+            Self::Scene => tr("Outra cena").to_string(),
+            Self::Ndi => tr("NDI").to_string(),
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Window => Icon::Window,
+            Self::Screen => Icon::Monitor,
+            Self::Camera => Icon::Camera,
+            Self::Media => Icon::Replay,
+            Self::Image => Icon::Image,
+            Self::Text => Icon::Text,
+            Self::Widget => Icon::Widgets,
+            Self::Scene => Icon::Layers,
+            Self::Ndi => Icon::Network,
+        }
+    }
+
+    /// Tipo de captura nativa da categoria, quando é Janela ou Tela.
+    fn capture_kind(self) -> Option<SourceKind> {
+        match self {
+            Self::Window => Some(SourceKind::Window),
+            Self::Screen => Some(SourceKind::Screen),
+            _ => None,
+        }
+    }
+
+    /// Nome curto da categoria para `PRISMCAST_DEBUG_OPEN=addsource:<nome>`.
+    pub fn debug_key(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::Screen => "screen",
+            Self::Camera => "camera",
+            Self::Media => "media",
+            Self::Image => "image",
+            Self::Text => "text",
+            Self::Widget => "widget",
+            Self::Scene => "scene",
+            Self::Ndi => "ndi",
+        }
+    }
+
+    fn from_capture(kind: SourceKind) -> Self {
+        match kind {
+            SourceKind::Window => Self::Window,
+            SourceKind::Screen => Self::Screen,
+        }
+    }
+}
+
+/// Fonte de plugin oferecida na categoria "Widget do kit".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginChoice {
+    pub plugin_id: String,
+    pub kind: String,
+    pub label: String,
+}
+
+/// Escolha de uma fonte que não é captura nativa (cria a fonte com o tipo indicado).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SimpleChoice {
+    Source(SourceType),
+    Plugin(PluginChoice),
+}
+
+/// Resultado do modal: uma captura nativa escolhida ou uma fonte a criar.
+#[derive(Debug, Clone)]
+pub enum PickerOutcome {
+    Capture(PickerSelection),
+    Simple(SimpleChoice),
+}
+
+/// Cartão de uma categoria que não é captura nativa.
+struct SimpleCard {
+    choice: SimpleChoice,
+    title: String,
+    desc: String,
+    icon: Icon,
+}
+
+/// Cartões de uma categoria (ações de criação existentes; SPEC §3.6).
+fn simple_cards(cat: AddCategory, plugins: &[PluginChoice]) -> Vec<SimpleCard> {
+    let one = |choice: SimpleSpec| SimpleCard {
+        choice: SimpleChoice::Source(choice.0),
+        title: choice.1,
+        desc: choice.2,
+        icon: choice.3,
+    };
+    match cat {
+        AddCategory::Camera => vec![one((
+            SourceType::CameraInput,
+            tr("Câmera").to_string(),
+            tr("Webcam ou capturadora de vídeo").to_string(),
+            Icon::Camera,
+        ))],
+        AddCategory::Media => vec![one((
+            SourceType::MediaSource,
+            tr("Arquivo de mídia").to_string(),
+            tr("Vídeo ou áudio do seu computador").to_string(),
+            Icon::Replay,
+        ))],
+        AddCategory::Image => vec![
+            one((
+                SourceType::ImageSource,
+                tr("Imagem (PNG / JPG / WebP)").to_string(),
+                tr("Uma imagem estática").to_string(),
+                Icon::Image,
+            )),
+            one((
+                SourceType::ImageSlideshow,
+                tr("Slideshow de imagens").to_string(),
+                tr("Várias imagens em sequência").to_string(),
+                Icon::Columns,
+            )),
+            one((
+                SourceType::ColorSource,
+                tr("Cor sólida").to_string(),
+                tr("Um quadro de uma cor").to_string(),
+                Icon::Swatch,
+            )),
+        ],
+        AddCategory::Text => vec![one((
+            SourceType::TextSource,
+            tr("Texto").to_string(),
+            tr("Texto estático ou que muda").to_string(),
+            Icon::Text,
+        ))],
+        AddCategory::Widget => {
+            let mut v = vec![one((
+                SourceType::BrowserSource,
+                tr("Widget HTML / URL").to_string(),
+                tr("Página local ou endereço web").to_string(),
+                Icon::Globe,
+            ))];
+            v.extend(plugins.iter().map(|pc| SimpleCard {
+                choice: SimpleChoice::Plugin(pc.clone()),
+                title: pc.label.clone(),
+                desc: tr("Fonte de plugin").to_string(),
+                icon: Icon::Bolt,
+            }));
+            v
+        }
+        AddCategory::Scene => vec![one((
+            SourceType::SceneSource,
+            tr("Cena").to_string(),
+            tr("Mostra outra cena dentro desta").to_string(),
+            Icon::Layers,
+        ))],
+        AddCategory::Ndi => vec![one((
+            SourceType::NdiSource,
+            tr("Fonte NDI").to_string(),
+            tr("Recebe um fluxo NDI da rede").to_string(),
+            Icon::Network,
+        ))],
+        AddCategory::Window | AddCategory::Screen => Vec::new(),
+    }
+}
+
+type SimpleSpec = (SourceType, String, String, Icon);
+
+/// Estado do modal "Adicionar fonte" (e do seletor de janela para reatribuir um item).
 pub struct SourcePickerModal {
     pub open: bool,
     pub purpose: PickerPurpose,
-    pub active_tab: SourceKind,
+    pub category: AddCategory,
     pub search: String,
     pub selected_id: Option<String>,
+    pub selected_simple: Option<SimpleChoice>,
     pub entries: Vec<NativeSourceEntry>,
     pub loading: bool,
+    plugins: Vec<PluginChoice>,
     pending_rx: Option<Receiver<Vec<NativeSourceEntry>>>,
     thumb_textures: HashMap<String, TextureHandle>,
 }
@@ -52,11 +251,13 @@ impl Default for SourcePickerModal {
         Self {
             open: false,
             purpose: PickerPurpose::AddNewSource,
-            active_tab: SourceKind::Window,
+            category: AddCategory::Window,
             search: String::new(),
             selected_id: None,
+            selected_simple: None,
             entries: Vec::new(),
             loading: false,
+            plugins: Vec::new(),
             pending_rx: None,
             thumb_textures: HashMap::new(),
         }
@@ -64,17 +265,48 @@ impl Default for SourcePickerModal {
 }
 
 impl SourcePickerModal {
+    /// Abre o modal numa categoria de captura (Janela ou Tela), como o seletor antigo.
     pub fn open(
         &mut self,
         purpose: PickerPurpose,
         initial_tab: SourceKind,
         current_id: Option<String>,
     ) {
+        self.open_with(
+            purpose,
+            AddCategory::from_capture(initial_tab),
+            Vec::new(),
+            current_id,
+        );
+    }
+
+    /// Depuração de capturas: seleciona o primeiro cartão da categoria atual.
+    pub fn debug_select_first(&mut self) {
+        self.selected_simple = simple_cards(self.category, &self.plugins)
+            .into_iter()
+            .next()
+            .map(|c| c.choice);
+    }
+
+    /// Abre o modal "Adicionar fonte" na categoria indicada, com as fontes de plugin disponíveis.
+    pub fn open_add(&mut self, category: AddCategory, plugins: Vec<PluginChoice>) {
+        self.open_with(PickerPurpose::AddNewSource, category, plugins, None);
+    }
+
+    fn open_with(
+        &mut self,
+        purpose: PickerPurpose,
+        category: AddCategory,
+        plugins: Vec<PluginChoice>,
+        current_id: Option<String>,
+    ) {
         self.open = true;
         self.purpose = purpose;
-        self.active_tab = initial_tab;
+        self.category = category;
+        self.plugins = plugins;
         self.search.clear();
         self.selected_id = current_id;
+        self.selected_simple = None;
         self.refresh();
     }
 
@@ -119,7 +351,10 @@ impl SourcePickerModal {
                 }
 
                 if self.selected_id.is_none() {
-                    if let Some(first) = list.iter().find(|e| e.source.kind == self.active_tab) {
+                    if let Some(first) = list
+                        .iter()
+                        .find(|e| Some(e.source.kind) == self.category.capture_kind())
+                    {
                         self.selected_id = Some(first.source.id.clone());
                     }
                 }
@@ -129,8 +364,8 @@ impl SourcePickerModal {
         }
     }
 
-    /// Renderiza o modal flutuante `egui-prismglass` do seletor e retorna `Some(PickerSelection)` ao confirmar.
-    pub fn show(&mut self, ctx: &Context) -> Option<PickerSelection> {
+    /// Desenha o modal e devolve a escolha quando o usuário adiciona (ou duplo clique).
+    pub fn show(&mut self, ctx: &Context) -> Option<PickerOutcome> {
         // Fade de entrada/saída: precisa rodar mesmo com o modal fechado para animar o fechamento.
         let fade = crate::native_ui::motion::fade_scale_in(
             ctx,
@@ -142,23 +377,23 @@ impl SourcePickerModal {
         }
         self.poll_results(ctx);
 
-        let prism = ctx.prism_theme();
-        let mut result: Option<PickerSelection> = None;
+        let p = theme::palette(ctx);
+        let screen = ctx.content_rect();
+        let mut result: Option<PickerOutcome> = None;
         let mut close_now = false;
 
-        // Scrim translúcido atrás do modal
-        let screen_rect = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("source_picker_backdrop"))
-            .fixed_pos(screen_rect.min)
+        // Scrim: escurece o estúdio e fecha ao clicar fora.
+        egui::Area::new(egui::Id::unique("add_source_scrim"))
+            .fixed_pos(screen.min)
             .order(egui::Order::Middle)
             .show(ctx, |ui| {
-                let (_, resp) = ui.allocate_exact_size(screen_rect.size(), Sense::click());
-                let scrim = match prism.mode {
+                let (_, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                let scrim = match ctx.prism_theme().mode {
                     ThemeMode::Dark => Color32::from_black_alpha(150),
                     ThemeMode::Light => Color32::from_rgba_unmultiplied(15, 18, 26, 86),
                 };
                 ui.painter()
-                    .rect_filled(screen_rect, 0.0, scrim.gamma_multiply(fade));
+                    .rect_filled(screen, 0.0, scrim.gamma_multiply(fade));
                 if resp.clicked() {
                     close_now = true;
                 }
@@ -168,419 +403,601 @@ impl SourcePickerModal {
             close_now = true;
         }
 
-        let modal_w = (screen_rect.width() - 80.0).clamp(580.0, 940.0);
-        let modal_h = (screen_rect.height() - 90.0).clamp(430.0, 680.0);
+        // 820×500 sem passar de 92% da janela.
+        let w = 820.0_f32.min(screen.width() * 0.92);
+        let h = 500.0_f32.min(screen.height() * 0.92);
+        let origin = pos2(screen.center().x - w * 0.5, screen.center().y - h * 0.5);
+        let capture_only = matches!(self.purpose, PickerPurpose::RebindItem { .. });
+        let nav_w = 176.0;
 
-        egui::Window::new("source_picker_window")
-            .title_bar(false)
-            .resizable(false)
-            .collapsible(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(modal_w, modal_h))
+        egui::Area::new(egui::Id::unique("add_source_modal"))
+            .fixed_pos(origin)
             .order(egui::Order::Foreground)
-            .frame(Frame::NONE.inner_margin(Margin::same(20)))
             .show(ctx, |ui| {
                 ui.set_opacity(fade);
-                // Superfície 3D floating glass (`egui-prismglass`) no fundo do modal
-                let outer_rect = ui.max_rect().expand(20.0);
-                paint_glass_surface(
-                    ui.painter(),
-                    outer_rect,
-                    &prism.surface(GlassElevation::Floating),
-                );
-
-                // Cabeçalho do modal
-                ui.horizontal(|ui| {
-                    let title = if self.active_tab == SourceKind::Screen {
-                        tr("Escolha a tela")
-                    } else {
-                        tr("Escolha a janela")
-                    };
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(title)
-                                    .size(19.0)
-                                    .semibold()
-                                    .color(prism.palette.text_primary),
+                ui.set_width(w);
+                ui.set_height(h);
+                theme::glass_frame_show(ui, GlassKind::Modal, Margin::ZERO, |ui| {
+                    ui.set_width(w);
+                    ui.set_height(h);
+                    ui.allocate_ui_with_layout(
+                        vec2(w, h),
+                        egui::Layout::left_to_right(egui::Align::Min),
+                        |ui| {
+                            // Coluna de categorias (176 px, hairline à direita).
+                            ui.allocate_ui_with_layout(
+                                vec2(nav_w, h),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.add_space(14.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(18.0);
+                                        ui.label(theme::text(
+                                            ui,
+                                            tr("Adicionar fonte"),
+                                            14.0,
+                                            FontWeight::Semibold,
+                                            p.fg,
+                                        ));
+                                    });
+                                    ui.add_space(8.0);
+                                    for cat in AddCategory::ALL {
+                                        let is_capture = cat.capture_kind().is_some();
+                                        if capture_only && !is_capture {
+                                            continue;
+                                        }
+                                        let on = self.category == cat;
+                                        if category_row(ui, cat, on, &p).clicked() && !on {
+                                            self.category = cat;
+                                            self.selected_simple = None;
+                                            if cat.capture_kind().is_some()
+                                                && self.entries.is_empty()
+                                                && !self.loading
+                                            {
+                                                self.refresh();
+                                            }
+                                        }
+                                    }
+                                },
                             );
-                            ui.add(
-                                GlassBadge::new(tr("Captura Nativa Rust"))
-                                    .variant(BadgeVariant::Accent)
-                                    .dot(true),
+                            let divider_x = ui.cursor().min.x;
+                            ui.painter().vline(
+                                divider_x,
+                                ui.max_rect().y_range(),
+                                Stroke::new(1.0, p.line),
                             );
-                        });
-                        ui.label(
-                            RichText::new(tr(
-                                "Sem popup de navegador, sem barra de compartilhamento e sem tirar foco do estúdio.",
-                            ))
-                            .size(12.0)
-                            .color(prism.palette.text_secondary),
-                        );
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::icon_button_ex(ui, crate::native_ui::icons::Icon::Close, tr("Fechar (Esc)"), false, 30.0).clicked()
-                        {
-                            close_now = true;
-                        }
-                    });
-                });
 
-                ui.add_space(12.0);
-
-                // Barra de filtro: abas Telas / Janelas + busca + atualizar
-                ui.horizontal(|ui| {
-                    let screen_count = self
-                        .entries
-                        .iter()
-                        .filter(|e| e.source.kind == SourceKind::Screen)
-                        .count();
-                    let window_count = self
-                        .entries
-                        .iter()
-                        .filter(|e| e.source.kind == SourceKind::Window)
-                        .count();
-
-                    if ui
-                        .add(
-                            GlassButton::secondary(format!("{} ({screen_count})", tr("Telas")))
-                                .selected(self.active_tab == SourceKind::Screen)
-                                .pill(true)
-                                .min_size(Vec2::new(0.0, 30.0)),
-                        )
-                        .clicked()
-                    {
-                        self.active_tab = SourceKind::Screen;
-                    }
-                    if ui
-                        .add(
-                            GlassButton::secondary(format!("{} ({window_count})", tr("Janelas")))
-                                .selected(self.active_tab == SourceKind::Window)
-                                .pill(true)
-                                .min_size(Vec2::new(0.0, 30.0)),
-                        )
-                        .clicked()
-                    {
-                        self.active_tab = SourceKind::Window;
-                    }
-
-                    ui.add_space(8.0);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.search)
-                            .desired_width(230.0)
-                            .hint_text(tr("Filtrar por nome…")),
+                            // Coluna principal: busca, grade e rodapé.
+                            ui.allocate_ui_with_layout(
+                                vec2(w - nav_w, h),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_width(w - nav_w);
+                                    self.main_column(
+                                        ui,
+                                        &p,
+                                        w - nav_w,
+                                        h,
+                                        &mut result,
+                                        &mut close_now,
+                                    );
+                                },
+                            );
+                        },
                     );
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let lbl = if self.loading {
-                            tr("Atualizando…")
-                        } else {
-                            tr("Atualizar prévias")
-                        };
-                        if theme::button(
-                            ui,
-                            lbl,
-                            theme::BtnOpts::new(theme::Btn::Secondary)
-                                .icon(crate::native_ui::icons::Icon::Refresh)
-                                .enabled(!self.loading),
-                        )
-                        .clicked()
-                        {
-                            self.refresh();
-                        }
-                    });
-                });
-
-                ui.add_space(12.0);
-
-                let query = self.search.trim().to_lowercase();
-                let filtered: Vec<&NativeSourceEntry> = self
-                    .entries
-                    .iter()
-                    .filter(|e| e.source.kind == self.active_tab)
-                    .filter(|e| query.is_empty() || e.source.name.to_lowercase().contains(&query))
-                    .collect();
-
-                let body_h = (modal_h - 172.0).max(200.0);
-                egui::ScrollArea::vertical()
-                    .max_height(body_h)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if self.loading && self.entries.is_empty() {
-                            ui.add_space(64.0);
-                            ui.vertical_centered(|ui| {
-                                ui.spinner();
-                                ui.add_space(8.0);
-                                ui.label(
-                                    RichText::new(tr(
-                                        "Capturando miniaturas nativas das telas e janelas…",
-                                    ))
-                                    .color(prism.palette.text_secondary),
-                                );
-                            });
-                            return;
-                        }
-
-                        if filtered.is_empty() {
-                            ui.add_space(56.0);
-                            ui.vertical_centered(|ui| {
-                                ui.label(
-                                    RichText::new(tr("Nenhuma fonte encontrada nesta aba."))
-                                        .size(14.5)
-                                        .semibold()
-                                        .color(prism.palette.text_primary),
-                                );
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new(tr(
-                                        "Abra o jogo ou programa que deseja capturar e clique em Atualizar prévias.",
-                                    ))
-                                    .size(12.0)
-                                    .color(prism.palette.text_secondary),
-                                );
-                            });
-                            return;
-                        }
-
-                        let cols = 3usize;
-                        let gap = 12.0;
-                        let card_w = ((ui.available_width() - gap * (cols as f32 - 1.0))
-                            / cols as f32)
-                            .max(150.0);
-                        let thumb_h = (card_w * 9.0 / 16.0).clamp(86.0, 150.0);
-
-                        for row in filtered.chunks(cols) {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = gap;
-                                for entry in row {
-                                    let is_selected = self.selected_id.as_deref()
-                                        == Some(entry.source.id.as_str());
-                                    let card_h = thumb_h + 46.0;
-                                    let (rect, resp) = ui.allocate_exact_size(
-                                        Vec2::new(card_w, card_h),
-                                        Sense::click(),
-                                    );
-                                    if resp.hovered() {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-
-                                    // Micro-elevação com física de mola (`egui-prismglass::animate_hover`)
-                                    let hover_t = animate_hover(
-                                        ui.ctx(),
-                                        ui.make_persistent_id(("picker_card", &entry.source.id)),
-                                        resp.hovered(),
-                                    );
-                                    let card_rect = rect.translate(Vec2::new(0.0, -2.0 * hover_t));
-
-                                    let mut card_tokens = prism
-                                        .surface(if is_selected {
-                                            GlassElevation::Elevated
-                                        } else {
-                                            GlassElevation::Subtle
-                                        })
-                                        .with_corner_radius(13.0);
-
-                                    if is_selected {
-                                        card_tokens = card_tokens
-                                            .with_tint(theme::selected_card_tint(&prism))
-                                            .with_specular_scale(1.4);
-                                        card_tokens.border = prism.palette.accent;
-                                        card_tokens.border_width = 1.5;
-                                    } else if hover_t > 0.01 {
-                                        card_tokens = card_tokens
-                                            .with_specular_scale(1.0 + 0.4 * hover_t)
-                                            .with_opacity_scale(1.0 + 0.08 * hover_t);
-                                    }
-
-                                    let p = ui.painter();
-                                    paint_glass_surface(p, card_rect, &card_tokens);
-
-                                    // Área da miniatura real 16:9
-                                    let thumb_rect = Rect::from_min_size(
-                                        card_rect.min + Vec2::new(6.0, 6.0),
-                                        Vec2::new(card_w - 12.0, thumb_h - 6.0),
-                                    );
-                                    p.rect_filled(
-                                        thumb_rect,
-                                        CornerRadius::same(8),
-                                        theme::media_well_fill(&prism),
-                                    );
-
-                                    if let Some(tex) = self.thumb_textures.get(&entry.source.id) {
-                                        let tex_sz = tex.size_vec2();
-                                        let aspect = if tex_sz.y > 0.0 {
-                                            tex_sz.x / tex_sz.y
-                                        } else {
-                                            16.0 / 9.0
-                                        };
-                                        let box_aspect = thumb_rect.width() / thumb_rect.height();
-                                        let fit = if aspect > box_aspect {
-                                            let w = thumb_rect.width();
-                                            let h = w / aspect;
-                                            Rect::from_center_size(
-                                                thumb_rect.center(),
-                                                Vec2::new(w, h),
-                                            )
-                                        } else {
-                                            let h = thumb_rect.height();
-                                            let w = h * aspect;
-                                            Rect::from_center_size(
-                                                thumb_rect.center(),
-                                                Vec2::new(w, h),
-                                            )
-                                        };
-                                        p.image(
-                                            tex.id(),
-                                            fit,
-                                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                            Color32::WHITE,
-                                        );
-                                    } else {
-                                        let tag = if entry.source.kind == SourceKind::Screen {
-                                            "MONITOR"
-                                        } else {
-                                            tr("JANELA")
-                                        };
-                                        p.text(
-                                            thumb_rect.center(),
-                                            Align2::CENTER_CENTER,
-                                            tag,
-                                            FontId::monospace(11.0),
-                                            prism.palette.text_muted,
-                                        );
-                                    }
-
-                                    // Badge de resolução no canto inferior direito
-                                    if let Some((rw, rh)) = entry.resolution {
-                                        let badge = format!("{rw}×{rh}");
-                                        let b_rect = Rect::from_min_max(
-                                            Pos2::new(
-                                                thumb_rect.right() - 74.0,
-                                                thumb_rect.bottom() - 20.0,
-                                            ),
-                                            thumb_rect.max - Vec2::new(4.0, 4.0),
-                                        );
-                                        p.rect_filled(
-                                            b_rect,
-                                            CornerRadius::same(6),
-                                            Color32::from_rgba_unmultiplied(12, 13, 16, 195),
-                                        );
-                                        p.rect_stroke(
-                                            b_rect,
-                                            CornerRadius::same(6),
-                                            Stroke::new(
-                                                1.0,
-                                                Color32::from_rgba_unmultiplied(255, 255, 255, 36),
-                                            ),
-                                            StrokeKind::Inside,
-                                        );
-                                        p.text(
-                                            b_rect.center(),
-                                            Align2::CENTER_CENTER,
-                                            badge,
-                                            FontId::monospace(9.5),
-                                            Color32::from_rgb(0xF5, 0xF3, 0xEE),
-                                        );
-                                    }
-
-                                    // Título da fonte
-                                    let title_rect = Rect::from_min_max(
-                                        Pos2::new(card_rect.left() + 10.0, thumb_rect.bottom() + 4.0),
-                                        Pos2::new(card_rect.right() - 10.0, card_rect.bottom() - 6.0),
-                                    );
-                                    let mut label = entry.source.name.clone();
-                                    if label.chars().count() > 28 {
-                                        label = format!(
-                                            "{}…",
-                                            label.chars().take(27).collect::<String>()
-                                        );
-                                    }
-                                    p.text(
-                                        Pos2::new(title_rect.left(), title_rect.center().y),
-                                        Align2::LEFT_CENTER,
-                                        label,
-                                        FontId::proportional(12.5),
-                                        if is_selected {
-                                            prism.palette.text_primary
-                                        } else {
-                                            prism.palette.text_secondary
-                                        },
-                                    );
-
-                                    if resp.clicked() {
-                                        self.selected_id = Some(entry.source.id.clone());
-                                    }
-                                    if resp.double_clicked() {
-                                        result = Some(PickerSelection {
-                                            purpose: self.purpose.clone(),
-                                            source_id: entry.source.id.clone(),
-                                            source_name: entry.source.name.clone(),
-                                            kind: entry.source.kind,
-                                        });
-                                        close_now = true;
-                                    }
-                                }
-                            });
-                            ui.add_space(gap);
-                        }
-                    });
-
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(8.0);
-
-                // Rodapé do modal
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(tr("Duplo clique seleciona e inicia a captura na hora."))
-                            .size(11.5)
-                            .color(prism.palette.text_muted),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let selected_entry = self
-                            .selected_id
-                            .as_deref()
-                            .and_then(|id| self.entries.iter().find(|e| e.source.id == id));
-
-                        let confirm_label = if self.active_tab == SourceKind::Screen {
-                            tr("Usar esta tela")
-                        } else {
-                            tr("Usar esta janela")
-                        };
-                        let confirm_resp = theme::tally_button_ex(
-                            ui,
-                            confirm_label,
-                            true,
-                            selected_entry.is_some(),
-                        );
-                        if confirm_resp.clicked() {
-                            if let Some(entry) = selected_entry {
-                                result = Some(PickerSelection {
-                                    purpose: self.purpose.clone(),
-                                    source_id: entry.source.id.clone(),
-                                    source_name: entry.source.name.clone(),
-                                    kind: entry.source.kind,
-                                });
-                                close_now = true;
-                            }
-                        }
-                        if ui
-                            .add(
-                                GlassButton::ghost(tr("Cancelar"))
-                                    .pill(true)
-                                    .min_size(Vec2::new(82.0, 32.0)),
-                            )
-                            .clicked()
-                        {
-                            close_now = true;
-                        }
-                    });
                 });
             });
 
+        if result.is_some() {
+            close_now = true;
+        }
         if close_now {
             self.open = false;
         }
         result
+    }
+
+    /// Busca, grade (capturas ou cartões) e rodapé da coluna principal.
+    #[allow(clippy::too_many_arguments)]
+    fn main_column(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &theme::Palette,
+        col_w: f32,
+        col_h: f32,
+        result: &mut Option<PickerOutcome>,
+        close_now: &mut bool,
+    ) {
+        let pad = 16.0;
+        let inner_w = col_w - pad * 2.0;
+
+        // Busca + atualizar (só nas categorias de captura).
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.add_space(pad);
+            ui.allocate_ui_with_layout(
+                vec2(inner_w, 28.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    let hint = if self.category.capture_kind().is_some() {
+                        tr("Filtrar janelas")
+                    } else {
+                        tr("Filtrar fontes")
+                    };
+                    ui.allocate_ui_with_layout(
+                        vec2(
+                            if self.category.capture_kind().is_some() {
+                                inner_w - 168.0
+                            } else {
+                                inner_w
+                            },
+                            28.0,
+                        ),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| theme::search_field(ui, &mut self.search, hint),
+                    );
+                    if self.category.capture_kind().is_some() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let lbl = if self.loading {
+                                tr("Atualizando…")
+                            } else {
+                                tr("Atualizar prévias")
+                            };
+                            if theme::button(
+                                ui,
+                                lbl,
+                                BtnOpts::new(Btn::Secondary)
+                                    .icon(Icon::Refresh)
+                                    .small()
+                                    .enabled(!self.loading),
+                            )
+                            .clicked()
+                            {
+                                self.refresh();
+                            }
+                        });
+                    }
+                },
+            );
+        });
+        ui.add_space(12.0);
+
+        // Grade.
+        let body_h = (col_h - 14.0 - 28.0 - 12.0 - 52.0 - 1.0).max(120.0);
+        let query = self.search.trim().to_lowercase();
+        let grid_w = inner_w;
+        egui::ScrollArea::vertical()
+            .max_height(body_h)
+            .auto_shrink([false, false])
+            .id_salt("add_source_grid")
+            .show(ui, |ui| {
+                ui.add_space(0.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.allocate_ui_with_layout(
+                        vec2(grid_w, body_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            if let Some(kind) = self.category.capture_kind() {
+                                self.capture_grid(ui, p, grid_w, kind, &query, result, close_now);
+                            } else {
+                                self.simple_grid(ui, p, grid_w, &query, result, close_now);
+                            }
+                        },
+                    );
+                });
+            });
+
+        // Rodapé: Cancelar + primário "Adicionar “{nome}”".
+        let prism = ui.ctx().prism_theme();
+        theme::hairline(ui, &prism);
+        ui.horizontal(|ui| {
+            ui.add_space(pad);
+            ui.set_height(52.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(pad);
+                let name = self.selected_name();
+                let (label, enabled) = match (&name, &self.purpose) {
+                    (_, PickerPurpose::RebindItem { .. }) => (
+                        if self.category == AddCategory::Screen {
+                            tr("Usar esta tela").to_string()
+                        } else {
+                            tr("Usar esta janela").to_string()
+                        },
+                        name.is_some(),
+                    ),
+                    (Some(n), _) => (format!("{} “{}”", tr("Adicionar"), truncate(n, 26)), true),
+                    (None, _) => (tr("Adicionar").to_string(), false),
+                };
+                if theme::button(
+                    ui,
+                    &label,
+                    BtnOpts::new(Btn::Accent).enabled(enabled).small(),
+                )
+                .clicked()
+                {
+                    *result = self.confirm_outcome();
+                }
+                if theme::button(ui, tr("Cancelar"), BtnOpts::new(Btn::Ghost).small()).clicked() {
+                    *close_now = true;
+                }
+            });
+        });
+    }
+
+    /// Nome do item escolhido (captura ou cartão), para o rótulo do botão primário.
+    fn selected_name(&self) -> Option<String> {
+        if let Some(e) = self.selected_entry() {
+            return Some(e.source.name.clone());
+        }
+        self.selected_simple.as_ref().and_then(|sel| {
+            simple_cards(self.category, &self.plugins)
+                .into_iter()
+                .find(|c| &c.choice == sel)
+                .map(|c| c.title)
+        })
+    }
+
+    /// Captura selecionada, se ela pertence à categoria atual.
+    fn selected_entry(&self) -> Option<&NativeSourceEntry> {
+        let id = self.selected_id.as_deref()?;
+        let kind = self.category.capture_kind()?;
+        self.entries
+            .iter()
+            .find(|e| e.source.id == id && e.source.kind == kind)
+    }
+
+    fn confirm_outcome(&self) -> Option<PickerOutcome> {
+        if let Some(e) = self.selected_entry() {
+            return Some(PickerOutcome::Capture(PickerSelection {
+                purpose: self.purpose.clone(),
+                source_id: e.source.id.clone(),
+                source_name: e.source.name.clone(),
+                kind: e.source.kind,
+            }));
+        }
+        self.selected_simple.clone().map(PickerOutcome::Simple)
+    }
+
+    /// Grade de miniaturas nativas (Janela ou Tela): 3 colunas, selecionada com contorno 2 px.
+    #[allow(clippy::too_many_arguments)]
+    fn capture_grid(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &theme::Palette,
+        grid_w: f32,
+        kind: SourceKind,
+        query: &str,
+        result: &mut Option<PickerOutcome>,
+        close_now: &mut bool,
+    ) {
+        if self.loading && self.entries.is_empty() {
+            ui.add_space(64.0);
+            ui.vertical_centered(|ui| {
+                ui.spinner();
+                ui.add_space(8.0);
+                ui.label(theme::text(
+                    ui,
+                    tr("Capturando miniaturas nativas das telas e janelas…"),
+                    12.5,
+                    FontWeight::Regular,
+                    p.fg_2,
+                ));
+            });
+            return;
+        }
+        let filtered: Vec<(String, String, Option<(u32, u32)>)> = self
+            .entries
+            .iter()
+            .filter(|e| e.source.kind == kind)
+            .filter(|e| query.is_empty() || e.source.name.to_lowercase().contains(query))
+            .map(|e| (e.source.id.clone(), e.source.name.clone(), e.resolution))
+            .collect();
+        if filtered.is_empty() {
+            ui.add_space(48.0);
+            ui.vertical_centered(|ui| {
+                ui.label(theme::text(
+                    ui,
+                    tr("Nenhuma fonte encontrada nesta aba."),
+                    14.0,
+                    FontWeight::Semibold,
+                    p.fg,
+                ));
+                ui.add_space(4.0);
+                ui.label(theme::text(
+                    ui,
+                    tr("Abra o jogo ou programa que deseja capturar e clique em Atualizar prévias."),
+                    12.0,
+                    FontWeight::Regular,
+                    p.fg_3,
+                ));
+            });
+            return;
+        }
+        let cols = 3usize;
+        let gap = 12.0;
+        let card_w = ((grid_w - gap * (cols as f32 - 1.0)) / cols as f32).max(120.0);
+        for row in filtered.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (id, name, res) in row {
+                    let is_selected = self.selected_id.as_deref() == Some(id.as_str());
+                    let (rect, resp) = ui.allocate_exact_size(
+                        vec2(card_w, card_w * 10.0 / 16.0 + 46.0),
+                        Sense::click(),
+                    );
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if ui.is_rect_visible(rect) {
+                        let thumb =
+                            Rect::from_min_size(rect.min, vec2(card_w, card_w * 10.0 / 16.0));
+                        paint_thumb(ui, &thumb, is_selected, self.thumb_textures.get(id), kind);
+                        paint_card_labels(
+                            ui,
+                            p,
+                            rect,
+                            thumb,
+                            name,
+                            res.map(|(w, h)| format!("{w}×{h}")),
+                            is_selected,
+                        );
+                    }
+                    if resp.clicked() {
+                        self.selected_id = Some(id.clone());
+                        self.selected_simple = None;
+                    }
+                    if resp.double_clicked() {
+                        self.selected_id = Some(id.clone());
+                        *result = self.confirm_outcome();
+                        *close_now = true;
+                    }
+                }
+            });
+            ui.add_space(gap);
+        }
+    }
+
+    /// Grade de cartões para as demais categorias (ícone grande, nome e descrição).
+    #[allow(clippy::too_many_arguments)]
+    fn simple_grid(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &theme::Palette,
+        grid_w: f32,
+        query: &str,
+        result: &mut Option<PickerOutcome>,
+        close_now: &mut bool,
+    ) {
+        let cards: Vec<SimpleCard> = simple_cards(self.category, &self.plugins)
+            .into_iter()
+            .filter(|c| {
+                query.is_empty()
+                    || c.title.to_lowercase().contains(query)
+                    || c.desc.to_lowercase().contains(query)
+            })
+            .collect();
+        if cards.is_empty() {
+            ui.add_space(48.0);
+            ui.vertical_centered(|ui| {
+                ui.label(theme::text(
+                    ui,
+                    tr("Nada encontrado"),
+                    14.0,
+                    FontWeight::Semibold,
+                    p.fg,
+                ));
+            });
+            return;
+        }
+        let cols = 3usize;
+        let gap = 12.0;
+        let card_w = ((grid_w - gap * (cols as f32 - 1.0)) / cols as f32).max(120.0);
+        for row in cards.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for card in row {
+                    let is_selected = self.selected_simple.as_ref() == Some(&card.choice);
+                    let (rect, resp) = ui.allocate_exact_size(
+                        vec2(card_w, card_w * 10.0 / 16.0 + 46.0),
+                        Sense::click(),
+                    );
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if ui.is_rect_visible(rect) {
+                        let tile =
+                            Rect::from_min_size(rect.min, vec2(card_w, card_w * 10.0 / 16.0));
+                        paint_icon_tile(ui, &tile, is_selected, card.icon, p);
+                        paint_card_labels(
+                            ui,
+                            p,
+                            rect,
+                            tile,
+                            &card.title,
+                            Some(card.desc.clone()),
+                            is_selected,
+                        );
+                    }
+                    if resp.clicked() {
+                        self.selected_simple = Some(card.choice.clone());
+                        self.selected_id = None;
+                    }
+                    if resp.double_clicked() {
+                        self.selected_simple = Some(card.choice.clone());
+                        *result = self.confirm_outcome();
+                        *close_now = true;
+                    }
+                }
+            });
+            ui.add_space(gap);
+        }
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() > max {
+        format!(
+            "{}…",
+            s.chars().take(max.saturating_sub(1)).collect::<String>()
+        )
+    } else {
+        s.to_string()
+    }
+}
+
+/// Linha da coluna de categorias: 32 px, raio 8; ativa em `ink_3` com texto `fg`.
+fn category_row(
+    ui: &mut egui::Ui,
+    cat: AddCategory,
+    on: bool,
+    p: &theme::Palette,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(nav_row_w(), 32.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        let inner = rect.shrink2(vec2(8.0, 0.0));
+        let painter = ui.painter();
+        if on {
+            painter.rect_filled(inner, CornerRadius::same(8), p.ink_3);
+        } else if resp.hovered() {
+            painter.rect_filled(inner, CornerRadius::same(8), p.ink_1);
+        }
+        let ic = Rect::from_center_size(
+            pos2(inner.left() + 18.0, inner.center().y),
+            Vec2::splat(16.0),
+        );
+        paint_icon(painter, ic, cat.icon(), if on { p.fg } else { p.fg_3 });
+        let g = painter.layout_no_wrap(
+            cat.title(),
+            theme::font(
+                ui,
+                13.0,
+                if on {
+                    FontWeight::Medium
+                } else {
+                    FontWeight::Regular
+                },
+            ),
+            if on { p.fg } else { p.fg_2 },
+        );
+        painter.galley(
+            pos2(inner.left() + 34.0, inner.center().y - g.size().y * 0.5),
+            g,
+            p.fg,
+        );
+    }
+    resp
+}
+
+fn nav_row_w() -> f32 {
+    176.0 - 16.0
+}
+
+/// Miniatura nativa (ou marca de texto enquanto não chega): aspecto fixo 16:10, raio 8.
+fn paint_thumb(
+    ui: &egui::Ui,
+    thumb: &Rect,
+    selected: bool,
+    tex: Option<&TextureHandle>,
+    kind: SourceKind,
+) {
+    let p = theme::palette(ui.ctx());
+    let painter = ui.painter();
+    let cr = CornerRadius::same(8);
+    painter.rect_filled(*thumb, cr, theme::media_well_fill(&ui.ctx().prism_theme()));
+    if let Some(tex) = tex {
+        let tex_sz = tex.size_vec2();
+        let aspect = if tex_sz.y > 0.0 {
+            tex_sz.x / tex_sz.y
+        } else {
+            16.0 / 9.0
+        };
+        let box_aspect = thumb.width() / thumb.height();
+        let fit = if aspect > box_aspect {
+            let w = thumb.width();
+            Rect::from_center_size(thumb.center(), vec2(w, w / aspect))
+        } else {
+            let h = thumb.height();
+            Rect::from_center_size(thumb.center(), vec2(h * aspect, h))
+        };
+        painter.image(
+            tex.id(),
+            fit,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        let tag = if kind == SourceKind::Screen {
+            "MONITOR"
+        } else {
+            tr("JANELA")
+        };
+        painter.text(
+            thumb.center(),
+            Align2::CENTER_CENTER,
+            tag,
+            FontId::monospace(11.0),
+            p.fg_4,
+        );
+    }
+    let stroke_col = if selected { p.fg } else { p.line_2 };
+    let stroke_w = if selected { 2.0 } else { 1.0 };
+    painter.rect_stroke(
+        *thumb,
+        cr,
+        Stroke::new(stroke_w, stroke_col),
+        StrokeKind::Inside,
+    );
+}
+
+/// Cartão sem miniatura: quadro `ink_1` com ícone grande centralizado.
+fn paint_icon_tile(ui: &egui::Ui, tile: &Rect, selected: bool, icon: Icon, p: &theme::Palette) {
+    let painter = ui.painter();
+    let cr = CornerRadius::same(8);
+    painter.rect_filled(*tile, cr, p.ink_1);
+    let ic = Rect::from_center_size(tile.center(), Vec2::splat(30.0));
+    paint_icon(painter, ic, icon, if selected { p.fg } else { p.fg_3 });
+    let stroke_col = if selected { p.fg } else { p.line_2 };
+    let stroke_w = if selected { 2.0 } else { 1.0 };
+    painter.rect_stroke(
+        *tile,
+        cr,
+        Stroke::new(stroke_w, stroke_col),
+        StrokeKind::Inside,
+    );
+}
+
+/// Nome (12 px) e linha de detalhe em mono `fg_4` (resolução ou descrição) abaixo do quadro.
+fn paint_card_labels(
+    ui: &egui::Ui,
+    p: &theme::Palette,
+    rect: Rect,
+    tile: Rect,
+    name: &str,
+    detail: Option<String>,
+    selected: bool,
+) {
+    let painter = ui.painter();
+    let name_s = truncate(name, 28);
+    let name_g = painter.layout_no_wrap(
+        name_s,
+        theme::font(
+            ui,
+            12.0,
+            if selected {
+                FontWeight::Medium
+            } else {
+                FontWeight::Regular
+            },
+        ),
+        if selected { p.fg } else { p.fg_2 },
+    );
+    painter.galley(pos2(rect.left(), tile.bottom() + 8.0), name_g, p.fg);
+    if let Some(d) = detail {
+        let dg = painter.layout_no_wrap(d, theme::num_font(ui, 10.5, FontWeight::Regular), p.fg_4);
+        painter.galley(pos2(rect.left(), tile.bottom() + 25.0), dg, p.fg);
     }
 }

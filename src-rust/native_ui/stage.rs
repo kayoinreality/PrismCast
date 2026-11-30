@@ -18,9 +18,7 @@ use egui::{
     Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle,
     Ui, Vec2,
 };
-use egui_prismglass::{
-    paint_glass_surface, GlassButton, GlassCard, GlassElevation, PrismContextExt,
-};
+use egui_prismglass::{GlassButton, PrismContextExt};
 use std::collections::HashMap;
 
 const SNAP_THRESHOLD: f32 = 0.012;
@@ -115,6 +113,8 @@ pub enum StageAction {
     RemoveItem(String),
     OpenPickerForNewScreen,
     OpenPickerForNewWindow,
+    /// Abre o modal "Adicionar fonte" (estado vazio do palco).
+    OpenAddSource,
     OpenPickerForItem(String),
 }
 
@@ -287,6 +287,44 @@ fn paint_safe_area_grid(painter: &egui::Painter, stage: Rect) {
     }
 }
 
+/// Contorno tracejado de um retângulo (glifo do estado vazio).
+fn paint_dashed_box(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let pts = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+        rect.left_top(),
+    ];
+    painter.extend(egui::Shape::dashed_line(
+        &pts,
+        Stroke::new(1.0, color),
+        4.0,
+        3.0,
+    ));
+}
+
+/// Listras diagonais (45°) de 10 px sobre `#0a0a0b`/`#0d0d0f`, recortadas ao retângulo.
+fn paint_lost_stripes(painter: &egui::Painter, rect: Rect) {
+    let base = theme::LOST_BASE;
+    let stripe = theme::LOST_STRIPE;
+    painter.rect_filled(rect, 0.0, base);
+    let painter = painter.with_clip_rect(rect);
+    let h = rect.height();
+    let step = 20.0;
+    let mut x = rect.left() - h;
+    while x < rect.right() {
+        let pts = vec![
+            Pos2::new(x, rect.top()),
+            Pos2::new(x + 10.0, rect.top()),
+            Pos2::new(x + 10.0 - h, rect.bottom()),
+            Pos2::new(x - h, rect.bottom()),
+        ];
+        painter.add(egui::Shape::convex_polygon(pts, stripe, Stroke::NONE));
+        x += step;
+    }
+}
+
 /// Placeholder de uma captura sem imagem: spinner + texto; com falha (ou sem frames há mais de
 /// `CAPTURE_STALL_SECS`) mostra a orientação e, em tela/janela, a ação de escolher outra fonte.
 #[allow(clippy::too_many_arguments)]
@@ -328,11 +366,24 @@ fn show_capture_placeholder(
     let show_title = wide && rect.height() >= 56.0;
     let show_btn =
         editable && failed && can_pick && rect.width() >= 150.0 && rect.height() >= 110.0;
-    let font = theme::font(ui, 12.5, egui_prismglass::FontWeight::Medium);
+    if failed {
+        // Listras diagonais discretas (SPEC §3.6): a fonte fica no lugar para o layout não pular.
+        paint_lost_stripes(painter, rect);
+    }
+    let font = if failed {
+        theme::font(ui, 11.5, egui_prismglass::FontWeight::Medium)
+    } else {
+        theme::font(ui, 12.5, egui_prismglass::FontWeight::Medium)
+    };
+    let title_color = if failed {
+        theme::palette(ui.ctx()).fg_2
+    } else {
+        Color32::from_white_alpha(205)
+    };
     let galley = painter.layout(
         title.to_owned(),
         font,
-        Color32::from_white_alpha(205),
+        title_color,
         (rect.width() - 16.0).max(40.0),
     );
     let hint_galley = hint.filter(|_| show_title).map(|h| {
@@ -469,15 +520,8 @@ pub fn show_stage_viewport(
     );
     let painter = ui.painter().clone();
 
-    // Moldura 3D glassmorphism (`egui-prismglass`) ao redor do monitor broadcast
-    let bezel_rect = stage_rect.expand(5.0);
-    let bezel_tokens = prism
-        .surface(GlassElevation::Elevated)
-        .with_corner_radius((prism.radius.lg * prism.radius_scale).clamp(6.0, 20.0));
-    paint_glass_surface(&painter, bezel_rect, &bezel_tokens);
-
-    // Fundo escuro de referência do monitor de vídeo
-    let well_cr = CornerRadius::same(((bezel_tokens.corner_radius - 4.0).max(4.0)) as u8);
+    // Fundo escuro de referência do monitor de vídeo (SPEC §3.3: canvas de raio 4, sem moldura).
+    let well_cr = CornerRadius::same(4);
     painter.rect_filled(stage_rect, well_cr, theme::media_well_fill(&prism));
 
     // Textura GPU ao vivo do compositor Rust
@@ -490,11 +534,16 @@ pub fn show_stage_viewport(
         );
     }
 
-    // Linha hairline sutil enquadrando a área útil de vídeo
+    // Contorno do canvas: 1 px `LINE_2`; no ar, vermelho a 55% (SPEC §3.3).
+    let canvas_stroke = if badge_accent == theme::TALLY {
+        Stroke::new(1.0, theme::SPEC_RED.gamma_multiply(0.55))
+    } else {
+        Stroke::new(1.0, theme::palette(ui.ctx()).line_2)
+    };
     painter.rect_stroke(
         stage_rect,
         CornerRadius::same(4),
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+        canvas_stroke,
         StrokeKind::Inside,
     );
 
@@ -673,86 +722,70 @@ pub fn show_stage_viewport(
         }
     }
 
-    // Só exibe prompt vazio se a CENA INTEIRA não tiver nenhuma fonte visual ativa
+    // Só exibe prompt vazio se a CENA INTEIRA não tiver nenhuma fonte visual ativa (SPEC §3.6):
+    // glifo "+" de 44 px com borda tracejada, título 15/600 e o botão primário "Adicionar fonte".
     if editable && !has_any_visual_source && visible_items.is_empty() {
-        let card_w = (stage_rect.width() - 32.0).clamp(240.0, 350.0);
-        let card_rect = Rect::from_center_size(stage_rect.center(), Vec2::new(card_w, 134.0));
+        let card_w = (stage_rect.width() - 32.0).clamp(240.0, 360.0);
+        let card_rect = Rect::from_center_size(stage_rect.center(), Vec2::new(card_w, 176.0));
         let mut child_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(card_rect)
                 .id_salt((id_salt, "empty_stage")),
         );
-        GlassCard::new()
-            .elevation(GlassElevation::Floating)
-            .padding(egui::Margin::symmetric(18, 14))
-            .fill_width(true)
-            .show(&mut child_ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new(tr("Cena vazia"))
-                            .size(15.5)
-                            .semibold()
-                            .color(prism.palette.text_primary),
-                    );
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(tr("Adicione uma tela ou janela nativa para começar"))
-                            .size(11.8)
-                            .color(prism.palette.text_secondary),
-                    );
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        let btn_group_w = 248.0;
-                        let pad = ((ui.available_width() - btn_group_w) * 0.5).max(0.0);
-                        ui.add_space(pad);
-                        if theme::tally_button(ui, tr("+ Captura de tela")).clicked() {
-                            actions.push(StageAction::OpenPickerForNewScreen);
-                        }
-                        if ui
-                            .add(
-                                GlassButton::secondary(tr("+ Janela"))
-                                    .pill(true)
-                                    .min_size(Vec2::new(88.0, 32.0)),
-                            )
-                            .clicked()
-                        {
-                            actions.push(StageAction::OpenPickerForNewWindow);
-                        }
-                    });
-                });
-            });
+        let p = theme::palette(child_ui.ctx());
+        child_ui.vertical_centered(|ui| {
+            let (glyph, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+            paint_dashed_box(ui.painter(), glyph, p.fg_4);
+            crate::native_ui::icons::paint_icon(
+                ui.painter(),
+                glyph.shrink(14.0),
+                crate::native_ui::icons::Icon::Plus,
+                p.fg_3,
+            );
+            ui.add_space(12.0);
+            ui.label(theme::text(
+                ui,
+                tr("Esta cena ainda está vazia"),
+                15.0,
+                egui_prismglass::FontWeight::Semibold,
+                p.fg,
+            ));
+            ui.add_space(4.0);
+            ui.label(theme::text(
+                ui,
+                tr("Adicione uma tela, janela ou câmera."),
+                12.5,
+                egui_prismglass::FontWeight::Regular,
+                p.fg_3,
+            ));
+            ui.add_space(14.0);
+            if theme::button(
+                ui,
+                tr("Adicionar fonte"),
+                theme::BtnOpts::new(theme::Btn::Accent).icon(crate::native_ui::icons::Icon::Plus),
+            )
+            .clicked()
+            {
+                actions.push(StageAction::OpenAddSource);
+            }
+        });
     }
 
-    // Rótulo do viewport (PROGRAMA / PRÉVIA / 9:16) no canto superior direito, para não
-    // colidir com o rótulo da fonte selecionada (que fica à esquerda).
+    // Rótulo do viewport acima do canvas, à esquerda (SPEC §3.3). No ar, "NO AR" em vermelho.
     {
-        let f = theme::font(ui, 10.0, egui_prismglass::FontWeight::Semibold);
-        let w = painter
-            .layout_no_wrap(label_badge.to_owned(), f, Color32::WHITE)
-            .size()
-            .x
-            + 24.0;
-        let anchor = Pos2::new(stage_rect.right() - w - 8.0, stage_rect.top() + 8.0);
-        // Fora do ar o chamador passa o destaque do tema; ele vira a cor de seleção segura.
-        // O vermelho TALLY (ao vivo) passa intacto.
-        let badge_dot = if badge_accent == prism.palette.accent {
-            sel_col
-        } else {
-            badge_accent
-        };
-        // Selo discreto: some um pouco quando o mouse está sobre o palco.
+        // Discreto: some um pouco quando o mouse está sobre o palco.
         let over_stage = resp.hovered()
             && ui
                 .input(|i| i.pointer.hover_pos())
                 .is_some_and(|p| stage_rect.contains(p));
-        let opacity = ui.ctx().animate_value_with_time(
+        let alpha = ui.ctx().animate_value_with_time(
             egui::Id::NULL.with((id_salt, "badge_opacity")),
             if over_stage { 0.3 } else { 1.0 },
             0.12,
         );
-        let mut badge_painter = painter.clone();
-        badge_painter.multiply_opacity(opacity);
-        theme::paint_viewport_tag(&badge_painter, ui, anchor, label_badge, badge_dot);
+        let anchor = Pos2::new(stage_rect.left() + 2.0, stage_rect.top() - 12.0);
+        let on_air = badge_accent == theme::TALLY;
+        theme::paint_stage_label(&painter, ui, anchor, label_badge, on_air, alpha);
     }
 
     if !editable {
@@ -1495,7 +1528,9 @@ pub fn show_stage_viewport(
                 }
             };
 
-            painter.add(rotated_outline(r, deg, Stroke::new(1.8_f32, border_col)));
+            // Contorno 1 px (branco no tema escuro) e etiqueta do nome: pílula branca com texto
+            // preto 10 px 600, colada no canto superior esquerdo (acima do item quando há espaço).
+            painter.add(rotated_outline(r, deg, Stroke::new(1.0_f32, border_col)));
 
             let mut tag = sel_item.name.clone();
             if is_locked(sel_item) {
@@ -1503,68 +1538,35 @@ pub fn show_stage_viewport(
             } else if is_missing {
                 tag.push_str(&format!(" · {}", tr("janela fechada")));
             }
-            let tag_font = theme::font(ui, 11.0, egui_prismglass::FontWeight::Medium);
-            let tag_galley = painter.layout_no_wrap(tag.clone(), tag_font.clone(), Color32::WHITE);
-            let tag_w = (tag_galley.size().x + 16.0).clamp(56.0, 260.0);
-            let handle_visible = !is_locked(sel_item) && !multi;
-            // Fora do retângulo, acima e ancorado à borda, quando há espaço no viewport e o selo
-            // não bate na haste de rotação; senão dentro, com fundo translúcido.
+            let tag_font = theme::font(ui, 10.0, egui_prismglass::FontWeight::Semibold);
+            let tag_galley = painter.layout_no_wrap(tag.clone(), tag_font.clone(), on_border);
+            let tag_w = (tag_galley.size().x + 14.0).clamp(48.0, 240.0);
+            let tag_h = 18.0;
             let tilted = deg > 1.0 && deg < 359.0;
-            let tag_x = (r.left() + 3.0)
-                .min(stage_rect.right() - tag_w - 2.0)
-                .max(stage_rect.left() + 2.0);
-            let outside = !tilted
-                && r.top() - 24.0 >= avail.top() + 2.0
-                && !(handle_visible && tag_x + tag_w > r.center().x - 10.0);
-            let (tag_rect, tag_fill, tag_stroke, tag_text) = if outside {
-                (
-                    Rect::from_min_size(Pos2::new(tag_x, r.top() - 24.0), Vec2::new(tag_w, 20.0)),
-                    border_col,
-                    Stroke::NONE,
-                    on_border,
-                )
+            let above = !tilted && r.top() - tag_h - 3.0 >= avail.top() + 2.0;
+            let tag_pos = if above {
+                Pos2::new(r.left(), r.top() - tag_h - 3.0)
             } else {
-                let pos = if tilted {
-                    r.center() - Vec2::new(tag_w * 0.5, 10.0)
-                } else {
-                    Pos2::new(tag_x, r.top() + 5.0)
-                };
-                (
-                    Rect::from_min_size(pos, Vec2::new(tag_w, 20.0)),
-                    Color32::from_black_alpha(165),
-                    Stroke::new(1.0, border_col),
-                    Color32::WHITE,
-                )
+                Pos2::new(r.left() + 4.0, r.top() + 4.0)
             };
-            painter.rect_filled(tag_rect, CornerRadius::same(6), tag_fill);
-            if tag_stroke != Stroke::NONE {
-                painter.rect_stroke(
-                    tag_rect,
-                    CornerRadius::same(6),
-                    tag_stroke,
-                    StrokeKind::Inside,
-                );
-            }
+            let tag_rect = Rect::from_min_size(tag_pos, Vec2::new(tag_w, tag_h));
+            painter.rect_filled(tag_rect, CornerRadius::same(9), border_col);
             painter.text(
                 tag_rect.center(),
                 Align2::CENTER_CENTER,
                 tag,
                 tag_font,
-                tag_text,
+                on_border,
             );
 
             if !is_locked(sel_item) && !multi {
-                // Haste e alça de rotação acima do topo do item
+                // Haste e alça de rotação acima do topo do item (branca, borda de 1 px preta)
                 let top_mid = rotate_about(r.center(), Pos2::new(r.center().x, r.top()), deg);
                 let rot_handle = rotate_handle_pos(r, deg);
-                painter.line_segment([top_mid, rot_handle], Stroke::new(1.4_f32, border_col));
-                painter.circle(
-                    rot_handle,
-                    6.0,
-                    Color32::WHITE,
-                    Stroke::new(1.4_f32, border_col),
-                );
+                painter.line_segment([top_mid, rot_handle], Stroke::new(1.0_f32, border_col));
+                painter.circle(rot_handle, 4.5, border_col, Stroke::new(1.0_f32, on_border));
 
+                // Alças quadradas de 7 px, com borda de 1 px na cor oposta
                 for corner in [
                     CornerHandle::Nw,
                     CornerHandle::Ne,
@@ -1572,12 +1574,12 @@ pub fn show_stage_viewport(
                     CornerHandle::Se,
                 ] {
                     let cp = corner_pos_rotated(r, corner, deg);
-                    let hr = Rect::from_center_size(cp, Vec2::splat(9.5));
-                    painter.rect_filled(hr, CornerRadius::same(3), Color32::WHITE);
+                    let hr = Rect::from_center_size(cp, Vec2::splat(7.0));
+                    painter.rect_filled(hr, CornerRadius::same(1), border_col);
                     painter.rect_stroke(
                         hr,
-                        CornerRadius::same(3),
-                        Stroke::new(1.4_f32, border_col),
+                        CornerRadius::same(1),
+                        Stroke::new(1.0_f32, on_border),
                         StrokeKind::Outside,
                     );
                 }
