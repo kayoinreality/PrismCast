@@ -225,8 +225,9 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
     let n = app.settings.scenes.scenes.len();
     let row_h = layout::LayoutMetrics::from_ctx(ui.ctx()).row_height();
+    let pal = theme::pal(ui);
 
-    theme::dock_header(ui, tr("Cenas"), Some(n), &prism, |ui| {
+    theme::dock_header(ui, tr("Cenas"), None, &prism, |ui| {
         dock_actions(app, ui, DockId::Scenes);
         if theme::icon_button(ui, Icon::Plus, tr("Nova cena")).clicked() {
             app.adding_scene = true;
@@ -268,78 +269,92 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     .is_some_and(|(id, _)| *id == scene.id);
 
                 let on_air = is_on_air && (studio_mode || app.multistream.active);
-                let resp =
-                    theme::list_row(ui, is_selected, row_h, Some(prism.palette.accent), |ui| {
-                        // Ações só no hover/seleção; o chip "No ar" reserva o espaço da lixeira para não pular.
-                        let (show, fade) = row_reveal(ui, &scene.id, is_selected);
-                        let btns: Vec<RowBtn> = if n > 1 {
-                            vec![RowBtn {
-                                icon: Icon::Trash,
-                                tip: tr("Remover cena"),
-                                active: false,
-                                persistent: false,
-                            }]
-                        } else {
-                            Vec::new()
-                        };
-                        let reserve = if on_air { btns.len() } else { 0 };
-                        let (clicked, left_max) =
-                            row_actions(ui, &btns, reserve, show, fade, |ui| {
-                                if on_air {
-                                    ui.add_space(4.0);
-                                    theme::chip(ui, tr("No ar"), theme::SPEC_RED);
-                                }
-                            });
-                        if clicked.is_some() {
-                            delete_scene = Some(scene.id.clone());
-                        }
-                        row_left_ui(ui, left_max, |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            if idx < 9 {
-                                // Tecla de troca rápida (1–9) desenhada como capa de tecla.
-                                theme::kbd(ui, &(idx + 1).to_string());
-                            } else {
-                                ui.label(theme::num_text(
-                                    ui,
-                                    format!("{:02}", idx + 1),
-                                    11.0,
-                                    FontWeight::Medium,
-                                    prism.palette.text_muted,
-                                ));
-                            }
-                            if renaming {
-                                if let Some((_, buf)) = app.renaming_scene.as_mut() {
-                                    let r = ui.add(
-                                        egui::TextEdit::singleline(buf)
-                                            .desired_width(ui.available_width()),
-                                    );
-                                    r.request_focus();
-                                    if r.lost_focus() {
-                                        commit_rename = true;
-                                    }
-                                }
-                            } else {
-                                row_name(
-                                    ui,
-                                    theme::text(
-                                        ui,
-                                        scene.name.as_str(),
-                                        12.5,
-                                        if is_selected {
-                                            FontWeight::Medium
-                                        } else {
-                                            FontWeight::Regular
-                                        },
-                                        if is_selected {
-                                            prism.palette.text_primary
-                                        } else {
-                                            prism.palette.text_secondary
-                                        },
-                                    ),
+                let resp = theme::list_row(ui, is_selected, row_h, None, |ui| {
+                    let full = ui.max_rect();
+                    // Ponta direita: número da tecla, ou ponto vermelho quando a cena está no ar.
+                    let tail = egui::Rect::from_min_max(
+                        egui::pos2(full.max.x - 22.0, full.min.y),
+                        full.max,
+                    );
+                    // Lixeira só no hover/seleção, à esquerda da ponta.
+                    let (show, fade) = row_reveal(ui, &scene.id, is_selected);
+                    let btns: Vec<RowBtn> = if n > 1 {
+                        vec![RowBtn {
+                            icon: Icon::Trash,
+                            tip: tr("Remover cena"),
+                            active: false,
+                            persistent: false,
+                        }]
+                    } else {
+                        Vec::new()
+                    };
+                    let actions_rect =
+                        egui::Rect::from_min_max(full.min, egui::pos2(tail.min.x, full.max.y));
+                    let (clicked, left_max) = ui
+                        .scope_builder(egui::UiBuilder::new().max_rect(actions_rect), |ui| {
+                            row_actions(ui, &btns, 0, show, fade, |_| {})
+                        })
+                        .inner;
+                    if clicked.is_some() {
+                        delete_scene = Some(scene.id.clone());
+                    }
+                    if on_air {
+                        ui.painter()
+                            .circle_filled(tail.center(), 3.0, theme::SPEC_RED);
+                    } else {
+                        ui.painter().text(
+                            tail.center(),
+                            Align2::CENTER_CENTER,
+                            (idx + 1).to_string(),
+                            theme::num_font(ui, 10.5, FontWeight::Regular),
+                            pal.fg_4,
+                        );
+                    }
+                    row_left_ui(ui, left_max - 4.0, |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        // Miniatura 30×17 (raio 3, borda LINE_2). Sem prévia da cena: retângulo INK_2.
+                        let (thumb, _) =
+                            ui.allocate_exact_size(egui::vec2(30.0, 17.0), Sense::hover());
+                        ui.painter().rect_filled(thumb, 3.0, pal.ink_2);
+                        ui.painter().rect_stroke(
+                            thumb,
+                            3.0,
+                            egui::Stroke::new(1.0, pal.line_2),
+                            egui::StrokeKind::Inside,
+                        );
+                        if renaming {
+                            if let Some((_, buf)) = app.renaming_scene.as_mut() {
+                                let r = ui.add(
+                                    egui::TextEdit::singleline(buf)
+                                        .desired_width(ui.available_width()),
                                 );
+                                r.request_focus();
+                                if r.lost_focus() {
+                                    commit_rename = true;
+                                }
                             }
-                        });
+                        } else {
+                            row_name(
+                                ui,
+                                theme::text(
+                                    ui,
+                                    scene.name.as_str(),
+                                    12.5,
+                                    if is_selected {
+                                        FontWeight::Medium
+                                    } else {
+                                        FontWeight::Regular
+                                    },
+                                    if is_selected {
+                                        prism.palette.text_primary
+                                    } else {
+                                        prism.palette.text_secondary
+                                    },
+                                ),
+                            );
+                        }
                     });
+                });
                 reorder.track(idx, &resp);
                 theme::glass_context_menu(&resp, |ui| {
                     if ui.button(tr("Duplicar cena")).clicked() {
@@ -463,11 +478,92 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         app.persist_scenes();
     }
 
-    // Rodapé: transição + duração
+    // Rodapé: transição (clicar abre os controles de tipo e duração).
     ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+        transition_footer(app, ui);
+        theme::hairline(ui, &prism);
+    });
+}
+
+/// Rodapé da doca de cenas: ícone e "Transição" em `FG_3`, tipo e duração em mono `FG_2` à direita,
+/// numa linha só (reticências se faltar espaço). Clicar abre um popup com tipo e duração.
+fn transition_footer(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    let pal = theme::pal(ui);
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let label = ui.painter().layout_no_wrap(
+            tr("Transição").to_owned(),
+            theme::font(ui, 12.0, FontWeight::Regular),
+            pal.fg_3,
+        );
+        let value = format!(
+            "{} {} ms",
+            transition_label(app.settings.scenes.transition_type),
+            app.settings.scenes.transition_duration_ms
+        );
+        let cy = rect.center().y;
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::same(8), pal.ink_1);
+        }
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 15.0, cy),
+            egui::vec2(14.0, 14.0),
+        );
+        crate::native_ui::icons::paint_icon(ui.painter(), icon_rect, Icon::Swap, pal.fg_3);
+        ui.painter().galley(
+            egui::pos2(rect.left() + 28.0, cy - label.size().y * 0.5),
+            label.clone(),
+            pal.fg_3,
+        );
+        // Valor à direita, truncado com reticências quando o dock está estreito.
+        let budget = (rect.width() - 28.0 - label.size().x - 24.0).max(40.0);
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            value,
+            theme::num_font(ui, 11.5, FontWeight::Regular),
+            pal.fg_2,
+        );
+        job.wrap.max_width = budget;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('…');
+        let value_g = ui.painter().layout_job(job);
+        let pos = egui::pos2(
+            rect.right() - 8.0 - value_g.size().x,
+            cy - value_g.size().y * 0.5,
+        );
+        ui.painter().galley(pos, value_g, pal.fg_2);
+    }
+    theme::show_glass_popup(&resp, |ui| {
+        ui.set_min_width(240.0);
+        ui.label(theme::text(
+            ui,
+            tr("Transição entre cenas"),
+            11.5,
+            FontWeight::Medium,
+            pal.fg_3,
+        ));
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
-            theme::icon(ui, Icon::Swap, 14.0, prism.palette.text_muted);
+            ui.label(theme::text(
+                ui,
+                tr("Tipo"),
+                12.0,
+                FontWeight::Regular,
+                pal.fg_2,
+            ));
             transition_combo(app, ui);
+        });
+        ui.horizontal(|ui| {
+            ui.label(theme::text(
+                ui,
+                tr("Duração"),
+                12.0,
+                FontWeight::Regular,
+                pal.fg_2,
+            ));
             if ui
                 .add(
                     egui::DragValue::new(&mut app.settings.scenes.transition_duration_ms)
@@ -475,13 +571,11 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         .speed(25)
                         .suffix(" ms"),
                 )
-                .on_hover_text(tr("Duração da transição"))
                 .changed()
             {
                 app.persist_scenes();
             }
         });
-        theme::hairline(ui, &prism);
     });
 }
 
@@ -518,14 +612,24 @@ fn duplicate_scene_in_place(app: &mut PrismCastNativeApp, id: &str) {
 pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
     let row_h = layout::LayoutMetrics::from_ctx(ui.ctx()).row_height();
-    let count = app.editing_scene().map(|s| s.items.len()).unwrap_or(0);
+    let scene_name = app
+        .editing_scene()
+        .map(|s| s.name.clone())
+        .unwrap_or_default();
+    let pal = theme::pal(ui);
 
     let mut open_add_menu = None;
-    theme::dock_header(ui, tr("Fontes"), Some(count), &prism, |ui| {
-        dock_actions(app, ui, DockId::Sources);
-        let r = theme::icon_button(ui, Icon::Plus, tr("Adicionar fonte"));
-        open_add_menu = Some(r);
-    });
+    theme::dock_header(
+        ui,
+        &format!("{} · {}", tr("Fontes"), scene_name),
+        None,
+        &prism,
+        |ui| {
+            dock_actions(app, ui, DockId::Sources);
+            let r = theme::icon_button(ui, Icon::Plus, tr("Adicionar fonte"));
+            open_add_menu = Some(r);
+        },
+    );
     if let Some(r) = open_add_menu {
         theme::show_glass_popup(&r, |ui| {
             ui.set_min_width(190.0);
@@ -750,7 +854,7 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 );
                 item_rows.push(item.id.clone());
 
-                let resp = theme::list_row(ui, selected, row_h, Some(prism.palette.accent), |ui| {
+                let resp = theme::list_row_selected_box(ui, selected, row_h, |ui| {
                     // Lixeira só no hover/seleção; olho e cadeado também ficam visíveis fora do padrão
                     // (fonte oculta/travada). Reordenar é por arraste (e ↑↓ no menu de contexto).
                     let (show, fade) = row_reveal(ui, &item.id, selected);
@@ -795,11 +899,11 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             ui.add_space(16.0);
                         }
                         let icon_col = if !item.visible {
-                            prism.palette.text_muted
+                            pal.fg_4
                         } else if selected {
-                            prism.palette.accent
+                            pal.fg
                         } else {
-                            prism.palette.text_secondary
+                            pal.fg_3
                         };
                         let icon_resp =
                             theme::icon(ui, source_icon(item.source_type), 15.0, icon_col);
@@ -837,11 +941,11 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     FontWeight::Regular
                                 },
                                 if !item.visible {
-                                    prism.palette.text_muted
+                                    pal.fg_4
                                 } else if selected {
-                                    prism.palette.text_primary
+                                    pal.fg
                                 } else {
-                                    prism.palette.text_secondary
+                                    pal.fg_2
                                 },
                             ),
                         );
@@ -1059,39 +1163,16 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         }
     }
 
-    // Rodapé: atalhos de captura nativa
+    // Rodapé: um único botão secundário pequeno; abre o mesmo menu de adicionar fonte.
     ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            if theme::button(
-                ui,
-                tr("Tela"),
-                BtnOpts::new(Btn::Accent).icon(Icon::Monitor).small(),
-            )
-            .clicked()
-            {
-                app.picker
-                    .open(PickerPurpose::AddNewSource, SourceKind::Screen, None);
-            }
-            if theme::button(
-                ui,
-                tr("Janela"),
-                BtnOpts::new(Btn::Secondary).icon(Icon::Window).small(),
-            )
-            .clicked()
-            {
-                app.picker
-                    .open(PickerPurpose::AddNewSource, SourceKind::Window, None);
-            }
-            let more = theme::button(
-                ui,
-                tr("Mais"),
-                BtnOpts::new(Btn::Ghost).icon(Icon::Plus).small(),
-            );
-            theme::show_glass_popup(&more, |ui| {
-                ui.set_min_width(190.0);
-                add_source_menu(app, ui);
-            });
+        let add = theme::button(
+            ui,
+            tr("Adicionar fonte"),
+            BtnOpts::new(Btn::Secondary).icon(Icon::Plus).small(),
+        );
+        theme::show_glass_popup(&add, |ui| {
+            ui.set_min_width(190.0);
+            add_source_menu(app, ui);
         });
         theme::hairline(ui, &prism);
     });
@@ -1157,52 +1238,55 @@ pub(crate) fn add_source_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
 // ------------------------------------------------------------------ Dock: Mixer de Áudio
 
-/// Altura do degradê de "há mais conteúdo" nas bordas da lista de canais.
-const MIXER_FADE_H: f32 = 16.0;
-/// Opacidade de medidor e fader de um canal mudo.
-const MIXER_MUTED_OPACITY: f32 = 0.45;
+/// Largura de um canal no mixer vertical (SPEC §3.3).
+const CH_W: f32 = 94.0;
+/// Largura da coluna Saída, à direita, sobre fundo `INK_1`.
+const MASTER_W: f32 = 96.0;
+/// Altura mínima do corpo (medidores e fader) de um canal. Abaixo de ~80 px (doca baixa, 720 px)
+/// o corpo encolhe até este piso para as faixas de texto e ícones continuarem visíveis.
+const CH_BODY_MIN_H: f32 = 56.0;
+/// Faixas fixas de um canal: nome, valor em dB e ícones (ou LUFS na Saída), com espaçamento.
+const CH_NAME_H: f32 = 16.0;
+const CH_VALUE_H: f32 = 14.0;
+const CH_ICONS_H: f32 = 22.0;
+const CH_GAP: f32 = 3.0;
+const CH_RESERVED_H: f32 = CH_NAME_H + CH_VALUE_H + CH_ICONS_H + CH_GAP * 3.0;
+/// Dois medidores de 4 px com 3 px entre eles; o fader de 26 px fica à direita, com 6 px de folga.
+const METER_W: f32 = 4.0;
+const METER_GAP: f32 = 3.0;
+const FADER_GAP: f32 = 6.0;
+const FADER_W: f32 = 26.0;
+/// Lado dos botões de ícone de um canal (mudo, ajustes, remover).
+const CH_BTN: f32 = 24.0;
+/// Espaço entre botões de ícone de um canal.
+const CH_BTN_GAP: f32 = 2.0;
+/// Faixa da barra de rolagem horizontal dos canais (sai da altura do corpo).
+const CH_SCROLL_BAR_H: f32 = 10.0;
 
-/// Degradê vertical de `color` (opaco na borda) até transparente, em `rect`.
-fn paint_edge_fade(ui: &Ui, rect: egui::Rect, color: Color32, top: bool) {
-    let (c_top, c_bottom) = if top {
-        (color, Color32::TRANSPARENT)
-    } else {
-        (Color32::TRANSPARENT, color)
-    };
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(rect.left_top(), c_top);
-    mesh.colored_vertex(rect.right_top(), c_top);
-    mesh.colored_vertex(rect.right_bottom(), c_bottom);
-    mesh.colored_vertex(rect.left_bottom(), c_bottom);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    ui.painter().add(egui::Shape::mesh(mesh));
-}
-
-/// Botão de mudo do canal: ícone e fundo na cor de perigo apenas quando o canal está mudo.
+/// Botão de mudo do canal: ícone vermelho com fundo vermelho 12% quando mudo.
 fn mixer_mute_button(
     ui: &mut Ui,
     muted: bool,
     tooltip: &str,
     prism: &egui_prismglass::PrismTheme,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::click());
+    let pal = theme::pal(ui);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(CH_BTN), egui::Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if ui.is_rect_visible(rect) {
-        let radius = egui::CornerRadius::same(5);
+        let radius = egui::CornerRadius::same(6);
         let col = if muted {
-            let [r, g, b, _] = prism.palette.danger.to_srgba_unmultiplied();
             ui.painter()
-                .rect_filled(rect, radius, Color32::from_rgba_unmultiplied(r, g, b, 40));
-            prism.palette.danger
+                .rect_filled(rect, radius, theme::SPEC_RED.gamma_multiply(0.12));
+            theme::SPEC_RED
         } else if resp.hovered() {
             ui.painter()
                 .rect_filled(rect, radius, theme::hover_fill(prism));
-            prism.palette.text_primary
+            pal.fg
         } else {
-            prism.palette.text_muted
+            pal.fg_3
         };
         crate::native_ui::icons::paint_icon(
             ui.painter(),
@@ -1218,41 +1302,17 @@ fn mixer_mute_button(
     resp.on_hover_text(tooltip)
 }
 
-/// Marcas de escala (−60, −20, −6 e 0 dB) sob um medidor de largura `width`.
-fn paint_meter_scale(ui: &mut Ui, width: f32, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width.max(48.0), 11.0), egui::Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let f = theme::num_font(ui, 9.0, FontWeight::Medium);
-    let marks = [
-        (-60.0, "−60 dB", Align2::LEFT_TOP),
-        (-20.0, "−20", Align2::CENTER_TOP),
-        (-6.0, "−6", Align2::CENTER_TOP),
-        (0.0, "0", Align2::RIGHT_TOP),
-    ];
-    for (db, label, anchor) in marks {
-        let x = rect.left() + rect.width() * theme::db_to_frac(db);
-        ui.painter().text(
-            egui::pos2(x, rect.top() + 1.0),
-            anchor,
-            label,
-            f.clone(),
-            color,
-        );
-    }
-}
-
 pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
-    let n = app.settings.audio_mixer.channels.len();
+    let pal = theme::pal(ui);
     let avail_w = ui.available_width();
+    let reduce_motion = app.settings.ui_appearance.reduce_motion;
 
-    // Cabeçalho: nunca pede mais que a largura disponível. Estreito vira botão só com ícone
-    // e o chip "48K" some se não couber.
+    // Cabeçalho: "+ Canal de app" (ícone em largura estreita), ⋯ e o chip 48K quando cabe.
     let compact_header = avail_w < 320.0;
     let mut add_channel = false;
-    theme::dock_header(ui, tr("Mixer"), Some(n), &prism, |ui| {
+    theme::dock_header(ui, tr("Mixer"), None, &prism, |ui| {
+        dock_actions(app, ui, DockId::Mixer);
         let clicked = if compact_header {
             theme::icon_button(
                 ui,
@@ -1273,7 +1333,7 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             add_channel = true;
         }
         if ui.available_width() >= 44.0 {
-            theme::chip(ui, "48K", prism.palette.text_muted);
+            theme::chip(ui, "48K", pal.fg_3);
         }
     });
     if add_channel {
@@ -1287,216 +1347,273 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         app.persist_audio();
     }
 
+    // Saída (bus de programa): pico com retenção e loudness BS.1770 (curto prazo, 3 s).
+    let program = app.audio_levels.get(PROGRAM_BUS_LEVEL_ID).cloned();
+    let prog_peak = program.as_ref().map(|l| l.peak_db).unwrap_or(-60.0);
+    let prog_hold = theme::update_peak_hold(&mut app.peak_holds, PROGRAM_BUS_LEVEL_ID, prog_peak);
+    let prog_hold = (!reduce_motion).then_some(prog_hold);
+
     let mut dirty = false;
     let mut open_filters: Option<String> = None;
     let mut remove_ch: Option<String> = None;
 
-    // Saída (bus de programa): pico + pico retido + loudness BS.1770 (momentâneo 400 ms, curto 3 s)
-    let program = app.audio_levels.get(PROGRAM_BUS_LEVEL_ID).cloned();
-    let prog_peak = program.as_ref().map(|l| l.peak_db).unwrap_or(-60.0);
-    let prog_hold = theme::update_peak_hold(&mut app.peak_holds, PROGRAM_BUS_LEVEL_ID, prog_peak);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        theme::icon(ui, Icon::Broadcast, 14.0, prism.palette.accent);
-        ui.label(theme::text(ui, tr("Saída"), 12.5, FontWeight::Semibold, prism.palette.text_primary));
-        // Rótulos legíveis no lugar de "M — S — LUFS"; encurtam (ou somem) em larguras estreitas.
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let short = program.as_ref().and_then(|l| l.lufs_short_term);
-            let mom = program.as_ref().and_then(|l| l.lufs_momentary);
-            ui.label(theme::text(ui, "LUFS", 10.5, FontWeight::Regular, prism.palette.text_muted))
-                .on_hover_text(tr("LUFS: unidade de loudness percebida (ITU-R BS.1770)"));
-            ui.label(theme::num_text(ui, theme::format_lufs(short), 12.0, FontWeight::Semibold, prism.palette.text_primary))
-                .on_hover_text(tr("Loudness de curto prazo (3 s, ITU-R BS.1770). Alvo típico de live: −14 a −16 LUFS."));
-            ui.label(theme::text(ui, tr("Curto"), 10.5, FontWeight::Medium, prism.palette.text_muted))
-                .on_hover_text(tr("Loudness de curto prazo (3 s, ITU-R BS.1770). Alvo típico de live: −14 a −16 LUFS."));
-            if avail_w >= 200.0 {
-                ui.add_space(6.0);
-                ui.label(theme::num_text(ui, theme::format_lufs(mom), 11.0, FontWeight::Medium, prism.palette.text_secondary))
-                    .on_hover_text(tr("Loudness momentânea (400 ms)"));
-                let mom_label = if avail_w >= 260.0 { tr("Momentâneo") } else { tr("Mom.") };
-                ui.label(theme::text(ui, mom_label, 10.5, FontWeight::Medium, prism.palette.text_muted))
-                    .on_hover_text(tr("Loudness momentânea (400 ms)"));
-            }
-        });
-    });
-    theme::paint_vu_meter_ex(ui, prog_peak, Some(prog_hold), false, avail_w, 8.0);
-    if avail_w >= 200.0 {
-        paint_meter_scale(ui, avail_w, prism.palette.text_muted);
-    }
-    ui.add_space(6.0);
-    theme::hairline(ui, &prism);
-    ui.add_space(6.0);
+    // Altura do corpo: o que sobra da doca depois das faixas de texto, com um mínimo de medidor.
+    let view_h = ui
+        .available_height()
+        .max(CH_RESERVED_H + CH_BODY_MIN_H + CH_SCROLL_BAR_H);
+    let inner_h = view_h - CH_SCROLL_BAR_H;
+    let body_h = (inner_h - CH_RESERVED_H).max(CH_BODY_MIN_H);
+    let ch_area_w = (avail_w - MASTER_W).max(0.0);
 
-    // Lista de canais rolável: barra sempre visível quando há overflow + degradê nas bordas.
-    let [fr, fg, fb, _] = prism.panel_surface().tint.to_srgba_unmultiplied();
-    let fade_color = Color32::from_rgba_unmultiplied(fr, fg, fb, 215);
-    ui.scope(|ui| {
-        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::thin();
-        let out = egui::ScrollArea::vertical()
-            .id_salt("mixer_scroll")
-            .max_height((ui.available_height() - 4.0).max(110.0))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if app.settings.audio_mixer.channels.is_empty() {
-                    theme::empty_state(
-                        ui,
-                        Icon::Volume,
-                        tr("Sem canais de áudio"),
-                        tr("Adicione um canal de aplicativo."),
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        // Canais em colunas, com rolagem horizontal quando não cabem (nunca sobrepõem a Saída).
+        ui.allocate_ui(egui::vec2(ch_area_w, view_h), |ui| {
+            egui::ScrollArea::horizontal()
+                .id_salt("mixer_channels")
+                .max_width(ch_area_w)
+                .max_height(view_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    if app.settings.audio_mixer.channels.is_empty() {
+                        theme::empty_state(
+                            ui,
+                            Icon::Volume,
+                            tr("Sem canais de áudio"),
+                            tr("Adicione um canal de aplicativo."),
+                        );
+                    }
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for ch in app.settings.audio_mixer.channels.iter_mut() {
+                            let peak = app
+                                .audio_levels
+                                .get(&ch.id)
+                                .map(|l| l.peak_db)
+                                .unwrap_or(-60.0);
+                            let hold = theme::update_peak_hold(&mut app.peak_holds, &ch.id, peak);
+                            let hold = (!reduce_motion).then_some(hold);
+                            let has_dsp = ch.filters.gate.enabled
+                                || ch.filters.compressor.enabled
+                                || ch.filters.eq_enabled
+                                || ch.filters.limiter.enabled
+                                || ch.filters.highpass_hz > 1.0;
+                            let ch_icon = match ch.kind {
+                                AudioChannelKind::Mic => Icon::Mic,
+                                AudioChannelKind::App => Icon::Window,
+                                _ => Icon::Volume,
+                            };
+                            let muted = ch.muted;
+                            let name_color = if muted { pal.fg_4 } else { pal.fg };
+                            let name_text = ch.name.clone();
+                            let column = ui.allocate_ui_with_layout(
+                                egui::vec2(CH_W, inner_h),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    // Nome: ícone do tipo e texto com reticências (nome completo no tooltip).
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(CH_W, CH_NAME_H),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            ui.add_space(8.0);
+                                            theme::icon(
+                                                ui,
+                                                ch_icon,
+                                                12.0,
+                                                if muted { pal.fg_4 } else { pal.fg_3 },
+                                            );
+                                            ui.add(
+                                                egui::Label::new(theme::text(
+                                                    ui,
+                                                    name_text.as_str(),
+                                                    11.0,
+                                                    FontWeight::Medium,
+                                                    name_color,
+                                                ))
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(name_text.as_str());
+                                        },
+                                    );
+                                    ui.add_space(CH_GAP);
+
+                                    // Corpo: dois medidores (L/R, iguais: há um nível mono) e o fader.
+                                    let (body, _) =
+                                        ui.allocate_exact_size(egui::vec2(CH_W, body_h), Sense::hover());
+                                    let group_w = METER_W * 2.0 + METER_GAP + FADER_GAP + FADER_W;
+                                    let x0 = body.center().x - group_w * 0.5;
+                                    let meter_l = egui::Rect::from_min_size(
+                                        egui::pos2(x0, body.top()),
+                                        egui::vec2(METER_W, body.height()),
+                                    );
+                                    let meter_r = meter_l.translate(egui::vec2(METER_W + METER_GAP, 0.0));
+                                    let fader_rect = egui::Rect::from_min_size(
+                                        egui::pos2(x0 + METER_W * 2.0 + METER_GAP + FADER_GAP, body.top()),
+                                        egui::vec2(FADER_W, body.height()),
+                                    );
+                                    theme::paint_vertical_meter(ui, meter_l, peak, hold, muted);
+                                    theme::paint_vertical_meter(ui, meter_r, peak, hold, muted);
+                                    if theme::vertical_fader(
+                                        ui,
+                                        fader_rect,
+                                        &mut ch.volume_db,
+                                        -60.0..=12.0,
+                                        muted,
+                                    )
+                                    .changed()
+                                    {
+                                        dirty = true;
+                                    }
+                                    ui.add_space(CH_GAP);
+
+                                    // Valor em dB (mono), centrado.
+                                    let (vrow, _) =
+                                        ui.allocate_exact_size(egui::vec2(CH_W, CH_VALUE_H), Sense::hover());
+                                    ui.painter().text(
+                                        vrow.center(),
+                                        Align2::CENTER_CENTER,
+                                        format!("{:+.1} dB", ch.volume_db),
+                                        theme::num_font(ui, 11.0, FontWeight::Medium),
+                                        if muted { pal.fg_4 } else { pal.fg_2 },
+                                    );
+                                    ui.add_space(CH_GAP);
+
+                                    // Ícones: mudo, filtros/ajustes e (canal de app) remover.
+                                    let (irow, _) =
+                                        ui.allocate_exact_size(egui::vec2(CH_W, CH_ICONS_H), Sense::hover());
+                                    let is_app = ch.kind == AudioChannelKind::App;
+                                    let n_btns = if is_app { 3.0 } else { 2.0 };
+                                    let row_w = n_btns * CH_BTN + (n_btns - 1.0) * CH_BTN_GAP;
+                                    ui.scope_builder(
+                                        egui::UiBuilder::new()
+                                            .max_rect(irow)
+                                            .layout(Layout::left_to_right(Align::Center)),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = CH_BTN_GAP;
+                                            ui.add_space(((CH_W - row_w) * 0.5).max(0.0));
+                                            if mixer_mute_button(
+                                                ui,
+                                                muted,
+                                                if muted {
+                                                    tr("Ativar canal")
+                                                } else {
+                                                    tr("Silenciar canal")
+                                                },
+                                                &prism,
+                                            )
+                                            .clicked()
+                                            {
+                                                ch.muted = !ch.muted;
+                                                dirty = true;
+                                            }
+                                            if theme::icon_button_ex(
+                                                ui,
+                                                Icon::Sliders,
+                                                tr("Filtros DSP, EQ 3 bandas, compressor e VST3/CLAP"),
+                                                has_dsp,
+                                                CH_BTN,
+                                            )
+                                            .clicked()
+                                            {
+                                                open_filters = Some(ch.id.clone());
+                                            }
+                                            if is_app
+                                                && theme::icon_button_ex(
+                                                    ui,
+                                                    Icon::Trash,
+                                                    tr("Remover canal"),
+                                                    false,
+                                                    CH_BTN,
+                                                )
+                                                .clicked()
+                                            {
+                                                remove_ch = Some(ch.id.clone());
+                                            }
+                                        },
+                                    );
+                                },
+                            );
+                            // Hairline entre canais.
+                            let r = column.response.rect;
+                            ui.painter().vline(
+                                r.right() - 0.5,
+                                r.y_range(),
+                                egui::Stroke::new(1.0, pal.line),
+                            );
+                        }
+                    });
+                });
+        });
+
+        // Saída: à direita, fundo INK_1, escala mono (0, −12, −24, −48) ao lado do medidor e LUFS.
+        ui.allocate_ui_with_layout(
+            egui::vec2(MASTER_W, inner_h),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let full = ui.max_rect();
+                ui.painter().rect_filled(full, 0.0, pal.ink_1);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(MASTER_W, CH_NAME_H),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.add_space(8.0);
+                        theme::icon(ui, Icon::Broadcast, 12.0, pal.fg_3);
+                        ui.label(theme::text(ui, tr("Saída"), 11.0, FontWeight::Medium, pal.fg));
+                    },
+                );
+                ui.add_space(CH_GAP);
+                let (body, _) = ui.allocate_exact_size(egui::vec2(MASTER_W, body_h), Sense::hover());
+                let x0 = body.left() + (MASTER_W - (METER_W * 2.0 + METER_GAP + 4.0 + 18.0)) * 0.5;
+                let meter_l = egui::Rect::from_min_size(
+                    egui::pos2(x0, body.top()),
+                    egui::vec2(METER_W, body.height()),
+                );
+                let meter_r = meter_l.translate(egui::vec2(METER_W + METER_GAP, 0.0));
+                theme::paint_vertical_meter(ui, meter_l, prog_peak, prog_hold, false);
+                theme::paint_vertical_meter(ui, meter_r, prog_peak, prog_hold, false);
+                for (db, label) in [(0.0, "0"), (-12.0, "−12"), (-24.0, "−24"), (-48.0, "−48")] {
+                    let y = body.bottom() - body.height() * theme::db_to_frac(db);
+                    ui.painter().text(
+                        egui::pos2(meter_r.right() + 4.0, y),
+                        Align2::LEFT_CENTER,
+                        label,
+                        theme::num_font(ui, 9.0, FontWeight::Regular),
+                        pal.fg_4,
                     );
                 }
-                let row_w = ui.available_width();
-                let count = app.settings.audio_mixer.channels.len();
-                for (i, ch) in app.settings.audio_mixer.channels.iter_mut().enumerate() {
-                    let peak = app
-                        .audio_levels
-                        .get(&ch.id)
-                        .map(|l| l.peak_db)
-                        .unwrap_or(-60.0);
-                    let hold = theme::update_peak_hold(&mut app.peak_holds, &ch.id, peak);
-                    let has_dsp = ch.filters.gate.enabled
-                        || ch.filters.compressor.enabled
-                        || ch.filters.eq_enabled
-                        || ch.filters.limiter.enabled
-                        || ch.filters.highpass_hz > 1.0;
-                    let ch_icon = match ch.kind {
-                        AudioChannelKind::Mic => Icon::Mic,
-                        AudioChannelKind::App => Icon::Window,
-                        _ => Icon::Volume,
-                    };
-                    let muted = ch.muted;
-                    // Orçamento do nome: largura da linha menos ícone, botões, dB e selos.
-                    let name_budget = row_w
-                        - 170.0
-                        - if muted { 46.0 } else { 0.0 }
-                        - if has_dsp { 36.0 } else { 0.0 };
-                    let name_chars = ((name_budget / 6.5).floor() as usize).clamp(6, 22);
-
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        theme::icon(
-                            ui,
-                            ch_icon,
-                            14.0,
-                            if muted {
-                                prism.palette.text_muted
-                            } else {
-                                prism.palette.text_secondary
-                            },
-                        );
-                        let name_resp = ui.label(theme::text(
-                            ui,
-                            truncate(&ch.name, name_chars),
-                            12.5,
-                            FontWeight::Medium,
-                            if muted {
-                                prism.palette.text_muted
-                            } else {
-                                prism.palette.text_primary
-                            },
-                        ));
-                        if ch.name.chars().count() > name_chars {
-                            name_resp.on_hover_text(ch.name.as_str());
-                        }
-                        if muted {
-                            theme::chip(ui, tr("Mudo"), prism.palette.danger);
-                        }
-                        if has_dsp {
-                            theme::chip(ui, "DSP", prism.palette.accent);
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            if ch.kind == AudioChannelKind::App
-                                && theme::icon_button(ui, Icon::Trash, tr("Remover canal"))
-                                    .clicked()
-                            {
-                                remove_ch = Some(ch.id.clone());
-                            }
-                            if theme::icon_button(
-                                ui,
-                                Icon::Sliders,
-                                tr("Filtros DSP, EQ 3 bandas, compressor e VST3/CLAP"),
-                            )
-                            .clicked()
-                            {
-                                open_filters = Some(ch.id.clone());
-                            }
-                            let mute = mixer_mute_button(
-                                ui,
-                                muted,
-                                if muted {
-                                    tr("Ativar canal")
-                                } else {
-                                    tr("Silenciar canal")
-                                },
-                                &prism,
-                            );
-                            if mute.clicked() {
-                                ch.muted = !ch.muted;
-                                dirty = true;
-                            }
-                            ui.add_space(4.0);
-                            ui.label(theme::num_text(
-                                ui,
-                                format!("{:+.1} dB", ch.volume_db),
-                                11.0,
-                                FontWeight::Medium,
-                                if muted {
-                                    prism.palette.text_muted
-                                } else {
-                                    prism.palette.text_secondary
-                                },
-                            ));
-                        });
-                    });
-                    ui.add_space(2.0);
-                    // Canal mudo: medidor e fader esmaecidos.
-                    ui.scope(|ui| {
-                        if muted {
-                            ui.set_opacity(MIXER_MUTED_OPACITY);
-                        }
-                        let meter_w = ui.available_width();
-                        theme::paint_vu_meter_ex(ui, peak, Some(hold), muted, meter_w, 6.0);
-                        let fader_accent = if muted {
-                            prism.palette.text_muted
-                        } else {
-                            prism.palette.accent
-                        };
-                        if ui
-                            .add(
-                                GlassSlider::new(&mut ch.volume_db, -60.0..=12.0)
-                                    .accent(fader_accent),
-                            )
-                            .changed()
-                        {
-                            dirty = true;
-                        }
-                    });
-                    if i + 1 < count {
-                        ui.add_space(4.0);
-                        theme::hairline(ui, &prism);
-                        ui.add_space(6.0);
-                    }
-                }
-            });
-
-        // Degradês de "há mais conteúdo": embaixo enquanto resta rolagem, em cima quando já rolou.
-        let view = out.inner_rect;
-        if out.content_size.y > view.height() + 1.0 {
-            let fade_h = MIXER_FADE_H.min(view.height() * 0.5);
-            if out.state.clamped_offset().y > 1.0 {
-                let r = egui::Rect::from_min_size(view.min, egui::vec2(view.width(), fade_h));
-                paint_edge_fade(ui, r, fade_color, true);
-            }
-            if out.state.clamped_offset().y + view.height() < out.content_size.y - 1.0 {
-                let r = egui::Rect::from_min_size(
-                    egui::pos2(view.left(), view.bottom() - fade_h),
-                    egui::vec2(view.width(), fade_h),
+                ui.add_space(CH_GAP);
+                let (vrow, _) = ui.allocate_exact_size(egui::vec2(MASTER_W, CH_VALUE_H), Sense::hover());
+                // Silêncio (abaixo de −90 dBFS) ou sem leitura: traço, sem valor falso.
+                let db_text = if program.is_some() && prog_peak > -90.0 {
+                    format!("{prog_peak:.1} dB")
+                } else {
+                    "—".to_string()
+                };
+                ui.painter().text(
+                    vrow.center(),
+                    Align2::CENTER_CENTER,
+                    db_text,
+                    theme::num_font(ui, 11.0, FontWeight::Medium),
+                    pal.fg_2,
                 );
-                paint_edge_fade(ui, r, fade_color, false);
-            }
-        }
+                ui.add_space(CH_GAP);
+                let (lrow, _) = ui.allocate_exact_size(egui::vec2(MASTER_W, CH_ICONS_H), Sense::hover());
+                let short = program.as_ref().and_then(|l| l.lufs_short_term);
+                let lufs = format!("{} LUFS", theme::format_lufs(short));
+                ui.painter().text(
+                    lrow.center(),
+                    Align2::CENTER_CENTER,
+                    lufs,
+                    theme::num_font(ui, 10.0, FontWeight::Regular),
+                    pal.fg_3,
+                );
+            },
+        );
     });
 
     if let Some(id) = remove_ch {

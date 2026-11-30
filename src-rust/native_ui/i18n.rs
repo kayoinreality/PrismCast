@@ -1074,6 +1074,10 @@ pub const EN: &[(&str, &str)] = &[
     ("Verifique a conexão da fonte", "Check the source connection"),
     ("Escolher outra janela", "Choose another window"),
     ("Escolher outra tela", "Choose another screen"),
+    // Fase 2b: docas (cenas, fontes e mixer vertical)
+    ("Transição entre cenas", "Scene transition"),
+    ("Tipo", "Type"),
+    ("Duração", "Duration"),
 ];
 
 #[cfg(test)]
