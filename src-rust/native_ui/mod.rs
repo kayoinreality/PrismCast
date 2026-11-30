@@ -139,6 +139,10 @@ pub struct PrismCastNativeApp {
     pub settings: AppSettings,
     pub prism_theme: PrismTheme,
     applied_appearance: Option<UiAppearanceSettings>,
+    /// Escala da interface já enviada ao egui (`set_zoom_factor` só roda quando ela muda).
+    applied_ui_scale: f32,
+    /// Ajuste da janela inicial ao monitor ainda pendente (roda uma vez por execução).
+    window_fit: WindowFit,
     wgpu_blur_failed: Arc<AtomicBool>,
     blur_disabled_runtime: bool,
     pub undo_history: undo::UndoHistory,
@@ -251,6 +255,8 @@ impl PrismCastNativeApp {
         rt: tokio::runtime::Handle,
     ) -> Self {
         let mut settings = engine.store.snapshot();
+        // O idioma precisa valer já aqui: os nomes padrão da cena inicial passam por `tr`.
+        crate::native_ui::i18n::set_language(settings.ui_appearance.language);
         ensure_default_scene(&mut settings);
         let _ = engine
             .store
@@ -313,8 +319,11 @@ impl PrismCastNativeApp {
         if blur_disabled_runtime && prism_theme.real_blur_enabled {
             prism_theme.real_blur_enabled = false;
             cc.egui_ctx.set_prism_theme(prism_theme.clone());
+            theme::apply_prismcast_style(&cc.egui_ctx, &prism_theme);
         }
         let applied_appearance = Some(settings.ui_appearance.clone());
+        let applied_ui_scale = settings.ui_appearance.ui_scale.clamp(0.8, 1.5);
+        cc.egui_ctx.set_zoom_factor(applied_ui_scale);
 
         // Ativa modo nativo no MultistreamEngine (sem MediaRecorder!)
         if let Ok(mut ms) = engine.multistream.try_lock() {
@@ -350,6 +359,8 @@ impl PrismCastNativeApp {
             settings,
             prism_theme,
             applied_appearance,
+            applied_ui_scale,
+            window_fit: WindowFit::Pending { frames_left: 60 },
             wgpu_blur_failed,
             blur_disabled_runtime,
             undo_history: Default::default(),
@@ -494,7 +505,13 @@ impl PrismCastNativeApp {
             errors::FriendlyAction::OpenDestinations => self.active_tab = NavTab::Destinations,
             errors::FriendlyAction::OpenFolder(path) => {
                 if let Err(e) = open::that(&path) {
-                    self.notify(format!("Não foi possível abrir a pasta: {e}"), true);
+                    self.notify(
+                        crate::native_ui::i18n::pick(
+                            format!("Não foi possível abrir a pasta: {e}"),
+                            format!("Could not open the folder: {e}"),
+                        ),
+                        true,
+                    );
                 }
             }
             errors::FriendlyAction::Retry => {}
@@ -615,18 +632,84 @@ impl PrismCastNativeApp {
             egui_prismglass::clear_blur_provider(ctx);
             self.prism_theme.real_blur_enabled = false;
             ctx.set_prism_theme(self.prism_theme.clone());
+            theme::apply_prismcast_style(ctx, &self.prism_theme);
             crate::startup_log::log_line(
                 "native-ui",
                 "Erro wgpu detectado durante a renderização; desfoque GPU real desativado automaticamente",
             );
+        }
+        // Escala da interface: só chama o egui quando o valor muda (não a cada frame).
+        let scale = self.settings.ui_appearance.ui_scale.clamp(0.8, 1.5);
+        if (scale - self.applied_ui_scale).abs() > f32::EPSILON {
+            ctx.set_zoom_factor(scale);
+            self.applied_ui_scale = scale;
         }
         if self.applied_appearance.as_ref() != Some(&self.settings.ui_appearance) {
             self.prism_theme = theme::apply_prismcast_theme(ctx, &self.settings.ui_appearance);
             if self.blur_disabled_runtime && self.prism_theme.real_blur_enabled {
                 self.prism_theme.real_blur_enabled = false;
                 ctx.set_prism_theme(self.prism_theme.clone());
+                theme::apply_prismcast_style(ctx, &self.prism_theme);
             }
+            // O título da janela acompanha o idioma escolhido em tempo de execução.
+            ctx.send_viewport_cmd(ViewportCommand::Title(window_title(
+                self.settings.ui_appearance.language,
+            )));
             self.applied_appearance = Some(self.settings.ui_appearance.clone());
+        }
+    }
+
+    /// Ajusta a janela inicial a ~90% do monitor (limitado a 1600×1000) e a centraliza.
+    ///
+    /// A janela nasce em 1280×720 (cabe em telas 1366×768). Como o eframe aqui não usa a feature
+    /// `persistence`, o tamanho não é salvo entre execuções: o ajuste roda uma vez por execução,
+    /// no primeiro frame em que o tamanho do monitor é conhecido, e nunca mais depois (não briga
+    /// com o redimensionamento manual do usuário).
+    fn fit_initial_window(&mut self, ctx: &Context) {
+        let WindowFit::Pending { frames_left } = self.window_fit else {
+            return;
+        };
+        let (monitor, inner, outer, maximized, fullscreen) = ctx.input(|i| {
+            let v = i.viewport();
+            (
+                v.monitor_size,
+                v.inner_rect,
+                v.outer_rect,
+                v.maximized.unwrap_or(false),
+                v.fullscreen.unwrap_or(false),
+            )
+        });
+        if maximized || fullscreen {
+            self.window_fit = WindowFit::Done;
+            return;
+        }
+        let Some(monitor) = monitor.filter(|m| m.x > 1.0 && m.y > 1.0) else {
+            // Ainda sem informação do monitor: tenta de novo nos próximos frames.
+            self.window_fit = if frames_left <= 1 {
+                WindowFit::Done
+            } else {
+                WindowFit::Pending {
+                    frames_left: frames_left - 1,
+                }
+            };
+            return;
+        };
+        self.window_fit = WindowFit::Done;
+        let target = initial_window_size(monitor);
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(target));
+        // Centraliza só se a janela está no monitor de origem (0,0): `monitor_size` não informa
+        // o deslocamento do monitor, e em outro monitor a posição absoluta ficaria errada.
+        if let (Some(inner), Some(outer)) = (inner, outer) {
+            let deco = outer.size() - inner.size();
+            let on_origin_monitor = outer.min.x >= -8.0
+                && outer.min.y >= -8.0
+                && outer.min.x < monitor.x
+                && outer.min.y < monitor.y;
+            if on_origin_monitor {
+                let x = ((monitor.x - (target.x + deco.x)) * 0.5).max(0.0);
+                let y = ((monitor.y - (target.y + deco.y)) * 0.5).max(0.0);
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(x, y)));
+            }
         }
     }
 
@@ -1285,7 +1368,7 @@ impl PrismCastNativeApp {
                 let err = res
                     .get("error")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("Buffer de replay ainda vazio.");
+                    .unwrap_or(tr("Buffer de replay ainda vazio."));
                 let _ = tx.send(BgUiMsg::Toast {
                     message: err.to_string(),
                     is_error: true,
@@ -1426,7 +1509,7 @@ impl PrismCastNativeApp {
                 },
             ),
             SourceType::BrowserSource => (
-                "Widget HTML".to_string(),
+                tr("Widget HTML").to_string(),
                 SourceSettings {
                     url: Some("https://".to_string()),
                     width: Some(1920),
@@ -1494,7 +1577,7 @@ impl PrismCastNativeApp {
                 let fname = path
                     .file_name()
                     .and_then(|s| s.to_str())
-                    .unwrap_or("Imagem")
+                    .unwrap_or(tr("Imagem"))
                     .to_string();
                 (
                     fname,
@@ -1528,7 +1611,7 @@ impl PrismCastNativeApp {
                 let fname = path
                     .file_name()
                     .and_then(|s| s.to_str())
-                    .unwrap_or("Mídia")
+                    .unwrap_or(tr("Mídia"))
                     .to_string();
                 let path_str = path.to_string_lossy().to_string();
                 let ch_id = ensure_media_audio_channel(&mut self.settings, &fname);
@@ -2076,7 +2159,7 @@ impl PrismCastNativeApp {
             .unwrap_or_else(|| std::path::PathBuf::from("."));
         std::thread::spawn(move || {
             let result = image::RgbaImage::from_raw(snap.width, snap.height, snap.rgba)
-                .ok_or_else(|| "Frame do programa inválido.".to_string())
+                .ok_or_else(|| tr("Frame do programa inválido.").to_string())
                 .and_then(|img| {
                     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                     let path = dir.join(format!("PrismCast-{}.png", now_ms()));
@@ -2509,6 +2592,7 @@ impl eframe::App for PrismCastNativeApp {
             Instant::now(),
         );
         self.sync_theme(&ctx);
+        self.fit_initial_window(&ctx);
         self.upload_live_previews(&ctx);
         self.tick_hotkey_holds(&ctx);
         self.handle_global_shortcuts(&ctx);
@@ -2629,7 +2713,7 @@ fn ensure_default_scene(settings: &mut AppSettings) {
         let default_screen = SceneItem {
             id: "item-screen-primary".to_string(),
             source_id: "src-screen-primary".to_string(),
-            name: "Tela principal".to_string(),
+            name: tr("Tela principal").to_string(),
             source_type: SourceType::ScreenCapture,
             visible: true,
             locked: false,
@@ -2757,14 +2841,51 @@ fn load_app_icon() -> Option<egui::IconData> {
     })
 }
 
-fn build_main_viewport() -> egui::ViewportBuilder {
+/// Título da janela principal no idioma da interface (sem depender do idioma global ainda não aplicado).
+fn window_title(lang: crate::protocol::UiLanguage) -> String {
+    let suffix = match lang {
+        crate::protocol::UiLanguage::PtBr => "Nativo em Rust",
+        crate::protocol::UiLanguage::En => "Native in Rust",
+    };
+    format!("PrismCast Studio v{} — {suffix}", env!("CARGO_PKG_VERSION"))
+}
+
+/// Tamanho inicial da janela (pontos lógicos), antes de conhecermos o monitor.
+const INITIAL_WINDOW_SIZE: (f32, f32) = (1280.0, 720.0);
+/// Tamanho mínimo da janela (pontos lógicos).
+const MIN_WINDOW_SIZE: (f32, f32) = (960.0, 600.0);
+/// Teto do ajuste automático da janela inicial em monitores grandes.
+const MAX_AUTO_WINDOW_SIZE: (f32, f32) = (1600.0, 1000.0);
+
+/// Estado do ajuste da janela inicial ao monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowFit {
+    /// Aguardando o tamanho do monitor (tenta por `frames_left` frames).
+    Pending {
+        frames_left: u32,
+    },
+    Done,
+}
+
+/// ~90% do monitor, entre o mínimo e o teto, sem passar do próprio monitor (pontos lógicos).
+fn initial_window_size(monitor: Vec2) -> Vec2 {
+    let w = (monitor.x * 0.9)
+        .min(MAX_AUTO_WINDOW_SIZE.0)
+        .max(MIN_WINDOW_SIZE.0)
+        .min(monitor.x);
+    let h = (monitor.y * 0.9)
+        .min(MAX_AUTO_WINDOW_SIZE.1)
+        .max(MIN_WINDOW_SIZE.1)
+        .min(monitor.y);
+    Vec2::new(w.floor(), h.floor())
+}
+
+fn build_main_viewport(lang: crate::protocol::UiLanguage) -> egui::ViewportBuilder {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title(format!(
-            "PrismCast Studio v{} — Nativo em Rust",
-            env!("CARGO_PKG_VERSION")
-        ))
-        .with_inner_size(Vec2::new(1380.0, 860.0))
-        .with_min_inner_size(Vec2::new(1024.0, 680.0));
+        .with_title(window_title(lang))
+        // Cabe em telas 1366×768; no primeiro frame `fit_initial_window` amplia para ~90% do monitor.
+        .with_inner_size(Vec2::new(INITIAL_WINDOW_SIZE.0, INITIAL_WINDOW_SIZE.1))
+        .with_min_inner_size(Vec2::new(MIN_WINDOW_SIZE.0, MIN_WINDOW_SIZE.1));
 
     if let Some(icon) = load_app_icon() {
         viewport = viewport.with_icon(Arc::new(icon));
@@ -2913,16 +3034,17 @@ pub fn run_native_app(engine: Arc<AppEngine>, rt: tokio::runtime::Handle) -> Res
             ),
         );
 
+        let startup_lang = engine.store.snapshot().ui_appearance.language;
         let options = match attempt {
             StartupRenderAttempt::Wgpu(backends) => eframe::NativeOptions {
-                viewport: build_main_viewport(),
+                viewport: build_main_viewport(startup_lang),
                 renderer: eframe::Renderer::Wgpu,
                 wgpu_options: build_wgpu_configuration(backends),
                 run_and_return: true,
                 ..Default::default()
             },
             StartupRenderAttempt::Glow => eframe::NativeOptions {
-                viewport: build_main_viewport(),
+                viewport: build_main_viewport(startup_lang),
                 renderer: eframe::Renderer::Glow,
                 run_and_return: true,
                 ..Default::default()
@@ -2990,18 +3112,18 @@ pub fn transition_label(t: TransitionType) -> &'static str {
 
 pub fn source_type_badge(t: SourceType) -> &'static str {
     match t {
-        SourceType::ScreenCapture => "TELA",
-        SourceType::WindowCapture => "JANELA",
+        SourceType::ScreenCapture => tr("TELA"),
+        SourceType::WindowCapture => tr("JANELA"),
         SourceType::CameraInput => "CAM",
         SourceType::BrowserSource => "HTML",
         SourceType::ImageSource => "IMG",
-        SourceType::ColorSource => "COR",
+        SourceType::ColorSource => tr("COR"),
         SourceType::TextSource => "TXT",
         SourceType::AudioInput => "MIC",
         SourceType::AudioOutput => "AUD",
-        SourceType::MediaSource => "MÍDIA",
+        SourceType::MediaSource => tr("MÍDIA"),
         SourceType::ImageSlideshow => "SLIDES",
-        SourceType::SceneSource => "CENA",
+        SourceType::SceneSource => tr("CENA"),
         SourceType::NdiSource => "NDI",
         SourceType::PluginSource => "PLUGIN",
     }
@@ -3013,7 +3135,7 @@ pub fn ensure_media_audio_channel(settings: &mut AppSettings, item_name: &str) -
     settings.audio_mixer.channels.push(AudioChannel {
         id: ch_id.clone(),
         kind: AudioChannelKind::Media,
-        name: format!("Áudio · {item_name}"),
+        name: format!("{} · {item_name}", tr("Áudio")),
         filters: AudioFilters::default_for(AudioChannelKind::Media),
         ..Default::default()
     });
@@ -3033,7 +3155,7 @@ pub fn ensure_window_audio_channel(settings: &mut AppSettings, item_name: &str) 
     settings.audio_mixer.channels.push(AudioChannel {
         id: ch_id.clone(),
         kind: AudioChannelKind::App,
-        name: format!("Áudio · {item_name}"),
+        name: format!("{} · {item_name}", tr("Áudio")),
         app_exe: Some(item_name.to_string()),
         filters: AudioFilters::default_for(AudioChannelKind::App),
         ..Default::default()
@@ -3044,6 +3166,19 @@ pub fn ensure_window_audio_channel(settings: &mut AppSettings, item_name: &str) 
 #[cfg(test)]
 mod startup_tests {
     use super::*;
+
+    #[test]
+    fn initial_window_size_fits_monitor() {
+        // 1366×768: ~90% (1229×691), cabe na tela.
+        let s = initial_window_size(Vec2::new(1366.0, 768.0));
+        assert_eq!((s.x, s.y), (1229.0, 691.0));
+        // Monitor grande: limitado a 1600×1000.
+        let s = initial_window_size(Vec2::new(3840.0, 2160.0));
+        assert_eq!((s.x, s.y), (1600.0, 1000.0));
+        // Monitor pequeno: respeita o mínimo, mas nunca passa do monitor.
+        let s = initial_window_size(Vec2::new(1024.0, 600.0));
+        assert_eq!((s.x, s.y), (960.0, 600.0));
+    }
 
     #[test]
     fn startup_attempts_respect_glow_override() {

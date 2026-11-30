@@ -41,7 +41,7 @@ pub(crate) fn show_audio_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         .padding(Margin::same(16))
         .fill_width(true)
         .show(ui, |ui| {
-            theme::section_heading(ui, "ÁUDIO", &prism);
+            theme::section_heading(ui, tr("ÁUDIO"), &prism);
             ui.add_space(10.0);
             hint(
                 ui,
@@ -57,7 +57,7 @@ pub(crate) fn show_audio_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 .position(|(hz, _)| *hz == audio.sample_rate)
                 .unwrap_or(1);
             let rate_labels: Vec<&str> = SAMPLE_RATES.iter().map(|(_, l)| tr(l)).collect();
-            egui::ComboBox::from_id_salt("audio_sample_rate")
+            theme::GlassCombo::from_id_salt("audio_sample_rate")
                 .selected_text(rate_labels[rate_idx])
                 .width(200.0)
                 .show_ui(ui, |ui| {
@@ -84,7 +84,7 @@ pub(crate) fn show_audio_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 .position(|(l, _)| *l == audio.channel_layout)
                 .unwrap_or(1);
             let layout_labels: Vec<&str> = LAYOUTS.iter().map(|(_, l)| tr(l)).collect();
-            egui::ComboBox::from_id_salt("audio_channel_layout")
+            theme::GlassCombo::from_id_salt("audio_channel_layout")
                 .selected_text(layout_labels[layout_idx])
                 .width(200.0)
                 .show_ui(ui, |ui| {

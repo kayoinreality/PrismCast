@@ -72,7 +72,7 @@ pub(crate) fn show_scripts_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 let names: Vec<&str> = EXAMPLES.iter().map(|(name, _)| *name).collect();
-                egui::ComboBox::from_id_salt("scripts_example")
+                theme::GlassCombo::from_id_salt("scripts_example")
                     .selected_text(names[state.example.min(names.len() - 1)])
                     .show_ui(ui, |ui| {
                         for (i, name) in names.iter().enumerate() {

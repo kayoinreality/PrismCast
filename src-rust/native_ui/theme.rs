@@ -189,6 +189,53 @@ pub fn accent_swatch(accent: UiAccent) -> Color32 {
     }
 }
 
+/// Distância angular máxima (em graus de matiz) entre o destaque e o vermelho TALLY para que o
+/// destaque seja considerado "parecido com o tally".
+const TALLY_HUE_WINDOW_DEG: f32 = 25.0;
+/// Saturação HSV mínima para o destaque contar como "vivo" (cinzas/grafites nunca são tally-like).
+const TALLY_MIN_SATURATION: f32 = 0.5;
+
+/// Matiz (0..360) e saturação HSV (0..1) de uma cor.
+fn hue_sat(c: Color32) -> (f32, f32) {
+    let hsva = egui::ecolor::Hsva::from(c);
+    (hsva.h * 360.0, hsva.s)
+}
+
+/// `true` quando o destaque do tema é um vermelho vivo, a menos de ~25° de matiz do vermelho
+/// TALLY (`#D63626`) — caso do Ruby e do Amber dos presets Prism (`#C2410C`, laranja-avermelhado
+/// a ~12° do tally, que no palco também se confunde com "no ar").
+///
+/// Nesses casos o destaque não pode colorir seleções: o operador leria "no ar".
+pub fn accent_is_tally_like(accent: Color32) -> bool {
+    let (h, s) = hue_sat(accent);
+    if s < TALLY_MIN_SATURATION {
+        return false;
+    }
+    let (th, _) = hue_sat(TALLY);
+    let diff = (h - th).abs();
+    let dist = diff.min(360.0 - diff);
+    dist < TALLY_HUE_WINDOW_DEG
+}
+
+/// Cor para marcar **seleção** (contorno, alças e selo do item no palco, ponto do selo de
+/// proporção fora do ar).
+///
+/// Regra: devolve o destaque do tema; só quando ele é um vermelho vivo parecido com o TALLY
+/// (`accent_is_tally_like`: matiz a menos de ~25° do `TALLY` com saturação ≥ 0.5) troca por um
+/// neutro de alto contraste — branco quente no escuro, grafite no claro. Assim o vermelho
+/// fica reservado ao estado "NO AR"/gravação e a seleção nunca é lida como transmissão ao vivo.
+pub fn selection_color(theme: &PrismTheme) -> Color32 {
+    let accent = theme.palette.accent;
+    if !accent_is_tally_like(accent) {
+        return accent;
+    }
+    if theme.mode == ThemeMode::Dark {
+        Color32::from_rgb(0xF2, 0xEE, 0xE6)
+    } else {
+        Color32::from_rgb(0x26, 0x28, 0x2E)
+    }
+}
+
 /// Instancia o tema base de um preset (sem ajustes do usuário).
 pub fn base_theme(preset: UiThemePreset) -> PrismTheme {
     match preset {
@@ -224,9 +271,18 @@ pub fn apply_prismcast_theme(ctx: &Context, appearance: &UiAppearanceSettings) -
 
     let theme = build_prism_theme(appearance);
     ctx.set_prism_theme(theme.clone());
+    apply_prismcast_style(ctx, &theme);
 
+    theme
+}
+
+/// Estilo global do estúdio por cima do `set_prism_theme` (visuals, espaçamentos e vidro dos
+/// popups). Reaplique depois de qualquer `ctx.set_prism_theme(..)`, que reescreve os visuals.
+pub fn apply_prismcast_style(ctx: &Context, theme: &PrismTheme) {
     let prism = theme.surface_style.is_prism();
     let n = theme.neutrals;
+    let float = glass_tokens(theme, GlassKind::Popup);
+    let modal = glass_tokens(theme, GlassKind::Modal);
     ctx.all_styles_mut(|style| {
         // Os painéis pintam a própria superfície; o fundo da janela é o backdrop.
         style.visuals.panel_fill = Color32::TRANSPARENT;
@@ -235,6 +291,17 @@ pub fn apply_prismcast_theme(ctx: &Context, appearance: &UiAppearanceSettings) -
         style.interaction.tooltip_delay = 0.25;
         style.interaction.selectable_labels = false;
         style.spacing.item_spacing = vec2(8.0, 6.0);
+        // Rede de segurança: popups/janelas que ainda usam o frame padrão do egui saem como vidro
+        // fosco (tinta translúcida do material flutuante + hairline + sombra), não opacos.
+        let [r, g, b, a] = float.tint.to_srgba_unmultiplied();
+        style.visuals.window_fill = Color32::from_rgba_unmultiplied(r, g, b, a.max(200));
+        style.visuals.window_stroke = Stroke::new(float.border_width.max(1.0), float.border);
+        style.visuals.window_shadow = modal.shadow;
+        style.visuals.popup_shadow = float.shadow;
+        // Barra de título da janela ativa e botões com menu aberto: véu translúcido, não sólido.
+        style.visuals.widgets.open.weak_bg_fill = with_alpha(theme.palette.text_primary, 16);
+        style.visuals.menu_corner_radius = corner_u8(float.corner_radius);
+        style.visuals.window_corner_radius = corner_u8(modal.corner_radius);
         if prism {
             style.visuals.extreme_bg_color = match theme.mode {
                 ThemeMode::Dark => n.sunken,
@@ -248,8 +315,6 @@ pub fn apply_prismcast_theme(ctx: &Context, appearance: &UiAppearanceSettings) -
             style.spacing.button_padding = vec2(11.0, 6.0);
         }
     });
-
-    theme
 }
 
 // ------------------------------------------------------------------ Backdrop
@@ -1110,7 +1175,76 @@ pub fn empty_state(ui: &mut Ui, ic: Icon, title: &str, body: &str) {
     });
 }
 
-/// Cabeçalho de dock: eyebrow + contador opcional + ações alinhadas à direita.
+// ------------------------------------------------------------------ Ritmo de espaçamento
+
+/// Escala de espaçamento em px lógicos (múltiplos de 4). Use estas constantes em vez de números
+/// soltos para manter o ritmo vertical/horizontal consistente entre painéis.
+/// Espaço mínimo: respiro entre ícones de ação, entre linhas coladas.
+pub const SP_1: f32 = 4.0;
+/// Espaço pequeno: título → contador, ícone → rótulo, intervalo entre itens de lista.
+#[allow(dead_code)]
+pub const SP_2: f32 = 8.0;
+/// Espaço médio: padding interno de linhas e cartões compactos.
+#[allow(dead_code)]
+pub const SP_3: f32 = 12.0;
+/// Espaço padrão entre grupos de controles.
+#[allow(dead_code)]
+pub const SP_4: f32 = 16.0;
+/// Espaço grande: separação entre seções de um painel.
+#[allow(dead_code)]
+pub const SP_6: f32 = 24.0;
+/// Padding interno padrão de um dock (borda do painel → conteúdo).
+#[allow(dead_code)]
+pub const DOCK_PADDING: f32 = 10.0;
+
+/// Altura fixa do cabeçalho de dock (título + ações), independente do conteúdo.
+pub const DOCK_HEADER_H: f32 = 32.0;
+/// Lado mínimo do alvo de clique das ações do cabeçalho de dock.
+pub const DOCK_ACTION_MIN: f32 = 24.0;
+/// Margem entre o título do dock e o selo de contagem.
+const DOCK_COUNT_GAP: f32 = 6.0;
+
+/// Mede o texto do selo de contagem (algarismos tabulares 10.5 px).
+fn count_pill_galley(ui: &Ui, count: usize, theme: &PrismTheme) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(
+        count.to_string(),
+        num_font(ui, 10.5, FontWeight::Medium),
+        theme.palette.text_secondary,
+    )
+}
+
+/// Largura do selo de contagem: texto + padding horizontal de 6 px de cada lado.
+fn count_pill_width(galley: &egui::Galley) -> f32 {
+    galley.size().x + 12.0
+}
+
+/// Pinta o selo de contagem (fundo neutro sutil, raio cheio, padding 6×1) com a borda esquerda
+/// em `left`, centrado verticalmente em `center_y`.
+fn paint_count_pill(
+    ui: &Ui,
+    left: f32,
+    center_y: f32,
+    galley: std::sync::Arc<egui::Galley>,
+    theme: &PrismTheme,
+) {
+    let size = vec2(count_pill_width(&galley), galley.size().y + 2.0);
+    let rect = Rect::from_min_size(pos2(left, center_y - size.y * 0.5), size);
+    // Raio cheio: metade da altura.
+    let r = (size.y * 0.5).ceil().clamp(0.0, 255.0) as u8;
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(r), hover_fill(theme));
+    ui.painter().galley(
+        pos2(rect.left() + 6.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        theme.palette.text_secondary,
+    );
+}
+
+/// Cabeçalho de dock: eyebrow + selo de contagem opcional + ações alinhadas à direita.
+///
+/// Altura fixa de [`DOCK_HEADER_H`]. As ações têm prioridade de espaço (alvos de ≥ 24 px,
+/// espaçamento [`SP_1`]); o título encolhe com reticências quando a largura não basta, e o
+/// cabeçalho nunca exige mais do que a largura disponível.
 pub fn dock_header(
     ui: &mut Ui,
     title: &str,
@@ -1118,24 +1252,52 @@ pub fn dock_header(
     theme: &PrismTheme,
     actions: impl FnOnce(&mut Ui),
 ) {
-    ui.horizontal(|ui| {
-        ui.set_min_height(26.0);
-        section_heading(ui, title, theme);
-        if let Some(c) = count {
-            ui.label(num_text(
-                ui,
-                c.to_string(),
-                10.5,
-                FontWeight::Medium,
-                theme.palette.text_muted,
-            ));
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+    let full_w = ui.available_width();
+    ui.allocate_ui_with_layout(
+        vec2(full_w, DOCK_HEADER_H),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.set_height(DOCK_HEADER_H);
+            ui.spacing_mut().item_spacing.x = SP_1;
+            ui.spacing_mut().interact_size.y = DOCK_ACTION_MIN;
+            // 1) Ações primeiro (da direita para a esquerda): ficam com a largura de que precisam.
             actions(ui);
-        });
-    });
-    ui.add_space(4.0);
+
+            // 2) O título ocupa o que sobrou, com um respiro das ações.
+            let rem = (ui.available_width() - SP_1 * 2.0).max(0.0);
+            if rem <= 0.0 {
+                return;
+            }
+            let pill = count.map(|c| count_pill_galley(ui, c, theme));
+            let pill_w = pill.as_ref().map_or(0.0, |g| count_pill_width(g));
+            let gap = if pill.is_some() { DOCK_COUNT_GAP } else { 0.0 };
+            let title_max = (rem - pill_w - gap).max(0.0);
+
+            let mut job = eyebrow_job(ui, title, theme.palette.text_muted);
+            job.wrap = egui::text::TextWrapping {
+                max_width: title_max,
+                max_rows: 1,
+                break_anywhere: true,
+                overflow_character: Some('…'),
+            };
+            let galley = ui.painter().layout_job(job);
+
+            let (rect, resp) = ui.allocate_exact_size(vec2(rem, DOCK_HEADER_H), Sense::hover());
+            let cy = rect.center().y;
+            ui.painter().galley(
+                pos2(rect.left(), cy - galley.size().y * 0.5),
+                galley.clone(),
+                theme.palette.text_muted,
+            );
+            if galley.elided {
+                resp.on_hover_text(title);
+            }
+            if let Some(pg) = pill {
+                paint_count_pill(ui, rect.left() + galley.size().x + gap, cy, pg, theme);
+            }
+        },
+    );
+    ui.add_space(SP_1);
 }
 
 // ------------------------------------------------------------------ Componentes Broadcast
@@ -1501,6 +1663,586 @@ pub fn paint_theme_preview(painter: &Painter, rect: Rect, theme: &PrismTheme) {
     }
 }
 
+// ------------------------------------------------------------------ Popups, menus, combos e modais em vidro
+//
+// Nos presets Prism da lib o `window_fill` é sólido, então `ui.menu_button`, `egui::ComboBox`,
+// `egui::Popup::menu` e `egui::Window` saem opacos. Estes helpers pintam vidro de verdade com o
+// material flutuante do tema (desfoque real `blur-wgpu` quando ativo, fallback puro-egui senão).
+// O estilo global de `apply_prismcast_style` é a rede de segurança para o que não foi convertido
+// (submenus, tooltips): tinta translúcida + hairline + sombra.
+
+/// Tipo de superfície flutuante em vidro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlassKind {
+    /// Menus, combos e popups sobre conteúdo vivo (raio menor, fade de entrada).
+    Popup,
+    /// Janelas modais (raio maior, sem fade: o scrim já anima).
+    Modal,
+}
+
+fn corner_u8(radius: f32) -> CornerRadius {
+    CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8)
+}
+
+/// Tokens do vidro flutuante para um tipo de superfície.
+fn glass_tokens(theme: &PrismTheme, kind: GlassKind) -> GlassSurfaceTokens {
+    let tokens = theme.surface(GlassElevation::Floating);
+    match kind {
+        GlassKind::Popup => {
+            tokens.with_corner_radius(theme.radius.md * theme.radius_scale.clamp(0.5, 1.4))
+        }
+        GlassKind::Modal => tokens,
+    }
+}
+
+/// Progresso 0..1 (ease-out) de um popup que acabou de abrir. O `animate_bool` do egui não anima
+/// na primeira aparição, então o início é marcado aqui: se o `id` não foi visto no quadro
+/// anterior, a animação recomeça. Pede repaint enquanto anima.
+fn glass_open_progress(ctx: &Context, id: egui::Id, secs: f32) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let frame = ctx.cumulative_frame_nr();
+    let (start, last) = ctx
+        .data(|d| d.get_temp::<(f64, u64)>(id))
+        .unwrap_or((now, frame));
+    let start = if frame > last + 1 { now } else { start };
+    ctx.data_mut(|d| d.insert_temp(id, (start, frame)));
+    let t = ((now - start) as f32 / secs.max(0.01)).clamp(0.0, 1.0);
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    crate::native_ui::motion::ease_out_cubic(t)
+}
+
+/// Shapes do vidro em `rect`: usa o desfoque real do provedor `blur-wgpu` quando o tema o permite
+/// e há provedor instalado (como `GlassCard`/`GlassPanel`); cai no vidro puro-egui senão.
+/// `overlay` deixa o conteúdo vivo atrás aparecer (popovers); modais passam `false`.
+/// Pinte em um slot reservado com `ui.painter().add(Shape::Noop)` antes do conteúdo.
+pub fn glass_shapes_ui(
+    ui: &Ui,
+    rect: Rect,
+    tokens: &GlassSurfaceTokens,
+    overlay: bool,
+    presence: f32,
+) -> Vec<Shape> {
+    let theme = ui.ctx().prism_theme();
+    if theme.real_blur_enabled && theme.surface_style.uses_backdrop() && tokens.blur_radius > 0.1 {
+        if let Some(provider) = egui_prismglass::blur_provider(ui.ctx()) {
+            let mut req =
+                egui_prismglass::BackdropRequest::from_tokens_with_mode(rect, tokens, theme.mode)
+                    .with_translucent_overlay(overlay);
+            req.presence = presence.clamp(0.0, 1.0);
+            let id = ui.make_persistent_id((
+                "prismcast_glass_surface",
+                rect.min.x as i32,
+                rect.min.y as i32,
+            ));
+            if let Some(shapes) = provider.render_glass_surface(ui, id, &req) {
+                return shapes;
+            }
+        }
+    }
+    egui_prismglass::glass_surface_shapes_with_ctx(ui.ctx(), rect, tokens)
+}
+
+/// Desenha `add` dentro de uma moldura de vidro flutuante (fundo pintado atrás do conteúdo).
+pub fn glass_frame_show<R>(
+    ui: &mut Ui,
+    kind: GlassKind,
+    margin: egui::Margin,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let theme = ui.ctx().prism_theme();
+    let tokens = glass_tokens(&theme, kind);
+    let fade = match kind {
+        GlassKind::Popup => glass_open_progress(
+            ui.ctx(),
+            ui.scope_id().with("prismcast_glass_fade"),
+            crate::native_ui::motion::POPUP_FADE_SECS,
+        ),
+        GlassKind::Modal => 1.0,
+    };
+    if fade < 1.0 {
+        ui.set_opacity(fade);
+    }
+    let bg = ui.painter().add(Shape::Noop);
+    let inner = egui::Frame::NONE.inner_margin(margin).show(ui, add);
+    let shapes = glass_shapes_ui(
+        ui,
+        inner.response.rect,
+        &tokens,
+        kind == GlassKind::Popup,
+        fade,
+    );
+    ui.painter().set(bg, Shape::Vec(shapes));
+    inner
+}
+
+/// Estilo dos itens dentro de um popup de vidro: padding 8×6, hover/pressão na cor de destaque.
+fn glass_menu_item_style(ui: &mut Ui, theme: &PrismTheme) {
+    let accent = theme.palette.accent;
+    let radius = corner_u8(theme.radius.sm * theme.radius_scale.clamp(0.5, 1.4));
+    let spacing = ui.spacing_mut();
+    spacing.button_padding = vec2(8.0, 6.0);
+    spacing.item_spacing = vec2(8.0, 2.0);
+    let w = &mut ui.visuals_mut().widgets;
+    for (state, alpha) in [
+        (&mut w.hovered, 40u8),
+        (&mut w.active, 70u8),
+        (&mut w.open, 40u8),
+    ] {
+        state.weak_bg_fill = with_alpha(accent, alpha);
+        state.bg_fill = with_alpha(accent, alpha);
+        state.bg_stroke = Stroke::NONE;
+        state.corner_radius = radius;
+    }
+    w.inactive.corner_radius = radius;
+}
+
+/// Conteúdo de um popup de vidro: estilo dos itens + moldura de vidro.
+fn glass_popup_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let theme = ui.ctx().prism_theme();
+    glass_menu_item_style(ui, &theme);
+    let margin = ui.style().spacing.menu_margin;
+    glass_frame_show(ui, GlassKind::Popup, margin, add).inner
+}
+
+/// Mostra um `egui::Popup` já configurado (âncora, alinhamento, `close_behavior`…) em vidro.
+pub fn glass_popup_show<R>(
+    popup: egui::Popup<'_>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    popup
+        .frame(egui::Frame::NONE)
+        .show(|ui| glass_popup_body(ui, add))
+}
+
+/// Equivalente em vidro de `egui::Popup::menu(&anchor).show(..)`: abre ao clicar em `anchor`.
+pub fn show_glass_popup<R>(
+    anchor: &Response,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    glass_popup_show(egui::Popup::menu(anchor), add)
+}
+
+/// Equivalente em vidro de `Response::context_menu`: abre no clique secundário.
+pub fn glass_context_menu<R>(
+    anchor: &Response,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    glass_popup_show(egui::Popup::context_menu(anchor), add)
+}
+
+/// Equivalente em vidro de `ui.menu_button(label, ..)`, com ícone opcional no gatilho. Dentro de
+/// outro menu vira submenu do egui (cujo frame fica com o estilo global translúcido).
+pub fn glass_menu_button<R>(
+    ui: &mut Ui,
+    label: &str,
+    icon: Option<Icon>,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    use egui::containers::menu::{is_in_menu, MenuConfig};
+    if is_in_menu(ui) {
+        return ui.menu_button(label, add_contents);
+    }
+    let response = match icon {
+        Some(ic) => button(ui, label, BtnOpts::new(Btn::Ghost).icon(ic)),
+        None => ui.add(egui::Button::new(label)),
+    };
+    let found = MenuConfig::find(ui);
+    let config = MenuConfig::new()
+        .close_behavior(found.close_behavior)
+        .style(found.style.clone())
+        .submenu_gap(found.submenu_gap);
+    let popup = egui::Popup::menu(&response)
+        .close_behavior(config.close_behavior)
+        .style(config.style.clone())
+        .info(
+            egui::UiStackInfo::new(egui::UiKind::Menu)
+                .with_tag_value(MenuConfig::MENU_CONFIG_TAG, config),
+        );
+    let inner = glass_popup_show(popup, add_contents).map(|r| r.inner);
+    egui::InnerResponse::new(inner, response)
+}
+
+// ------------------------------------------------------------------ Itens de menu
+
+/// Item de menu/popup: ícone, rótulo, atalho alinhado à direita e indicador (check ou interruptor).
+#[derive(Debug, Clone, Copy)]
+pub struct MenuItem<'a> {
+    label: &'a str,
+    icon: Option<Icon>,
+    shortcut: Option<&'a str>,
+    check: Option<bool>,
+    switch: Option<bool>,
+    enabled: bool,
+    danger: bool,
+}
+
+impl<'a> MenuItem<'a> {
+    pub fn new(label: &'a str) -> Self {
+        Self {
+            label,
+            icon: None,
+            shortcut: None,
+            check: None,
+            switch: None,
+            enabled: true,
+            danger: false,
+        }
+    }
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+    /// Atalho de teclado mostrado à direita (`"Ctrl Z"`).
+    pub fn shortcut(mut self, shortcut: &'a str) -> Self {
+        self.shortcut = Some(shortcut);
+        self
+    }
+    /// Marca de seleção (check vetorial) à direita quando `on`; reserva o espaço quando desligado.
+    pub fn check(mut self, on: bool) -> Self {
+        self.check = Some(on);
+        self
+    }
+    /// Interruptor ligado/desligado à direita.
+    pub fn switch(mut self, on: bool) -> Self {
+        self.switch = Some(on);
+        self
+    }
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    /// Ação destrutiva (texto vermelho).
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+}
+
+/// Desenha um item de menu com hover visível, padding 8×6 e anel de foco do teclado na cor de
+/// destaque. Devolve a `Response` (use `.clicked()`).
+pub fn menu_item(ui: &mut Ui, item: MenuItem<'_>) -> Response {
+    let theme = ui.ctx().prism_theme();
+    let enabled = item.enabled && ui.is_enabled();
+    let ink = if item.danger {
+        theme.palette.danger
+    } else {
+        theme.palette.text_primary
+    };
+    let label_g = ui.painter().layout_no_wrap(
+        item.label.to_owned(),
+        font(ui, 13.0, FontWeight::Regular),
+        ink,
+    );
+    let shortcut_g = item.shortcut.map(|s| {
+        ui.painter().layout_no_wrap(
+            s.to_owned(),
+            font(ui, 11.0, FontWeight::Regular),
+            theme.palette.text_muted,
+        )
+    });
+    let pad = vec2(8.0, 6.0);
+    let icon_sz = 15.0;
+    let gap = 8.0;
+    let switch_size = vec2(26.0, 14.0);
+    let trailing_w = match (item.switch, item.check) {
+        (Some(_), _) => switch_size.x,
+        (None, Some(_)) => icon_sz,
+        _ => 0.0,
+    };
+    let mut w = pad.x * 2.0 + label_g.size().x;
+    if item.icon.is_some() {
+        w += icon_sz + gap;
+    }
+    if let Some(g) = &shortcut_g {
+        w += 24.0 + g.size().x;
+    }
+    if trailing_w > 0.0 {
+        w += gap + trailing_w;
+    }
+    let h = (label_g.size().y + pad.y * 2.0).max(28.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), sense);
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled, item.label.to_owned())
+    });
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let focused = enabled && resp.has_focus() && !resp.hovered();
+    let accent = theme.palette.accent;
+    let radius = corner_u8(theme.radius.sm * theme.radius_scale.clamp(0.5, 1.4));
+    let alpha_mul = if enabled { 1.0 } else { 0.4 };
+    let cy = rect.center().y;
+    let switch_t = item.switch.map(|on| {
+        ui.ctx()
+            .animate_bool_with_time(resp.id.with("menu_switch"), on, 0.12)
+    });
+    let painter = ui.painter();
+    if pressed {
+        painter.rect_filled(rect, radius, with_alpha(accent, 70));
+    } else if enabled && (resp.hovered() || focused) {
+        painter.rect_filled(rect, radius, with_alpha(accent, 40));
+    }
+    if focused {
+        painter.rect_stroke(rect, radius, Stroke::new(1.5, accent), StrokeKind::Inside);
+    }
+    let mut x = rect.left() + pad.x;
+    if let Some(ic) = item.icon {
+        let ir = Rect::from_center_size(pos2(x + icon_sz * 0.5, cy), Vec2::splat(icon_sz));
+        let ic_color = if item.danger {
+            theme.palette.danger
+        } else {
+            theme.palette.text_secondary
+        };
+        paint_icon(painter, ir, ic, ic_color.gamma_multiply(alpha_mul));
+        x += icon_sz + gap;
+    }
+    painter.galley_with_override_text_color(
+        pos2(x, cy - label_g.size().y * 0.5),
+        label_g,
+        ink.gamma_multiply(alpha_mul),
+    );
+    let mut right = rect.right() - pad.x;
+    if let Some(t) = switch_t {
+        let track = Rect::from_min_size(
+            pos2(right - switch_size.x, cy - switch_size.y * 0.5),
+            switch_size,
+        );
+        let col = mix(theme.neutrals.border_strong, accent, t).gamma_multiply(alpha_mul);
+        painter.rect_filled(track, switch_size.y * 0.5, col);
+        let knob_r = switch_size.y * 0.5 - 2.0;
+        let kx = track.left() + switch_size.y * 0.5 + t * (switch_size.x - switch_size.y);
+        painter.circle_filled(
+            pos2(kx, cy),
+            knob_r,
+            Color32::WHITE.gamma_multiply(alpha_mul),
+        );
+        right = track.left() - gap;
+    } else if let Some(on) = item.check {
+        if on {
+            let cr = Rect::from_center_size(pos2(right - icon_sz * 0.5, cy), Vec2::splat(icon_sz));
+            paint_icon(painter, cr, Icon::Check, accent.gamma_multiply(alpha_mul));
+        }
+        right -= icon_sz + gap;
+    }
+    if let Some(g) = shortcut_g {
+        painter.galley_with_override_text_color(
+            pos2(right - g.size().x, cy - g.size().y * 0.5),
+            g,
+            theme.palette.text_muted.gamma_multiply(alpha_mul),
+        );
+    }
+    resp
+}
+
+/// Divisor entre grupos de itens de um menu.
+pub fn menu_separator(ui: &mut Ui) {
+    let theme = ui.ctx().prism_theme();
+    let w = if ui.is_sizing_pass() {
+        0.0
+    } else {
+        ui.available_width()
+    };
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 9.0), Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(1.0, hairline_color(&theme)),
+    );
+}
+
+// ------------------------------------------------------------------ Combo em vidro
+
+/// `egui::ComboBox` com popup em vidro. Mesma API usada pelo estúdio
+/// (`from_id_salt`, `selected_text`, `width`, `show_ui`).
+pub struct GlassCombo {
+    id_salt: egui::Id,
+    selected_text: egui::WidgetText,
+    width: Option<f32>,
+    height: Option<f32>,
+}
+
+impl GlassCombo {
+    pub fn from_id_salt(id_salt: impl std::hash::Hash + std::fmt::Debug) -> Self {
+        Self {
+            id_salt: egui::Id::NULL.with(id_salt),
+            selected_text: egui::WidgetText::default(),
+            width: None,
+            height: None,
+        }
+    }
+    pub fn selected_text(mut self, text: impl Into<egui::WidgetText>) -> Self {
+        self.selected_text = text.into();
+        self
+    }
+    /// Largura mínima do botão e do menu.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+    /// Altura máxima da lista antes de rolar.
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    pub fn show_ui<R>(
+        self,
+        ui: &mut Ui,
+        add_contents: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::InnerResponse<Option<R>> {
+        let theme = ui.ctx().prism_theme();
+        let id = ui.make_persistent_id(self.id_salt);
+        let popup_id = id.with("popup");
+        let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+
+        let galley = self.selected_text.into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Button,
+        );
+        let pad = ui.spacing().button_padding;
+        let arrow = ui.spacing().icon_width.max(14.0);
+        let content_w = pad.x * 2.0 + galley.size().x + 6.0 + arrow;
+        let w = self
+            .width
+            .unwrap_or(ui.spacing().combo_width)
+            .max(content_w);
+        let h = (galley.size().y + pad.y * 2.0).max(ui.spacing().interact_size.y);
+        let (_, rect) = ui.allocate_space(vec2(w, h));
+        let resp = ui.interact(rect, id, Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::new(egui::Role::ComboBox));
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if ui.is_rect_visible(rect) {
+            let v = if open {
+                ui.visuals().widgets.open
+            } else {
+                *ui.style().interact(&resp)
+            };
+            let painter = ui.painter();
+            painter.rect_filled(rect, v.corner_radius, v.weak_bg_fill);
+            painter.rect_stroke(rect, v.corner_radius, v.bg_stroke, StrokeKind::Inside);
+            painter.galley(
+                pos2(rect.left() + pad.x, rect.center().y - galley.size().y * 0.5),
+                galley,
+                theme.palette.text_primary,
+            );
+            let ar = Rect::from_center_size(
+                pos2(rect.right() - pad.x - arrow * 0.5, rect.center().y),
+                Vec2::splat(arrow),
+            );
+            paint_icon(painter, ar, Icon::ChevronDown, theme.palette.text_secondary);
+            if resp.has_focus() && !resp.hovered() {
+                painter.rect_stroke(
+                    rect,
+                    v.corner_radius,
+                    Stroke::new(1.5, theme.palette.accent),
+                    StrokeKind::Outside,
+                );
+            }
+        }
+
+        let max_h = self.height.unwrap_or(ui.spacing().combo_height);
+        let inner = glass_popup_show(
+            egui::Popup::menu(&resp)
+                .id(popup_id)
+                .width(rect.width())
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClick),
+            |ui| {
+                ui.set_min_width(ui.available_width());
+                egui::ScrollArea::vertical()
+                    .max_height(max_h)
+                    .show(ui, |ui| {
+                        // Evita quebra de linha precoce em botões estreitos: o menu cresce.
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        add_contents(ui)
+                    })
+                    .inner
+            },
+        )
+        .map(|r| r.inner);
+        egui::InnerResponse::new(inner, resp)
+    }
+}
+
+// ------------------------------------------------------------------ Modais em vidro
+
+/// Moldura (só margem, sem preenchimento) para `egui::Window` em vidro. Combine com
+/// [`glass_window_bg`] na primeira linha do conteúdo da janela, que pinta o vidro.
+pub fn glass_modal_frame() -> egui::Frame {
+    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 12))
+}
+
+/// Pinta o vidro da janela atrás de todo o conteúdo (inclusive da barra de título). Chame como
+/// primeira instrução do closure de `egui::Window::show` quando a janela usa
+/// [`glass_modal_frame`]. Usa o retângulo da janela no quadro anterior (o primeiro quadro, de
+/// medição, é invisível), com desfoque real quando ativo.
+pub fn glass_window_bg(ui: &Ui) {
+    let Some(rect) = ui.ctx().memory(|m| m.area_rect(ui.layer_id().id)) else {
+        return;
+    };
+    let theme = ui.ctx().prism_theme();
+    let tokens = glass_tokens(&theme, GlassKind::Modal);
+    let shapes = glass_shapes_ui(ui, rect, &tokens, false, 1.0);
+    // Painter da camada inteira: o `ui.painter()` é recortado à área de conteúdo (sem a margem).
+    let painter = ui.ctx().layer_painter(ui.layer_id());
+    // O frame da janela reserva a 1ª shape da camada (`Shape::Noop`): pintar nesse slot deixa o
+    // vidro atrás da barra de título. Se o slot não for esse, anexa (fica por cima do título).
+    let mut first_is_noop = None;
+    painter.for_each_shape(|c| {
+        if first_is_noop.is_none() {
+            first_is_noop = Some(matches!(c.shape, Shape::Noop));
+        }
+    });
+    if first_is_noop == Some(true) {
+        painter.set(egui::layers::ShapeIdx(0), Shape::Vec(shapes));
+    } else {
+        painter.extend(shapes);
+    }
+}
+
+/// Scrim escurecido atrás de um modal (fade de entrada). Fica abaixo das janelas
+/// (`Order::Background`) e bloqueia cliques no estúdio. Devolve `true` se o scrim foi clicado.
+/// Chame todo quadro em que o modal estiver aberto, antes de `Window::show`.
+pub fn glass_modal_scrim(ctx: &Context, salt: &str) -> bool {
+    let theme = ctx.prism_theme();
+    let id = egui::Id::NULL.with(("prismcast_modal_scrim", salt));
+    let fade = glass_open_progress(
+        ctx,
+        id.with("fade"),
+        crate::native_ui::motion::POPUP_FADE_SECS,
+    );
+    let screen = ctx.content_rect();
+    let mut clicked = false;
+    egui::Area::new(id)
+        .fixed_pos(screen.min)
+        .order(egui::Order::Background)
+        .show(ctx, |ui| {
+            let (_, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            let scrim = match theme.mode {
+                ThemeMode::Dark => Color32::from_black_alpha(150),
+                ThemeMode::Light => Color32::from_rgba_unmultiplied(15, 18, 26, 90),
+            };
+            ui.painter()
+                .rect_filled(screen, 0.0, scrim.gamma_multiply(fade));
+            clicked = resp.clicked();
+        });
+    clicked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1551,6 +2293,38 @@ mod tests {
     }
 
     #[test]
+    fn selection_color_avoids_tally_red() {
+        let sel = |preset, accent| {
+            let t = build_prism_theme(&UiAppearanceSettings {
+                preset,
+                accent,
+                ..Default::default()
+            });
+            (selection_color(&t), t.palette.accent)
+        };
+        for preset in [
+            UiThemePreset::PrismGlassDark,
+            UiThemePreset::PrismGlassLight,
+        ] {
+            // Ruby é quase o vermelho tally: troca por neutro.
+            let (c, accent) = sel(preset, UiAccent::Ruby);
+            assert_ne!(c, accent, "{preset:?}");
+            assert!(!accent_is_tally_like(c), "{preset:?}");
+            // Magenta (~322°), Signal (teal) e Cobalt (azul) mantêm o destaque.
+            for a in [UiAccent::Magenta, UiAccent::Signal, UiAccent::Cobalt] {
+                let (c, accent) = sel(preset, a);
+                assert_eq!(c, accent, "{preset:?} {a:?}");
+            }
+        }
+        let (dark, _) = sel(UiThemePreset::PrismGlassDark, UiAccent::Ruby);
+        let (light, _) = sel(UiThemePreset::PrismGlassLight, UiAccent::Ruby);
+        assert!(dark.r() > 200, "no escuro o neutro é claro");
+        assert!(light.r() < 80, "no claro o neutro é grafite");
+        assert!(accent_is_tally_like(TALLY));
+        assert!(!accent_is_tally_like(Color32::from_rgb(76, 82, 98)));
+    }
+
+    #[test]
     fn accents_apply_to_every_preset() {
         for preset in UiThemePreset::ALL {
             for accent in UiAccent::ALL {
@@ -1588,6 +2362,72 @@ mod tests {
         assert_eq!(read_back.name, "Prism Carbon");
         assert!(egui_prismglass::fonts_installed(&ctx));
         assert!((read_back.radius_scale - 1.1).abs() < 1e-4);
+    }
+
+    /// Popups, combos, itens de menu e janelas em vidro desenham sem panicar em todos os presets,
+    /// e o estilo global deixa o `window_fill` translúcido (rede de segurança).
+    #[test]
+    fn glass_popups_menus_and_windows_render() {
+        for preset in [
+            UiThemePreset::PrismCarbon,
+            UiThemePreset::PrismGlassDark,
+            UiThemePreset::PrismGlassLight,
+            UiThemePreset::MinimalDark,
+        ] {
+            let ctx = Context::default();
+            let appearance = UiAppearanceSettings {
+                preset,
+                ..Default::default()
+            };
+            apply_prismcast_theme(&ctx, &appearance);
+            if preset != UiThemePreset::MinimalDark {
+                assert!(
+                    ctx.global_style().visuals.window_fill.a() < 255,
+                    "{preset:?}"
+                );
+            }
+            let mut selected = 1usize;
+            let mut combo_popup = None;
+            for frame in 0..4 {
+                if frame == 1 {
+                    if let Some(id) = combo_popup {
+                        egui::Popup::open_id(&ctx, id);
+                    }
+                }
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let combo = GlassCombo::from_id_salt("teste_combo")
+                        .selected_text("Opção")
+                        .width(120.0)
+                        .show_ui(ui, |ui| {
+                            for i in 0..3 {
+                                ui.selectable_value(&mut selected, i, format!("Item {i}"));
+                            }
+                        });
+                    combo_popup = Some(combo.response.id.with("popup"));
+                    menu_item(
+                        ui,
+                        MenuItem::new("Painel")
+                            .icon(Icon::Layers)
+                            .shortcut("Ctrl P")
+                            .switch(true),
+                    );
+                    menu_item(ui, MenuItem::new("Marcado").check(true).enabled(false));
+                    menu_separator(ui);
+                    glass_menu_button(ui, "Menu", Some(Icon::Plus), |ui| {
+                        menu_item(ui, MenuItem::new("Dentro"));
+                    });
+                    glass_modal_scrim(ui.ctx(), "teste");
+                    egui::Window::new("teste_janela")
+                        .frame(glass_modal_frame())
+                        .show(ui.ctx(), |ui| {
+                            glass_window_bg(ui);
+                            ui.label("Conteúdo");
+                        });
+                });
+                assert!(!out.shapes.is_empty());
+                out.textures_delta.clear();
+            }
+        }
     }
 
     #[test]

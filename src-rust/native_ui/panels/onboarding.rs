@@ -524,9 +524,12 @@ pub(crate) fn show_onboarding(app: &mut PrismCastNativeApp, ctx: &Context) {
             let card = ui.min_rect().expand(24.0);
             ui.painter().set(
                 bg,
-                egui::Shape::Vec(egui_prismglass::glass_surface_shapes(
+                egui::Shape::Vec(theme::glass_shapes_ui(
+                    ui,
                     card,
                     &prism.surface(GlassElevation::Floating),
+                    false,
+                    1.0,
                 )),
             );
         });

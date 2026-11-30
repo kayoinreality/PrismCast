@@ -6,6 +6,7 @@
 //! - Selecionar uma janela inicia a captura nativa em Rust imediatamente sem popup do SO.
 
 use crate::capture::{self, NativeSourceEntry};
+use crate::native_ui::i18n::tr;
 use crate::native_ui::theme;
 use crate::native_ui::theme::RichTextWeight;
 use crate::protocol::SourceKind;
@@ -191,9 +192,9 @@ impl SourcePickerModal {
                 // Cabeçalho do modal
                 ui.horizontal(|ui| {
                     let title = if self.active_tab == SourceKind::Screen {
-                        "Escolha a tela"
+                        tr("Escolha a tela")
                     } else {
-                        "Escolha a janela"
+                        tr("Escolha a janela")
                     };
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
@@ -204,21 +205,21 @@ impl SourcePickerModal {
                                     .color(prism.palette.text_primary),
                             );
                             ui.add(
-                                GlassBadge::new("Captura Nativa Rust")
+                                GlassBadge::new(tr("Captura Nativa Rust"))
                                     .variant(BadgeVariant::Accent)
                                     .dot(true),
                             );
                         });
                         ui.label(
-                            RichText::new(
+                            RichText::new(tr(
                                 "Sem popup de navegador, sem barra de compartilhamento e sem tirar foco do estúdio.",
-                            )
+                            ))
                             .size(12.0)
                             .color(prism.palette.text_secondary),
                         );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::icon_button_ex(ui, crate::native_ui::icons::Icon::Close, "Fechar (Esc)", false, 30.0).clicked()
+                        if theme::icon_button_ex(ui, crate::native_ui::icons::Icon::Close, tr("Fechar (Esc)"), false, 30.0).clicked()
                         {
                             close_now = true;
                         }
@@ -242,7 +243,7 @@ impl SourcePickerModal {
 
                     if ui
                         .add(
-                            GlassButton::secondary(format!("Telas ({screen_count})"))
+                            GlassButton::secondary(format!("{} ({screen_count})", tr("Telas")))
                                 .selected(self.active_tab == SourceKind::Screen)
                                 .pill(true)
                                 .min_size(Vec2::new(0.0, 30.0)),
@@ -253,7 +254,7 @@ impl SourcePickerModal {
                     }
                     if ui
                         .add(
-                            GlassButton::secondary(format!("Janelas ({window_count})"))
+                            GlassButton::secondary(format!("{} ({window_count})", tr("Janelas")))
                                 .selected(self.active_tab == SourceKind::Window)
                                 .pill(true)
                                 .min_size(Vec2::new(0.0, 30.0)),
@@ -267,14 +268,14 @@ impl SourcePickerModal {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.search)
                             .desired_width(230.0)
-                            .hint_text("Filtrar por nome…"),
+                            .hint_text(tr("Filtrar por nome…")),
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let lbl = if self.loading {
-                            "Atualizando…"
+                            tr("Atualizando…")
                         } else {
-                            "Atualizar prévias"
+                            tr("Atualizar prévias")
                         };
                         if theme::button(
                             ui,
@@ -311,9 +312,9 @@ impl SourcePickerModal {
                                 ui.spinner();
                                 ui.add_space(8.0);
                                 ui.label(
-                                    RichText::new(
+                                    RichText::new(tr(
                                         "Capturando miniaturas nativas das telas e janelas…",
-                                    )
+                                    ))
                                     .color(prism.palette.text_secondary),
                                 );
                             });
@@ -324,16 +325,16 @@ impl SourcePickerModal {
                             ui.add_space(56.0);
                             ui.vertical_centered(|ui| {
                                 ui.label(
-                                    RichText::new("Nenhuma fonte encontrada nesta aba.")
+                                    RichText::new(tr("Nenhuma fonte encontrada nesta aba."))
                                         .size(14.5)
                                         .semibold()
                                         .color(prism.palette.text_primary),
                                 );
                                 ui.add_space(4.0);
                                 ui.label(
-                                    RichText::new(
+                                    RichText::new(tr(
                                         "Abra o jogo ou programa que deseja capturar e clique em Atualizar prévias.",
-                                    )
+                                    ))
                                     .size(12.0)
                                     .color(prism.palette.text_secondary),
                                 );
@@ -438,7 +439,7 @@ impl SourcePickerModal {
                                         let tag = if entry.source.kind == SourceKind::Screen {
                                             "MONITOR"
                                         } else {
-                                            "JANELA"
+                                            tr("JANELA")
                                         };
                                         p.text(
                                             thumb_rect.center(),
@@ -531,7 +532,7 @@ impl SourcePickerModal {
                 // Rodapé do modal
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Duplo clique seleciona e inicia a captura na hora.")
+                        RichText::new(tr("Duplo clique seleciona e inicia a captura na hora."))
                             .size(11.5)
                             .color(prism.palette.text_muted),
                     );
@@ -542,9 +543,9 @@ impl SourcePickerModal {
                             .and_then(|id| self.entries.iter().find(|e| e.source.id == id));
 
                         let confirm_label = if self.active_tab == SourceKind::Screen {
-                            "Usar esta tela"
+                            tr("Usar esta tela")
                         } else {
-                            "Usar esta janela"
+                            tr("Usar esta janela")
                         };
                         let confirm_resp = theme::tally_button_ex(
                             ui,
@@ -565,7 +566,7 @@ impl SourcePickerModal {
                         }
                         if ui
                             .add(
-                                GlassButton::ghost("Cancelar")
+                                GlassButton::ghost(tr("Cancelar"))
                                     .pill(true)
                                     .min_size(Vec2::new(82.0, 32.0)),
                             )

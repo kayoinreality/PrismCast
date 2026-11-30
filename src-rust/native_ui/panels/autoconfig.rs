@@ -186,13 +186,16 @@ pub(crate) fn show_autoconfig_wizard(app: &mut PrismCastNativeApp, ctx: &Context
     let mut open = app.autoconfig_ui.open;
     let mut action = WizardAction::None;
 
+    theme::glass_modal_scrim(ctx, "autoconfig");
     egui::Window::new(tr("Assistente de configuração"))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .fixed_size(Vec2::new(620.0, 0.0))
+        .frame(theme::glass_modal_frame())
         .show(ctx, |ui| {
+            theme::glass_window_bg(ui);
             let step = app.autoconfig_ui.step;
             muted(
                 ui,
@@ -337,7 +340,7 @@ fn destination_step(app: &mut PrismCastNativeApp, ui: &mut Ui, action: &mut Wiza
         .and_then(|id| destinations.iter().find(|d| &d.0 == id))
         .map(|d| d.1.clone())
         .unwrap_or_else(|| tr("Selecione…").to_string());
-    egui::ComboBox::from_id_salt("autoconfig_destination")
+    theme::GlassCombo::from_id_salt("autoconfig_destination")
         .selected_text(selected_name)
         .width(320.0)
         .show_ui(ui, |ui| {
