@@ -251,6 +251,8 @@ impl PrismCastNativeApp {
         rt: tokio::runtime::Handle,
     ) -> Self {
         let mut settings = engine.store.snapshot();
+        // O idioma precisa valer já aqui: os nomes padrão da cena inicial passam por `tr`.
+        crate::native_ui::i18n::set_language(settings.ui_appearance.language);
         ensure_default_scene(&mut settings);
         let _ = engine
             .store
@@ -494,7 +496,13 @@ impl PrismCastNativeApp {
             errors::FriendlyAction::OpenDestinations => self.active_tab = NavTab::Destinations,
             errors::FriendlyAction::OpenFolder(path) => {
                 if let Err(e) = open::that(&path) {
-                    self.notify(format!("Não foi possível abrir a pasta: {e}"), true);
+                    self.notify(
+                        crate::native_ui::i18n::pick(
+                            format!("Não foi possível abrir a pasta: {e}"),
+                            format!("Could not open the folder: {e}"),
+                        ),
+                        true,
+                    );
                 }
             }
             errors::FriendlyAction::Retry => {}
@@ -626,6 +634,10 @@ impl PrismCastNativeApp {
                 self.prism_theme.real_blur_enabled = false;
                 ctx.set_prism_theme(self.prism_theme.clone());
             }
+            // O título da janela acompanha o idioma escolhido em tempo de execução.
+            ctx.send_viewport_cmd(ViewportCommand::Title(window_title(
+                self.settings.ui_appearance.language,
+            )));
             self.applied_appearance = Some(self.settings.ui_appearance.clone());
         }
     }
@@ -1285,7 +1297,7 @@ impl PrismCastNativeApp {
                 let err = res
                     .get("error")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("Buffer de replay ainda vazio.");
+                    .unwrap_or(tr("Buffer de replay ainda vazio."));
                 let _ = tx.send(BgUiMsg::Toast {
                     message: err.to_string(),
                     is_error: true,
@@ -1426,7 +1438,7 @@ impl PrismCastNativeApp {
                 },
             ),
             SourceType::BrowserSource => (
-                "Widget HTML".to_string(),
+                tr("Widget HTML").to_string(),
                 SourceSettings {
                     url: Some("https://".to_string()),
                     width: Some(1920),
@@ -1494,7 +1506,7 @@ impl PrismCastNativeApp {
                 let fname = path
                     .file_name()
                     .and_then(|s| s.to_str())
-                    .unwrap_or("Imagem")
+                    .unwrap_or(tr("Imagem"))
                     .to_string();
                 (
                     fname,
@@ -1528,7 +1540,7 @@ impl PrismCastNativeApp {
                 let fname = path
                     .file_name()
                     .and_then(|s| s.to_str())
-                    .unwrap_or("Mídia")
+                    .unwrap_or(tr("Mídia"))
                     .to_string();
                 let path_str = path.to_string_lossy().to_string();
                 let ch_id = ensure_media_audio_channel(&mut self.settings, &fname);
@@ -2076,7 +2088,7 @@ impl PrismCastNativeApp {
             .unwrap_or_else(|| std::path::PathBuf::from("."));
         std::thread::spawn(move || {
             let result = image::RgbaImage::from_raw(snap.width, snap.height, snap.rgba)
-                .ok_or_else(|| "Frame do programa inválido.".to_string())
+                .ok_or_else(|| tr("Frame do programa inválido.").to_string())
                 .and_then(|img| {
                     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                     let path = dir.join(format!("PrismCast-{}.png", now_ms()));
@@ -2629,7 +2641,7 @@ fn ensure_default_scene(settings: &mut AppSettings) {
         let default_screen = SceneItem {
             id: "item-screen-primary".to_string(),
             source_id: "src-screen-primary".to_string(),
-            name: "Tela principal".to_string(),
+            name: tr("Tela principal").to_string(),
             source_type: SourceType::ScreenCapture,
             visible: true,
             locked: false,
@@ -2757,12 +2769,18 @@ fn load_app_icon() -> Option<egui::IconData> {
     })
 }
 
-fn build_main_viewport() -> egui::ViewportBuilder {
+/// Título da janela principal no idioma da interface (sem depender do idioma global ainda não aplicado).
+fn window_title(lang: crate::protocol::UiLanguage) -> String {
+    let suffix = match lang {
+        crate::protocol::UiLanguage::PtBr => "Nativo em Rust",
+        crate::protocol::UiLanguage::En => "Native in Rust",
+    };
+    format!("PrismCast Studio v{} — {suffix}", env!("CARGO_PKG_VERSION"))
+}
+
+fn build_main_viewport(lang: crate::protocol::UiLanguage) -> egui::ViewportBuilder {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title(format!(
-            "PrismCast Studio v{} — Nativo em Rust",
-            env!("CARGO_PKG_VERSION")
-        ))
+        .with_title(window_title(lang))
         .with_inner_size(Vec2::new(1380.0, 860.0))
         .with_min_inner_size(Vec2::new(1024.0, 680.0));
 
@@ -2913,16 +2931,17 @@ pub fn run_native_app(engine: Arc<AppEngine>, rt: tokio::runtime::Handle) -> Res
             ),
         );
 
+        let startup_lang = engine.store.snapshot().ui_appearance.language;
         let options = match attempt {
             StartupRenderAttempt::Wgpu(backends) => eframe::NativeOptions {
-                viewport: build_main_viewport(),
+                viewport: build_main_viewport(startup_lang),
                 renderer: eframe::Renderer::Wgpu,
                 wgpu_options: build_wgpu_configuration(backends),
                 run_and_return: true,
                 ..Default::default()
             },
             StartupRenderAttempt::Glow => eframe::NativeOptions {
-                viewport: build_main_viewport(),
+                viewport: build_main_viewport(startup_lang),
                 renderer: eframe::Renderer::Glow,
                 run_and_return: true,
                 ..Default::default()
@@ -2990,18 +3009,18 @@ pub fn transition_label(t: TransitionType) -> &'static str {
 
 pub fn source_type_badge(t: SourceType) -> &'static str {
     match t {
-        SourceType::ScreenCapture => "TELA",
-        SourceType::WindowCapture => "JANELA",
+        SourceType::ScreenCapture => tr("TELA"),
+        SourceType::WindowCapture => tr("JANELA"),
         SourceType::CameraInput => "CAM",
         SourceType::BrowserSource => "HTML",
         SourceType::ImageSource => "IMG",
-        SourceType::ColorSource => "COR",
+        SourceType::ColorSource => tr("COR"),
         SourceType::TextSource => "TXT",
         SourceType::AudioInput => "MIC",
         SourceType::AudioOutput => "AUD",
-        SourceType::MediaSource => "MÍDIA",
+        SourceType::MediaSource => tr("MÍDIA"),
         SourceType::ImageSlideshow => "SLIDES",
-        SourceType::SceneSource => "CENA",
+        SourceType::SceneSource => tr("CENA"),
         SourceType::NdiSource => "NDI",
         SourceType::PluginSource => "PLUGIN",
     }
@@ -3013,7 +3032,7 @@ pub fn ensure_media_audio_channel(settings: &mut AppSettings, item_name: &str) -
     settings.audio_mixer.channels.push(AudioChannel {
         id: ch_id.clone(),
         kind: AudioChannelKind::Media,
-        name: format!("Áudio · {item_name}"),
+        name: format!("{} · {item_name}", tr("Áudio")),
         filters: AudioFilters::default_for(AudioChannelKind::Media),
         ..Default::default()
     });
@@ -3033,7 +3052,7 @@ pub fn ensure_window_audio_channel(settings: &mut AppSettings, item_name: &str) 
     settings.audio_mixer.channels.push(AudioChannel {
         id: ch_id.clone(),
         kind: AudioChannelKind::App,
-        name: format!("Áudio · {item_name}"),
+        name: format!("{} · {item_name}", tr("Áudio")),
         app_exe: Some(item_name.to_string()),
         filters: AudioFilters::default_for(AudioChannelKind::App),
         ..Default::default()

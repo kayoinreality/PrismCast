@@ -9,6 +9,7 @@
 
 use crate::capture::CaptureStatus;
 use crate::compositor::{capture_key_for_item, CANVAS_H, CANVAS_V};
+use crate::native_ui::i18n::tr;
 use crate::native_ui::theme;
 use crate::native_ui::theme::RichTextWeight;
 use crate::protocol::{Scene, SceneItem, SourceTransform, SourceType};
@@ -393,14 +394,14 @@ pub fn show_stage_viewport(
             .show(&mut child_ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.label(
-                        RichText::new("Cena vazia")
+                        RichText::new(tr("Cena vazia"))
                             .size(15.5)
                             .semibold()
                             .color(prism.palette.text_primary),
                     );
                     ui.add_space(2.0);
                     ui.label(
-                        RichText::new("Adicione uma tela ou janela nativa para começar")
+                        RichText::new(tr("Adicione uma tela ou janela nativa para começar"))
                             .size(11.8)
                             .color(prism.palette.text_secondary),
                     );
@@ -409,12 +410,12 @@ pub fn show_stage_viewport(
                         let btn_group_w = 248.0;
                         let pad = ((ui.available_width() - btn_group_w) * 0.5).max(0.0);
                         ui.add_space(pad);
-                        if theme::tally_button(ui, "+ Captura de tela").clicked() {
+                        if theme::tally_button(ui, tr("+ Captura de tela")).clicked() {
                             actions.push(StageAction::OpenPickerForNewScreen);
                         }
                         if ui
                             .add(
-                                GlassButton::secondary("+ Janela")
+                                GlassButton::secondary(tr("+ Janela"))
                                     .pill(true)
                                     .min_size(Vec2::new(88.0, 32.0)),
                             )
@@ -1016,19 +1017,19 @@ pub fn show_stage_viewport(
                 if matches!(
                     item.source_type,
                     SourceType::ScreenCapture | SourceType::WindowCapture
-                ) && ui.button("Trocar tela / janela…").clicked()
+                ) && ui.button(tr("Trocar tela / janela…")).clicked()
                 {
                     actions.push(StageAction::OpenPickerForItem(tid.clone()));
                     ui.close();
                 }
-                if ui.button("Tela cheia (100%)").clicked() {
+                if ui.button(tr("Tela cheia (100%)")).clicked() {
                     actions.push(StageAction::FillCanvas {
                         item_id: tid.clone(),
                         vertical,
                     });
                     ui.close();
                 }
-                if ui.button("Centralizar no palco").clicked() {
+                if ui.button(tr("Centralizar no palco")).clicked() {
                     actions.push(StageAction::CenterCanvas {
                         item_id: tid.clone(),
                         vertical,
@@ -1036,18 +1037,18 @@ pub fn show_stage_viewport(
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Trazer para frente").clicked() {
+                if ui.button(tr("Trazer para frente")).clicked() {
                     actions.push(StageAction::BringForward(tid.clone()));
                     ui.close();
                 }
-                if ui.button("Enviar para trás").clicked() {
+                if ui.button(tr("Enviar para trás")).clicked() {
                     actions.push(StageAction::SendBackward(tid.clone()));
                     ui.close();
                 }
                 let lock_txt = if is_locked(item) {
-                    "Destravar posição"
+                    tr("Destravar posição")
                 } else {
-                    "Travar posição"
+                    tr("Travar posição")
                 };
                 if ui.button(lock_txt).clicked() {
                     actions.push(StageAction::ToggleLock(tid.clone()));
@@ -1055,7 +1056,7 @@ pub fn show_stage_viewport(
                 }
                 ui.separator();
                 if ui
-                    .button(RichText::new("Remover fonte").color(theme::SPEC_RED))
+                    .button(RichText::new(tr("Remover fonte")).color(theme::SPEC_RED))
                     .clicked()
                 {
                     actions.push(StageAction::RemoveItem(tid));
@@ -1063,11 +1064,11 @@ pub fn show_stage_viewport(
                 }
             }
         } else {
-            if ui.button("+ Adicionar captura de tela…").clicked() {
+            if ui.button(tr("+ Adicionar captura de tela…")).clicked() {
                 actions.push(StageAction::OpenPickerForNewScreen);
                 ui.close();
             }
-            if ui.button("+ Adicionar captura de janela…").clicked() {
+            if ui.button(tr("+ Adicionar captura de janela…")).clicked() {
                 actions.push(StageAction::OpenPickerForNewWindow);
                 ui.close();
             }
@@ -1191,9 +1192,9 @@ pub fn show_stage_viewport(
 
             let mut tag = sel_item.name.clone();
             if is_locked(sel_item) {
-                tag.push_str(" · travada");
+                tag.push_str(&format!(" · {}", tr("travada")));
             } else if is_missing {
-                tag.push_str(" · janela fechada");
+                tag.push_str(&format!(" · {}", tr("janela fechada")));
             }
             let tag_font = theme::font(ui, 11.0, egui_prismglass::FontWeight::Medium);
             let tag_galley = painter.layout_no_wrap(tag.clone(), tag_font.clone(), Color32::WHITE);

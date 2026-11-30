@@ -41,7 +41,7 @@ pub(crate) fn show_audio_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         .padding(Margin::same(16))
         .fill_width(true)
         .show(ui, |ui| {
-            theme::section_heading(ui, "ÁUDIO", &prism);
+            theme::section_heading(ui, tr("ÁUDIO"), &prism);
             ui.add_space(10.0);
             hint(
                 ui,

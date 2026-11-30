@@ -231,9 +231,15 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 }
                 resp.on_hover_text(
                     if idx < 9 {
-                        format!(
-                            "Clique ou tecle {} para selecionar · duplo clique para renomear",
-                            idx + 1
+                        crate::native_ui::i18n::pick(
+                            format!(
+                                "Clique ou tecle {} para selecionar · duplo clique para renomear",
+                                idx + 1
+                            ),
+                            format!(
+                                "Click or press {} to select · double-click to rename",
+                                idx + 1
+                            ),
                         )
                     } else {
                         tr("Clique para selecionar · duplo clique para renomear").to_string()
@@ -714,8 +720,9 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     }
                 });
                 resp.on_hover_text(format!(
-                    "{} · arraste para mudar a camada",
-                    source_type_badge(item.source_type)
+                    "{} · {}",
+                    source_type_badge(item.source_type),
+                    tr("arraste para mudar a camada")
                 ));
             }
             source_move = reorder.finish(ui, &mut app.reorder_drag, "sources");
