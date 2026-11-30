@@ -23,7 +23,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             "Clique em uma fonte no palco ou na lista de Fontes\npara editar posição, recorte e captura.",
         );
         ui.vertical_centered(|ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add_space(((ui.available_width() - 190.0) * 0.5).max(0.0));
                 if theme::button(
                     ui,
@@ -101,25 +101,32 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         .id_salt("props_scroll")
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                theme::icon(
-                    ui,
-                    source_icon(item_snapshot.source_type),
-                    18.0,
-                    prism.palette.accent,
-                );
-                ui.label(theme::text(
-                    ui,
-                    truncate(&item_snapshot.name, 24),
-                    15.0,
-                    FontWeight::Semibold,
-                    prism.palette.text_primary,
-                ));
+                // O chip do tipo fica à direita; o nome ocupa o que sobrar e é cortado com "…".
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     theme::chip(
                         ui,
                         &source_type_badge(item_snapshot.source_type).to_uppercase(),
                         prism.palette.text_secondary,
                     );
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        theme::icon(
+                            ui,
+                            source_icon(item_snapshot.source_type),
+                            18.0,
+                            prism.palette.accent,
+                        );
+                        ui.add(
+                            egui::Label::new(theme::text(
+                                ui,
+                                item_snapshot.name.clone(),
+                                15.0,
+                                FontWeight::Semibold,
+                                prism.palette.text_primary,
+                            ))
+                            .truncate(),
+                        )
+                        .on_hover_text(&item_snapshot.name);
+                    });
                 });
             });
 
@@ -147,7 +154,13 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             }
                             _ => (tr("Conectando captura…"), BadgeVariant::Neutral),
                         };
-                        ui.add(GlassBadge::new(badge_txt).variant(badge_var).dot(true));
+                        ui.horizontal(|ui| {
+                            // Ainda conectando (sem estado conhecido): spinner ao lado do status.
+                            if status.is_none() {
+                                ui.add(egui::Spinner::new().size(14.0));
+                            }
+                            ui.add(GlassBadge::new(badge_txt).variant(badge_var).dot(true));
+                        });
                         ui.add_space(8.0);
                         if theme::button(
                             ui,
@@ -164,17 +177,24 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         if item_snapshot.source_type == SourceType::WindowCapture {
                             ui.add_space(6.0);
                             let has_audio = item_snapshot.settings.audio_channel_id.is_some();
-                            if theme::button(
+                            if has_audio {
+                                // Já vinculado: só informa (sem moldura de botão desativado).
+                                let ok = prism.palette.success;
+                                ui.horizontal_wrapped(|ui| {
+                                    theme::icon(ui, Icon::Check, 14.0, ok);
+                                    ui.label(theme::text(
+                                        ui,
+                                        tr("Áudio desta janela vinculado"),
+                                        12.0,
+                                        FontWeight::Medium,
+                                        ok.gamma_multiply(0.9),
+                                    ));
+                                });
+                            } else if theme::button(
                                 ui,
-                                if has_audio {
-                                    tr("Áudio desta janela vinculado")
-                                } else {
-                                    tr("Capturar o áudio desta janela")
-                                },
+                                tr("Capturar áudio da janela"),
                                 BtnOpts::new(Btn::Ghost)
-                                    .icon(if has_audio { Icon::Check } else { Icon::Volume })
-                                    .selected(has_audio)
-                                    .enabled(!has_audio)
+                                    .icon(Icon::Volume)
                                     .small()
                                     .min_width(ui.available_width()),
                             )
@@ -258,7 +278,13 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     .unwrap_or_else(|| "#1c1c19".to_string());
                                 ui.horizontal(|ui| {
                                     ui.label(tr("Cor HEX:"));
-                                    if ui.text_edit_singleline(&mut hex).changed() {
+                                    if ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut hex)
+                                                .desired_width(f32::INFINITY),
+                                        )
+                                        .changed()
+                                    {
                                         it.settings.color = Some(hex);
                                         dirty = true;
                                     }
@@ -275,7 +301,13 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             .show(ui, |ui| {
                                 let mut url = it.settings.url.clone().unwrap_or_default();
                                 ui.label(tr("URL do Widget:"));
-                                if ui.text_edit_singleline(&mut url).changed() {
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut url)
+                                            .desired_width(f32::INFINITY),
+                                    )
+                                    .changed()
+                                {
                                     it.settings.url = Some(url);
                                     dirty = true;
                                 }
@@ -342,50 +374,62 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             let mut px_w = (tf.width * cw).round() as i32;
                             let mut px_h = (tf.height * ch).round() as i32;
 
-                            egui::Grid::new("tf_grid")
-                                .num_columns(4)
-                                .spacing(Vec2::new(6.0, 6.0))
-                                .show(ui, |ui| {
-                                    ui.label("X");
-                                    if ui.add(egui::DragValue::new(&mut px_x).speed(2)).changed() {
-                                        tf.x = px_x as f32 / cw;
-                                        dirty = true;
-                                    }
-                                    ui.label("Y");
-                                    if ui.add(egui::DragValue::new(&mut px_y).speed(2)).changed() {
-                                        tf.y = px_y as f32 / ch;
-                                        dirty = true;
-                                    }
-                                    ui.end_row();
-                                    ui.label("L");
-                                    if ui
-                                        .add(
-                                            egui::DragValue::new(&mut px_w)
-                                                .range(32..=7680)
-                                                .speed(4),
-                                        )
-                                        .changed()
-                                    {
-                                        tf.width = px_w as f32 / cw;
-                                        dirty = true;
-                                    }
-                                    ui.label("A");
-                                    if ui
-                                        .add(
-                                            egui::DragValue::new(&mut px_h)
-                                                .range(32..=7680)
-                                                .speed(4),
-                                        )
-                                        .changed()
-                                    {
-                                        tf.height = px_h as f32 / ch;
-                                        dirty = true;
-                                    }
-                                    ui.end_row();
-                                });
+                            // Campos numéricos em 2 pares por linha, preenchendo a largura do cartão.
+                            let drag_w = pair_drag_width(ui, 14.0);
+                            ui.scope(|ui| {
+                                ui.spacing_mut().interact_size.x = drag_w;
+                                egui::Grid::new("tf_grid")
+                                    .num_columns(4)
+                                    .min_col_width(0.0)
+                                    .spacing(Vec2::new(6.0, 6.0))
+                                    .show(ui, |ui| {
+                                        ui.label("X");
+                                        if ui
+                                            .add(egui::DragValue::new(&mut px_x).speed(2))
+                                            .changed()
+                                        {
+                                            tf.x = px_x as f32 / cw;
+                                            dirty = true;
+                                        }
+                                        ui.label("Y");
+                                        if ui
+                                            .add(egui::DragValue::new(&mut px_y).speed(2))
+                                            .changed()
+                                        {
+                                            tf.y = px_y as f32 / ch;
+                                            dirty = true;
+                                        }
+                                        ui.end_row();
+                                        ui.label(tr("L"));
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut px_w)
+                                                    .range(32..=7680)
+                                                    .speed(4),
+                                            )
+                                            .changed()
+                                        {
+                                            tf.width = px_w as f32 / cw;
+                                            dirty = true;
+                                        }
+                                        ui.label(tr("A"));
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut px_h)
+                                                    .range(32..=7680)
+                                                    .speed(4),
+                                            )
+                                            .changed()
+                                        {
+                                            tf.height = px_h as f32 / ch;
+                                            dirty = true;
+                                        }
+                                        ui.end_row();
+                                    });
+                            });
 
                             ui.add_space(8.0);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 if theme::button(
                                     ui,
                                     tr("Tela cheia"),
@@ -426,7 +470,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         .show(ui, |ui| {
                             theme::section_heading(ui, tr("TRANSFORMAÇÃO"), &prism);
                             ui.add_space(6.0);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(tr("Rotação (°)"));
                                 let mut rot = norm_deg(ntf.rotation_deg);
                                 let r = ui.add(
@@ -441,22 +485,16 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     // Arrastar gera um único passo de desfazer, ao soltar
                                     tf_changed = Some(!r.dragged());
                                 }
-                                if theme::button(
-                                    ui,
-                                    tr("Girar -90°"),
-                                    BtnOpts::new(Btn::Secondary).small(),
-                                )
-                                .clicked()
+                                if theme::button(ui, "-90°", BtnOpts::new(Btn::Secondary).small())
+                                    .on_hover_text(tr("Girar -90°"))
+                                    .clicked()
                                 {
                                     ntf.rotation_deg = norm_deg(ntf.rotation_deg - 90.0);
                                     tf_changed = Some(true);
                                 }
-                                if theme::button(
-                                    ui,
-                                    tr("Girar +90°"),
-                                    BtnOpts::new(Btn::Secondary).small(),
-                                )
-                                .clicked()
+                                if theme::button(ui, "+90°", BtnOpts::new(Btn::Secondary).small())
+                                    .on_hover_text(tr("Girar +90°"))
+                                    .clicked()
                                 {
                                     ntf.rotation_deg = norm_deg(ntf.rotation_deg + 90.0);
                                     tf_changed = Some(true);
@@ -483,10 +521,11 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 tf_changed = Some(true);
                             }
                             ui.add_space(6.0);
-                            ui.horizontal(|ui| {
+                            {
                                 ui.label(tr("Modo de mesclagem"));
                                 let before = ntf.blend_mode;
                                 egui::ComboBox::from_id_salt("tf_blend_mode")
+                                    .width(ui.available_width())
                                     .selected_text(blend_label(ntf.blend_mode))
                                     .show_ui(ui, |ui| {
                                         for mode in BLEND_MODES {
@@ -500,7 +539,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 if ntf.blend_mode != before {
                                     tf_changed = Some(true);
                                 }
-                            });
+                            }
                             ui.add_space(8.0);
                             ui.label(
                                 RichText::new(tr("ALINHAMENTO"))
@@ -621,61 +660,66 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             let mut cl = (tf.crop_left.unwrap_or(0.0) * 100.0).round();
                             let mut cr = (tf.crop_right.unwrap_or(0.0) * 100.0).round();
 
-                            egui::Grid::new("crop_grid")
-                                .num_columns(4)
-                                .spacing(Vec2::new(6.0, 4.0))
-                                .show(ui, |ui| {
-                                    ui.label(tr("Topo"));
-                                    if ui
-                                        .add(
-                                            egui::DragValue::new(&mut ct)
-                                                .range(0.0..=85.0)
-                                                .suffix("%"),
-                                        )
-                                        .changed()
-                                    {
-                                        tf.crop_top = Some(ct / 100.0);
-                                        dirty = true;
-                                    }
-                                    ui.label(tr("Base"));
-                                    if ui
-                                        .add(
-                                            egui::DragValue::new(&mut cb)
-                                                .range(0.0..=85.0)
-                                                .suffix("%"),
-                                        )
-                                        .changed()
-                                    {
-                                        tf.crop_bottom = Some(cb / 100.0);
-                                        dirty = true;
-                                    }
-                                    ui.end_row();
-                                    ui.label(tr("Esq"));
-                                    if ui
-                                        .add(
-                                            egui::DragValue::new(&mut cl)
-                                                .range(0.0..=85.0)
-                                                .suffix("%"),
-                                        )
-                                        .changed()
-                                    {
-                                        tf.crop_left = Some(cl / 100.0);
-                                        dirty = true;
-                                    }
-                                    ui.label(tr("Dir"));
-                                    if ui
-                                        .add(
-                                            egui::DragValue::new(&mut cr)
-                                                .range(0.0..=85.0)
-                                                .suffix("%"),
-                                        )
-                                        .changed()
-                                    {
-                                        tf.crop_right = Some(cr / 100.0);
-                                        dirty = true;
-                                    }
-                                    ui.end_row();
-                                });
+                            let drag_w = pair_drag_width(ui, 30.0);
+                            ui.scope(|ui| {
+                                ui.spacing_mut().interact_size.x = drag_w;
+                                egui::Grid::new("crop_grid")
+                                    .num_columns(4)
+                                    .min_col_width(0.0)
+                                    .spacing(Vec2::new(6.0, 4.0))
+                                    .show(ui, |ui| {
+                                        ui.label(tr("Topo"));
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut ct)
+                                                    .range(0.0..=85.0)
+                                                    .suffix("%"),
+                                            )
+                                            .changed()
+                                        {
+                                            tf.crop_top = Some(ct / 100.0);
+                                            dirty = true;
+                                        }
+                                        ui.label(tr("Base"));
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut cb)
+                                                    .range(0.0..=85.0)
+                                                    .suffix("%"),
+                                            )
+                                            .changed()
+                                        {
+                                            tf.crop_bottom = Some(cb / 100.0);
+                                            dirty = true;
+                                        }
+                                        ui.end_row();
+                                        ui.label(tr("Esq"));
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut cl)
+                                                    .range(0.0..=85.0)
+                                                    .suffix("%"),
+                                            )
+                                            .changed()
+                                        {
+                                            tf.crop_left = Some(cl / 100.0);
+                                            dirty = true;
+                                        }
+                                        ui.label(tr("Dir"));
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut cr)
+                                                    .range(0.0..=85.0)
+                                                    .suffix("%"),
+                                            )
+                                            .changed()
+                                        {
+                                            tf.crop_right = Some(cr / 100.0);
+                                            dirty = true;
+                                        }
+                                        ui.end_row();
+                                    });
+                            });
                         });
 
                     ui.add_space(8.0);
@@ -868,6 +912,39 @@ fn blend_label(mode: BlendMode) -> &'static str {
     }
 }
 
+/// Largura de cada campo numérico numa grade de 2 pares "rótulo + campo" por linha, para que
+/// os campos preencham a largura disponível (com respiro de 6 pt entre as 4 colunas).
+fn pair_drag_width(ui: &Ui, label_w: f32) -> f32 {
+    ((ui.available_width() - 2.0 * label_w - 3.0 * 6.0) * 0.5).clamp(44.0, 140.0)
+}
+
+/// Slider que preenche a largura disponível (reserva ~64 pt para o campo numérico ao lado).
+fn fill_slider(
+    ui: &mut Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().slider_width = (ui.available_width() - 64.0).max(60.0);
+        ui.add(egui::Slider::new(value, range))
+    })
+    .inner
+}
+
+/// Largura ocupada por `n` botões de ícone (24 pt) lado a lado.
+fn icon_buttons_width(ui: &Ui, n: usize) -> f32 {
+    n as f32 * 24.0 + n.saturating_sub(1) as f32 * ui.spacing().item_spacing.x
+}
+
+/// Em linha `horizontal_wrapped`: se os `trailing_w` pt seguintes cabem na linha atual, empurra-os
+/// para a borda direita; senão não faz nada e eles quebram para a linha de baixo.
+fn push_right(ui: &mut Ui, trailing_w: f32) {
+    let free = ui.available_width() - trailing_w - ui.spacing().item_spacing.x;
+    if free > 0.0 {
+        ui.add_space(free);
+    }
+}
+
 /// Normaliza um ângulo para `0..360` (valores não finitos viram 0).
 fn norm_deg(v: f32) -> f32 {
     if v.is_finite() {
@@ -965,7 +1042,7 @@ fn show_ndi_props(
                 };
                 egui::ComboBox::from_id_salt(("ndi-source", it.id.clone()))
                     .selected_text(label)
-                    .width(ui.available_width() - 90.0)
+                    .width((ui.available_width() - 90.0).max(60.0))
                     .show_ui(ui, |ui| {
                         for src in &snap.sources {
                             if ui.selectable_label(*src == name, src).clicked() {
@@ -1046,26 +1123,32 @@ fn show_media_props(ui: &mut Ui, it: &mut SceneItem, prism: &egui_prismglass::Pr
             }
             for (i, path) in list.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("{}. {}", i + 1, truncate(&file_name_of(path), 22)))
-                            .size(11.5)
-                            .color(prism.palette.text_primary),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if theme::icon_button(ui, Icon::Close, tr("Remover da playlist")).clicked()
-                        {
-                            removed = Some(i);
-                        }
-                        if theme::icon_button(ui, Icon::ChevronDown, tr("Mover para baixo"))
-                            .clicked()
-                        {
-                            moved = Some((i, false));
-                        }
-                        if theme::icon_button(ui, Icon::ChevronUp, tr("Mover para cima")).clicked()
-                        {
-                            moved = Some((i, true));
-                        }
+                    // Nome cortado com "…" conforme a largura; os 3 botões ficam sempre à direita.
+                    let trailing = icon_buttons_width(ui, 3);
+                    let name_w =
+                        (ui.available_width() - trailing - ui.spacing().item_spacing.x).max(40.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(name_w);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{}. {}", i + 1, file_name_of(path)))
+                                    .size(11.5)
+                                    .color(prism.palette.text_primary),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(path);
                     });
+                    push_right(ui, trailing);
+                    if theme::icon_button(ui, Icon::ChevronUp, tr("Mover para cima")).clicked() {
+                        moved = Some((i, true));
+                    }
+                    if theme::icon_button(ui, Icon::ChevronDown, tr("Mover para baixo")).clicked() {
+                        moved = Some((i, false));
+                    }
+                    if theme::icon_button(ui, Icon::Close, tr("Remover da playlist")).clicked() {
+                        removed = Some(i);
+                    }
                 });
             }
             ui.add_space(4.0);
@@ -1389,7 +1472,7 @@ fn show_text_props(
                 .size(11.0)
                 .color(prism.palette.text_secondary),
             );
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if theme::button(
                     ui,
                     tr("Escolher fonte…"),
@@ -1444,23 +1527,20 @@ fn show_text_props(
                         changed = true;
                     }
                     ui.end_row();
-
-                    ui.label(tr("Opacidade"));
-                    let mut op = text_extra_f32(s, "textOpacity", 1.0);
-                    if ui.add(egui::Slider::new(&mut op, 0.0..=1.0)).changed() {
-                        s.extra.insert("textOpacity".to_string(), json!(op));
-                        changed = true;
-                    }
-                    ui.end_row();
-
-                    ui.label(tr("Espaçamento entre linhas"));
-                    let mut ls = text_extra_f32(s, "lineSpacing", 1.0);
-                    if ui.add(egui::Slider::new(&mut ls, 0.5..=3.0)).changed() {
-                        s.extra.insert("lineSpacing".to_string(), json!(ls));
-                        changed = true;
-                    }
-                    ui.end_row();
                 });
+            ui.add_space(4.0);
+            ui.label(tr("Opacidade"));
+            let mut op = text_extra_f32(s, "textOpacity", 1.0);
+            if fill_slider(ui, &mut op, 0.0..=1.0).changed() {
+                s.extra.insert("textOpacity".to_string(), json!(op));
+                changed = true;
+            }
+            ui.label(tr("Espaçamento entre linhas"));
+            let mut ls = text_extra_f32(s, "lineSpacing", 1.0);
+            if fill_slider(ui, &mut ls, 0.5..=3.0).changed() {
+                s.extra.insert("lineSpacing".to_string(), json!(ls));
+                changed = true;
+            }
 
             // Alinhamento do texto na caixa (horizontal e vertical).
             ui.add_space(6.0);
@@ -1471,7 +1551,7 @@ fn show_text_props(
                 .and_then(Value::as_str)
                 .unwrap_or("left")
                 .to_string();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (val, label) in [
                     ("left", tr("Esquerda")),
                     ("center", tr("Centro")),
@@ -1495,7 +1575,7 @@ fn show_text_props(
                 .and_then(Value::as_str)
                 .unwrap_or("top")
                 .to_string();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (val, label) in [
                     ("top", tr("Topo")),
                     ("middle", tr("Meio")),
@@ -1516,62 +1596,53 @@ fn show_text_props(
 
             // Quebra de linha, reticências e altura da caixa.
             ui.add_space(6.0);
-            egui::Grid::new("text_wrap_grid")
-                .num_columns(2)
-                .spacing([8.0, 6.0])
-                .show(ui, |ui| {
-                    ui.label(tr("Largura máxima (0 = sem quebra)"));
-                    let mut wrap = s
-                        .extra
-                        .get("wrapWidth")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0) as u32;
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut wrap)
-                                .range(0..=4096)
-                                .suffix(" px"),
-                        )
-                        .changed()
-                    {
-                        s.extra.insert("wrapWidth".to_string(), json!(wrap));
-                        changed = true;
-                    }
-                    ui.end_row();
-
-                    ui.label(tr("Altura da caixa (0 = automática)"));
-                    let mut fh = s
-                        .extra
-                        .get("frameHeight")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0) as u32;
-                    if ui
-                        .add(egui::DragValue::new(&mut fh).range(0..=4096).suffix(" px"))
-                        .changed()
-                    {
-                        s.extra.insert("frameHeight".to_string(), json!(fh));
-                        changed = true;
-                    }
-                    ui.end_row();
-
-                    ui.label("");
-                    let mut ell = s
-                        .extra
-                        .get("ellipsis")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    if ui
-                        .add_enabled(
-                            wrap > 0,
-                            egui::Checkbox::new(&mut ell, tr("Cortar com reticências")),
-                        )
-                        .changed()
-                    {
-                        s.extra.insert("ellipsis".to_string(), json!(ell));
-                        changed = true;
-                    }
-                    ui.end_row();
-                });
+            ui.label(tr("Largura máxima (0 = sem quebra)"));
+            let mut wrap = s
+                .extra
+                .get("wrapWidth")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut wrap)
+                        .range(0..=4096)
+                        .suffix(" px"),
+                )
+                .changed()
+            {
+                s.extra.insert("wrapWidth".to_string(), json!(wrap));
+                changed = true;
+            }
+            ui.add_space(4.0);
+            ui.label(tr("Altura da caixa (0 = automática)"));
+            let mut fh = s
+                .extra
+                .get("frameHeight")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+            if ui
+                .add(egui::DragValue::new(&mut fh).range(0..=4096).suffix(" px"))
+                .changed()
+            {
+                s.extra.insert("frameHeight".to_string(), json!(fh));
+                changed = true;
+            }
+            ui.add_space(4.0);
+            let mut ell = s
+                .extra
+                .get("ellipsis")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if ui
+                .add_enabled(
+                    wrap > 0,
+                    egui::Checkbox::new(&mut ell, tr("Cortar com reticências")),
+                )
+                .changed()
+            {
+                s.extra.insert("ellipsis".to_string(), json!(ell));
+                changed = true;
+            }
 
             // Fundo, contorno e sombra: cada um liga/desliga e mostra seus controles.
             ui.add_space(8.0);
@@ -1586,27 +1657,27 @@ fn show_text_props(
                 changed = true;
             }
             if bg_on {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     changed |= text_extra_color_button(ui, s, "backgroundColor", [0, 0, 0, 255]);
                     ui.label(tr("Cor do fundo"));
                 });
+                ui.label(tr("Opacidade do fundo"));
                 let mut bo = text_extra_f32(s, "backgroundOpacity", 1.0);
-                if ui
-                    .add(egui::Slider::new(&mut bo, 0.0..=1.0).text(tr("Opacidade do fundo")))
-                    .changed()
-                {
+                if fill_slider(ui, &mut bo, 0.0..=1.0).changed() {
                     s.extra.insert("backgroundOpacity".to_string(), json!(bo));
                     changed = true;
                 }
                 let mut pad = s.extra.get("padding").and_then(Value::as_u64).unwrap_or(0) as u32;
-                if ui
-                    .add(egui::DragValue::new(&mut pad).range(0..=512).suffix(" px"))
-                    .changed()
-                {
-                    s.extra.insert("padding".to_string(), json!(pad));
-                    changed = true;
-                }
-                ui.label(tr("Preenchimento"));
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add(egui::DragValue::new(&mut pad).range(0..=512).suffix(" px"))
+                        .changed()
+                    {
+                        s.extra.insert("padding".to_string(), json!(pad));
+                        changed = true;
+                    }
+                    ui.label(tr("Preenchimento"));
+                });
             }
 
             let mut outline_on = text_extra_f32(s, "outlineWidth", 0.0) > 0.0;
@@ -1616,7 +1687,7 @@ fn show_text_props(
                 changed = true;
             }
             if outline_on {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let mut w = text_extra_f32(s, "outlineWidth", 2.0);
                     if ui
                         .add(egui::DragValue::new(&mut w).range(0.5..=16.0).suffix(" px"))
@@ -1639,7 +1710,7 @@ fn show_text_props(
                 changed = true;
             }
             if shadow_on {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let mut dx = text_extra_f32(s, "shadowX", 2.0).round() as i32;
                     let mut dy = text_extra_f32(s, "shadowY", 2.0).round() as i32;
                     ui.label("X");
@@ -1914,7 +1985,8 @@ fn show_filters_section(
     let mut action: Option<(usize, FilterAction)> = None;
     for (i, f) in filters.iter_mut().enumerate() {
         ui.push_id(i, |ui| {
-            ui.horizontal(|ui| {
+            // Se o interruptor e os 3 botões não cabem juntos, os botões quebram para a linha de baixo.
+            ui.horizontal_wrapped(|ui| {
                 let mut en = f.enabled;
                 if ui
                     .add(GlassToggle::new(&mut en).label(filter_kind_label(&f.kind)))
@@ -1923,21 +1995,19 @@ fn show_filters_section(
                     f.enabled = en;
                     note_change(&mut commit, Some(true));
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::icon_button(ui, Icon::Trash, tr("Remover filtro")).clicked() {
-                        action = Some((i, FilterAction::Remove));
-                    }
-                    if theme::icon_button(ui, Icon::ChevronDown, tr("Mover para baixo")).clicked()
-                        && i + 1 < len
-                    {
-                        action = Some((i, FilterAction::Down));
-                    }
-                    if theme::icon_button(ui, Icon::ChevronUp, tr("Mover para cima")).clicked()
-                        && i > 0
-                    {
-                        action = Some((i, FilterAction::Up));
-                    }
-                });
+                push_right(ui, icon_buttons_width(ui, 3));
+                if theme::icon_button(ui, Icon::ChevronUp, tr("Mover para cima")).clicked() && i > 0
+                {
+                    action = Some((i, FilterAction::Up));
+                }
+                if theme::icon_button(ui, Icon::ChevronDown, tr("Mover para baixo")).clicked()
+                    && i + 1 < len
+                {
+                    action = Some((i, FilterAction::Down));
+                }
+                if theme::icon_button(ui, Icon::Trash, tr("Remover filtro")).clicked() {
+                    action = Some((i, FilterAction::Remove));
+                }
             });
             ui.indent("params", |ui| {
                 note_change(&mut commit, filter_params(ui, &mut f.kind));
@@ -2128,7 +2198,7 @@ fn filter_params(ui: &mut Ui, kind: &mut VideoFilterKind) -> Option<bool> {
 fn key_color_controls(ui: &mut Ui, key_color: &mut String) -> Option<bool> {
     let mut rgb = parse_hex_rgb(key_color);
     let mut change: Option<bool> = None;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(tr("Cor-chave"));
         if ui.color_edit_button_srgb(&mut rgb).changed() {
             *key_color = hex_of(rgb);
@@ -2157,12 +2227,12 @@ fn file_picker_row(
     exts: &[&str],
 ) -> Option<bool> {
     let mut change: Option<bool> = None;
-    ui.horizontal(|ui| {
-        ui.label(title);
+    ui.label(title);
+    ui.horizontal_wrapped(|ui| {
         let shown = if path.trim().is_empty() {
             tr("Nenhum arquivo").to_string()
         } else {
-            file_name_of(path)
+            truncate(&file_name_of(path), 24)
         };
         ui.label(shown);
         if theme::button(

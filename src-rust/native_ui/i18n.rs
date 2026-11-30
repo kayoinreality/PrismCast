@@ -872,6 +872,10 @@ pub const EN: &[(&str, &str)] = &[
     ("Transição", "Transition"),
     // B4 — seleção neutra com destaque vermelho
     ("Com destaques vermelhos, a seleção usa um tom neutro para não ser confundida com \"no ar\".", "With red accents, selection uses a neutral tone so it is not mistaken for \"on air\"."),
+    // Inspetor: linhas que cabem em painel estreito
+    ("L", "W"),
+    ("A", "H"),
+    ("Capturar áudio da janela", "Capture window audio"),
 ];
 
 #[cfg(test)]
