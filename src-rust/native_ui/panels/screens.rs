@@ -1,1444 +1,1652 @@
-//! Telas de página: Destinos, Widgets, Rede local e Ajustes (galeria de temas).
+//! Telas de página (Fase 2c, SPEC §3.5): Destinos, Widgets, Rede local e Ajustes.
+//!
+//! Cada página usa a coluna central de `page` (680 px; Widgets 900) com listas agrupadas de
+//! `theme::list_group`. Os painéis de cada categoria de Ajustes ficam nos `settings_*.rs`.
 
 #[allow(unused_imports)]
 use super::*;
+use crate::native_ui::layout::{LayoutMetrics, WidthClass};
+use crate::native_ui::theme::Palette;
+use crate::protocol::{KitOverlay, SpectrumLevel};
+use egui::{pos2, vec2, CornerRadius, Id, Painter, Rect, Sense, Stroke, StrokeKind, UiBuilder};
+
+/// Cor de fundo das prévias de widget (quase preto).
+const PREVIEW_FILL: Color32 = Color32::from_rgb(0x05, 0x05, 0x06);
 
 // ------------------------------------------------------------------ Tela: Destinos
 
+/// Marca de plataforma: letra do selo e cor do ponto.
+fn platform_look(platform: PlatformId) -> (&'static str, Option<Color32>) {
+    match platform {
+        PlatformId::Twitch => ("T", Some(theme::TWITCH)),
+        PlatformId::Youtube => ("Y", Some(theme::YOUTUBE)),
+        PlatformId::Kick => ("K", Some(theme::KICK)),
+        PlatformId::Tiktok => ("TK", Some(theme::TIKTOK)),
+        _ => ("R", None),
+    }
+}
+
+/// `true` quando o destino já tem como transmitir (chave no cofre, ou RTMP com servidor).
+fn destination_connected(dest: &Destination, twitch_linked: bool) -> bool {
+    match dest.platform {
+        PlatformId::Twitch => twitch_linked || dest.has_key,
+        PlatformId::Custom => dest.has_key || !dest.server.trim().is_empty(),
+        _ => dest.has_key,
+    }
+}
+
 pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
-    let prism = ui.ctx().prism_theme();
+    let p = pal(ui);
+    let add_id = Id::unique("destinations_adding");
+    let mut adding: bool = ui.data(|d| d.get_temp(add_id)).unwrap_or(false);
+    let active_count = app
+        .settings
+        .destinations
+        .iter()
+        .filter(|d| d.enabled)
+        .count();
+    let total = app.settings.destinations.len();
+    let twitch_linked = app.twitch_caps.linked;
+    let twitch_login = app
+        .twitch_caps
+        .login
+        .clone()
+        .unwrap_or_else(|| "twitch".to_string());
+
+    let mut dirty = false;
+    let mut save_key_req: Option<(String, String)> = None;
+    let mut twitch_start = false;
+    let mut add_request = false;
 
     egui::CentralPanel::default()
-        .frame(Frame::NONE.inner_margin(page_margin(ui)))
+        .frame(Frame::NONE)
         .show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(tr("Destinos de Transmissão"))
-                            .size(21.0)
-                            .semibold()
-                            .color(prism.palette.text_primary),
-                    );
-                    let active_count = app
-                        .settings
-                        .destinations
-                        .iter()
-                        .filter(|d| d.enabled)
-                        .count();
-                    ui.add(
-                        GlassBadge::new(&format!("{active_count} {}", tr("ativos")))
-                            .variant(if active_count > 0 {
-                                BadgeVariant::Success
-                            } else {
-                                BadgeVariant::Neutral
-                            })
-                            .dot(active_count > 0),
-                    );
-                });
-                ui.label(
-                    RichText::new(
-                        tr("Transmita simultaneamente em 16:9 e 9:16 com chaves protegidas no cofre nativo do sistema."),
-                    )
-                    .size(12.5)
-                    .color(prism.palette.text_secondary),
+            page(ui, 680.0, |ui| {
+                let subtitle = pick(
+                    format!("{active_count} de {total} ligados · transmissão simultânea em 16:9 e 9:16"),
+                    format!("{active_count} of {total} enabled · simultaneous streaming in 16:9 and 9:16"),
                 );
-                ui.add_space(14.0);
+                theme::page_title(ui, tr("Destinos"), &subtitle, |ui| {
+                    if theme::button(
+                        ui,
+                        tr("Adicionar destino"),
+                        BtnOpts::new(Btn::Secondary).icon(Icon::Plus).height(28.0),
+                    )
+                    .clicked()
+                    {
+                        adding = !adding;
+                    }
+                });
 
-                // Card OAuth Device Flow da Twitch
-                GlassCard::new()
-                    .elevation(GlassElevation::Elevated)
-                    .padding(Margin::same(16))
-                    .fill_width(true)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(tr("Conta Twitch (OAuth Device Code)"))
-                                            .size(15.0)
-                                            .semibold()
-                                            .color(prism.palette.text_primary),
-                                    );
-                                    if app.twitch_caps.linked {
-                                        ui.add(
-                                            GlassBadge::new(&format!(
-                                                "@{}",
-                                                app.twitch_caps
-                                                    .login
-                                                    .as_deref()
-                                                    .unwrap_or("twitch")
-                                            ))
-                                            .variant(BadgeVariant::Success)
-                                            .dot(true),
-                                        );
-                                    }
-                                });
-                                ui.label(
-                                    RichText::new(if app.twitch_caps.linked {
-                                        tr("Conta vinculada — chat integrado e edição de live ativos.")
-                                    } else {
-                                        tr("Conecte para atualizar título/categoria e enviar mensagens no Multichat.")
-                                    })
-                                    .size(12.0)
-                                    .color(prism.palette.text_secondary),
-                                );
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if !app.twitch_caps.linked
-                                    && theme::tally_button(ui, tr("Entrar com a Twitch")).clicked()
-                                {
-                                    let engine = app.engine.clone();
-                                    let tx = app.bg_tx.clone();
-                                    app.rt.spawn(async move {
-                                        let res = engine
-                                            .handle_command(
-                                                "dest_twitch_login",
-                                                json!({ "id": "twitch-main" }),
-                                            )
-                                            .await;
-                                        if let Some(err) =
-                                            crate::native_ui::errors::check_response(&res)
-                                        {
-                                            let _ = tx.send(BgUiMsg::Error(err));
-                                        } else if let Ok(st) =
-                                            serde_json::from_value::<TwitchLoginState>(res)
-                                        {
-                                            let _ = tx.send(BgUiMsg::TwitchLogin(st));
-                                        }
-                                    });
-                                }
-                            });
-                        });
-
-                        if let TwitchLoginState::Code {
-                            user_code,
-                            verification_uri,
-                            ..
-                        } = &app.twitch_login
-                        {
-                            ui.add_space(10.0);
-                            ui.horizontal(|ui| {
-                                ui.label(tr("Código:"));
-                                ui.label(
-                                    RichText::new(user_code)
-                                        .monospace()
-                                        .size(16.0)
-                                        .semibold()
-                                        .color(theme::SPEC_AMBER),
-                                );
-                                if ui
-                                    .add(
-                                        GlassButton::accent(tr("Abrir twitch.tv/activate"))
-                                            .pill(true)
-                                            .min_size(Vec2::new(0.0, 28.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    let _ = open::that(verification_uri);
-                                }
-                            });
-                        }
-                    });
-
-                ui.add_space(12.0);
-
-                // Cards dos destinos (Twitch, YouTube, Kick, TikTok, Custom)
-                let mut dirty = false;
-                let mut save_key_req: Option<(String, String)> = None;
-
-                for dest in &mut app.settings.destinations {
-                    GlassCard::new()
-                        .elevation(GlassElevation::Elevated)
-                        .padding(Margin::same(15))
-                        .fill_width(true)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                if ui.add(GlassToggle::new(&mut dest.enabled)).changed() {
-                                    dirty = true;
-                                }
-                                platform_mark(ui, dest.platform);
-                                ui.label(theme::text(ui, &dest.name, 15.0, FontWeight::Semibold, prism.palette.text_primary));
-                                if dest.platform == PlatformId::Custom {
-                                    if let Some(proto) = crate::multistream::destination_protocol_badge(&dest.server) {
-                                        ui.add(GlassBadge::new(proto).variant(BadgeVariant::Neutral));
-                                    }
-                                }
-                                ui.add_space(6.0);
-                                let mut orient_idx = usize::from(dest.orientation == CanvasOrientation::Vertical);
-                                if ui
-                                    .add(GlassSegmented::new(&mut orient_idx, &["16:9", "9:16"]).height(26.0))
-                                    .on_hover_text(tr("Canvas enviado para este destino"))
-                                    .changed()
-                                {
-                                    dest.orientation = if orient_idx == 1 {
-                                        CanvasOrientation::Vertical
-                                    } else {
-                                        CanvasOrientation::Horizontal
-                                    };
-                                    dirty = true;
-                                }
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.add(
-                                        GlassBadge::new(if dest.has_key {
-                                            tr("Chave no cofre")
-                                        } else {
-                                            tr("Sem chave")
-                                        })
-                                        .variant(if dest.has_key {
-                                            BadgeVariant::Success
-                                        } else {
-                                            BadgeVariant::Neutral
-                                        })
-                                        .dot(dest.has_key),
-                                    );
-                                });
-                            });
-
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                ui.label(tr("Servidor:"));
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut dest.server)
-                                            .desired_width(320.0),
-                                    )
-                                    .changed()
-                                {
-                                    dirty = true;
-                                }
-                                ui.add_space(8.0);
-                                ui.label("Bitrate:");
-                                if ui
-                                    .add(
-                                        egui::DragValue::new(&mut dest.bitrate_kbps)
-                                            .range(1000..=20000)
-                                            .speed(250)
-                                            .suffix(" kbps"),
-                                    )
-                                    .changed()
-                                {
-                                    dirty = true;
-                                }
-                            });
-
-                            ui.add_space(6.0);
-                            let key_buf = app.dest_key_inputs.entry(dest.id.clone()).or_default();
-                            ui.horizontal(|ui| {
-                                ui.label(tr("Chave RTMP:"));
-                                ui.add(
-                                    egui::TextEdit::singleline(key_buf)
-                                        .password(true)
-                                        .desired_width(290.0)
-                                        .hint_text(if dest.has_key {
-                                            tr("•••••••••••• (substituir)")
-                                        } else {
-                                            tr("Cole sua stream key aqui")
-                                        }),
-                                );
-                                if ui
-                                    .add(
-                                        GlassButton::secondary(tr("Salvar no cofre"))
-                                            .pill(true)
-                                            .enabled(!key_buf.trim().is_empty())
-                                            .min_size(Vec2::new(0.0, 28.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    save_key_req =
-                                        Some((dest.id.clone(), key_buf.trim().to_string()));
-                                    key_buf.clear();
-                                }
-                            });
-                        });
-                    ui.add_space(10.0);
-                }
-
-                // Adicionar RTMP customizado
-                GlassCard::new()
-                    .elevation(GlassElevation::Subtle)
-                    .padding(Margin::same(14))
-                    .fill_width(true)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(tr("+ Novo destino RTMP"))
-                                    .semibold()
-                                    .color(prism.palette.text_primary),
-                            );
-                            ui.add(
-                                egui::TextEdit::singleline(&mut app.new_dest_name)
-                                    .desired_width(150.0)
-                                    .hint_text(tr("Nome")),
-                            );
-                            ui.add(
-                                egui::TextEdit::singleline(&mut app.new_dest_server)
-                                    .desired_width(260.0)
-                                    .hint_text(tr("rtmp://servidor/app")),
-                            );
-                            if ui
-                                .add(
-                                    GlassButton::accent(tr("Adicionar"))
-                                        .pill(true)
-                                        .enabled(!app.new_dest_name.trim().is_empty())
-                                        .min_size(Vec2::new(0.0, 28.0)),
-                                )
-                                .clicked()
-                            {
-                                app.settings.destinations.push(Destination {
-                                    id: format!("custom-{}", Uuid::new_v4()),
-                                    platform: PlatformId::Custom,
-                                    name: app.new_dest_name.trim().to_string(),
-                                    enabled: false,
-                                    server: app.new_dest_server.trim().to_string(),
-                                    has_key: false,
-                                    orientation: CanvasOrientation::Horizontal,
-                                    bitrate_kbps: 6000,
-                                    account: None,
-                                });
-                                app.new_dest_name.clear();
-                                app.new_dest_server = "rtmp://".to_string();
+                theme::list_group(ui, Some(tr("Plataformas")), |g, ui| {
+                    for dest in app.settings.destinations.iter_mut() {
+                        let open_id = Id::unique(("dest_open", dest.id.clone()));
+                        let mut open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
+                        let connected = destination_connected(dest, twitch_linked);
+                        let (letter, dot) = platform_look(dest.platform);
+                        let desc = if dest.platform == PlatformId::Twitch && twitch_linked {
+                            format!("@{twitch_login} · {}", tr("conectado"))
+                        } else if dest.has_key {
+                            tr("Chave no cofre").to_string()
+                        } else if dest.platform == PlatformId::Custom && !dest.server.trim().is_empty() {
+                            dest.server.clone()
+                        } else {
+                            tr("Não conectado").to_string()
+                        };
+                        let name = dest.name.clone();
+                        g.row_lead(ui, |ui| theme::platform_badge(ui, letter, dot, false), &name, Some(&desc), |ui| {
+                            if theme::toggle(ui, &mut dest.enabled).changed() {
                                 dirty = true;
                             }
+                            let mut idx = usize::from(dest.orientation == CanvasOrientation::Vertical);
+                            if theme::segmented(ui, &mut idx, &["16:9", "9:16"]).changed() {
+                                dest.orientation = if idx == 1 {
+                                    CanvasOrientation::Vertical
+                                } else {
+                                    CanvasOrientation::Horizontal
+                                };
+                                dirty = true;
+                            }
+                            let needs_login = dest.platform == PlatformId::Twitch && !twitch_linked;
+                            let label = if connected { tr("Editar") } else { tr("Conectar") };
+                            if theme::button(ui, label, BtnOpts::new(Btn::Secondary).small()).clicked() {
+                                if needs_login {
+                                    twitch_start = true;
+                                } else {
+                                    open = !open;
+                                }
+                            }
                         });
-                    });
+                        ui.data_mut(|d| d.insert_temp(open_id, open));
 
-                if dirty {
-                    app.persist_destinations();
-                }
+                        if open {
+                            g.block(ui, |ui| {
+                                if dest.platform == PlatformId::Twitch {
+                                    if let TwitchLoginState::Code {
+                                        user_code,
+                                        verification_uri,
+                                        ..
+                                    } = &app.twitch_login
+                                    {
+                                        ui.horizontal(|ui| {
+                                            ui.label(theme::text(ui, tr("Código:"), 12.0, FontWeight::Regular, p.fg_2));
+                                            ui.label(theme::num_text(ui, user_code, 14.0, FontWeight::Semibold, p.fg));
+                                            if theme::button(
+                                                ui,
+                                                tr("Abrir twitch.tv/activate"),
+                                                BtnOpts::new(Btn::Secondary).small(),
+                                            )
+                                            .clicked()
+                                            {
+                                                let _ = open::that(verification_uri);
+                                            }
+                                        });
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(theme::text(ui, tr("Servidor"), 12.0, FontWeight::Regular, p.fg_2));
+                                    if ui
+                                        .add(egui::TextEdit::singleline(&mut dest.server).desired_width(300.0))
+                                        .changed()
+                                    {
+                                        dirty = true;
+                                    }
+                                    ui.add_space(8.0);
+                                    ui.label(theme::text(ui, tr("Bitrate"), 12.0, FontWeight::Regular, p.fg_2));
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut dest.bitrate_kbps)
+                                                .range(1000..=20000)
+                                                .speed(250)
+                                                .suffix(" kbps"),
+                                        )
+                                        .changed()
+                                    {
+                                        dirty = true;
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(theme::text(ui, tr("Chave RTMP"), 12.0, FontWeight::Regular, p.fg_2));
+                                    let key_buf = app.dest_key_inputs.entry(dest.id.clone()).or_default();
+                                    ui.add(
+                                        egui::TextEdit::singleline(key_buf)
+                                            .password(true)
+                                            .desired_width(260.0)
+                                            .hint_text(if dest.has_key {
+                                                tr("•••••••••••• (substituir)")
+                                            } else {
+                                                tr("Cole sua stream key aqui")
+                                            }),
+                                    );
+                                    let enabled = !key_buf.trim().is_empty();
+                                    if theme::button(
+                                        ui,
+                                        tr("Salvar no cofre"),
+                                        BtnOpts::new(Btn::Secondary).small().enabled(enabled),
+                                    )
+                                    .clicked()
+                                    {
+                                        save_key_req = Some((dest.id.clone(), key_buf.trim().to_string()));
+                                        key_buf.clear();
+                                    }
+                                });
+                            });
+                        }
+                    }
+                });
 
-                if let Some((dest_id, key)) = save_key_req {
-                    let engine = app.engine.clone();
-                    let tx = app.bg_tx.clone();
-                    app.rt.spawn(async move {
-                        let res = engine
-                            .handle_command(
-                                "dest_set_key",
-                                json!({ "destinationId": dest_id, "key": key }),
+                theme::list_group(ui, Some(tr("Qualidade")), |g, ui| {
+                    let bitrate = app.settings.stream_encoder.max_bitrate_kbps;
+                    g.row(
+                        ui,
+                        tr("Bitrate máximo"),
+                        Some(tr("Teto enviado à plataforma; o encoder e o codec ficam em Saída e gravação")),
+                        |ui| {
+                            if theme::button(
+                                ui,
+                                tr("Ajustar"),
+                                BtnOpts::new(Btn::Secondary).small(),
                             )
-                            .await;
-                        let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                        let snap = engine.store.snapshot();
-                        let _ = tx.send(BgUiMsg::SettingsRefreshed(snap));
-                        let _ = tx.send(BgUiMsg::Toast {
-                            message: if ok {
-                                tr("Chave salva com segurança no cofre nativo.").to_string()
-                            } else {
-                                res.get("error")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(tr("Chave inválida."))
-                                    .to_string()
-                            },
-                            is_error: !ok,
+                            .clicked()
+                            {
+                                open_settings_category(ui.ctx(), SettingsCat::Saida);
+                                app.active_tab = NavTab::Settings;
+                            }
+                            ui.label(theme::num_text(
+                                ui,
+                                format!("{bitrate} kbps"),
+                                12.0,
+                                FontWeight::Medium,
+                                p.fg_2,
+                            ));
+                        },
+                    );
+                });
+
+                if adding {
+                    theme::list_group(ui, Some(tr("Novo destino RTMP")), |g, ui| {
+                        g.block(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut app.new_dest_name)
+                                        .desired_width(150.0)
+                                        .hint_text(tr("Nome")),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut app.new_dest_server)
+                                        .desired_width(260.0)
+                                        .hint_text(tr("rtmp://servidor/app")),
+                                );
+                                if theme::button(
+                                    ui,
+                                    tr("Adicionar"),
+                                    BtnOpts::new(Btn::Accent)
+                                        .small()
+                                        .enabled(!app.new_dest_name.trim().is_empty()),
+                                )
+                                .clicked()
+                                {
+                                    add_request = true;
+                                }
+                            });
                         });
                     });
                 }
             });
         });
+
+    ui.data_mut(|d| d.insert_temp(add_id, adding));
+
+    if add_request {
+        app.settings.destinations.push(Destination {
+            id: format!("custom-{}", Uuid::new_v4()),
+            platform: PlatformId::Custom,
+            name: app.new_dest_name.trim().to_string(),
+            enabled: false,
+            server: app.new_dest_server.trim().to_string(),
+            has_key: false,
+            orientation: CanvasOrientation::Horizontal,
+            bitrate_kbps: 6000,
+            account: None,
+        });
+        app.new_dest_name.clear();
+        app.new_dest_server = "rtmp://".to_string();
+        dirty = true;
+    }
+
+    if twitch_start {
+        let engine = app.engine.clone();
+        let tx = app.bg_tx.clone();
+        app.rt.spawn(async move {
+            let res = engine
+                .handle_command("dest_twitch_login", json!({ "id": "twitch-main" }))
+                .await;
+            if let Some(err) = crate::native_ui::errors::check_response(&res) {
+                let _ = tx.send(BgUiMsg::Error(err));
+            } else if let Ok(st) = serde_json::from_value::<TwitchLoginState>(res) {
+                let _ = tx.send(BgUiMsg::TwitchLogin(st));
+            }
+        });
+    }
+
+    if dirty {
+        app.persist_destinations();
+    }
+
+    if let Some((dest_id, key)) = save_key_req {
+        let engine = app.engine.clone();
+        let tx = app.bg_tx.clone();
+        app.rt.spawn(async move {
+            let res = engine
+                .handle_command(
+                    "dest_set_key",
+                    json!({ "destinationId": dest_id, "key": key }),
+                )
+                .await;
+            let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            let snap = engine.store.snapshot();
+            let _ = tx.send(BgUiMsg::SettingsRefreshed(snap));
+            let _ = tx.send(BgUiMsg::Toast {
+                message: if ok {
+                    tr("Chave salva com segurança no cofre nativo.").to_string()
+                } else {
+                    res.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(tr("Chave inválida."))
+                        .to_string()
+                },
+                is_error: !ok,
+            });
+        });
+    }
 }
 
 // ------------------------------------------------------------------ Tela: Widgets & Kit
 
+/// Filtro da página de widgets.
+const WIDGET_FILTERS: [&str; 2] = ["Todos", "Na cena"];
+
 pub(crate) fn show_widgets_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
-    let prism = ui.ctx().prism_theme();
+    let p = pal(ui);
+    let filter_id = Id::unique("widgets_filter");
+    let mut filter: usize = ui.data(|d| d.get_temp(filter_id)).unwrap_or(0);
+
+    // Arquivos de widget já usados na cena que está sendo editada (filtro "Na cena").
+    let in_scene: Vec<String> = app
+        .editing_scene()
+        .map(|s| {
+            s.items
+                .iter()
+                .filter_map(|i| i.settings.kit_widget.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let kit = app.loaded_kit.clone();
+    let widgets: Vec<KitOverlay> = kit.as_ref().map(|k| k.widgets.clone()).unwrap_or_default();
+    let mut add_widget: Option<KitOverlay> = None;
+    let mut pick_folder_req = false;
 
     egui::CentralPanel::default()
-        .frame(Frame::NONE.inner_margin(page_margin(ui)))
+        .frame(Frame::NONE)
         .show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.label(
-                    RichText::new(tr("Widgets & Kit de Overlays"))
-                        .size(21.0)
-                        .semibold()
-                        .color(prism.palette.text_primary),
-                );
-                ui.label(
-                    RichText::new(
-                        tr("Carregue sua pasta de overlays HTML com parsing estático seguro em Rust (sem eval)."),
-                    )
-                    .size(12.5)
-                    .color(prism.palette.text_secondary),
-                );
-                ui.add_space(14.0);
+            page(ui, 900.0, |ui| {
+                let subtitle = match &kit {
+                    Some(k) => pick(
+                        format!("{} widgets encontrados no seu kit", k.widgets.len()),
+                        format!("{} widgets found in your kit", k.widgets.len()),
+                    ),
+                    None => tr("Carregue uma pasta de kit para ver seus widgets").to_string(),
+                };
+                theme::page_title(ui, tr("Widgets"), &subtitle, |ui| {
+                    theme::segmented(ui, &mut filter, &[tr(WIDGET_FILTERS[0]), tr(WIDGET_FILTERS[1])]);
+                });
 
-                GlassCard::new()
-                    .elevation(GlassElevation::Elevated)
-                    .padding(Margin::same(16))
-                    .fill_width(true)
+                // Barra da pasta do kit
+                Frame::NONE
+                    .fill(p.ink_1)
+                    .stroke(Stroke::new(1.0, p.line))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin {
+                        left: 12,
+                        right: 6,
+                        top: 0,
+                        bottom: 0,
+                    })
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.set_height(40.0);
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_centered(|ui| {
+                            theme::icon(ui, Icon::Folder, 15.0, p.fg_2);
+                            ui.label(theme::text(ui, tr("Pasta do kit"), 12.5, FontWeight::Regular, p.fg_2));
                             let cur = app
                                 .settings
                                 .kit_path
-                                .as_deref()
-                                .unwrap_or(tr("Nenhuma pasta selecionada"));
-                            ui.vertical(|ui| {
-                                theme::section_heading(ui, tr("PASTA DO KIT"), &prism);
-                                ui.label(
-                                    RichText::new(cur)
-                                        .monospace()
-                                        .size(12.0)
-                                        .color(prism.palette.text_secondary),
-                                );
-                            });
+                                .clone()
+                                .unwrap_or_else(|| tr("Nenhuma pasta selecionada").to_string());
+                            ui.add(egui::Label::new(theme::num_text(ui, cur, 12.0, FontWeight::Regular, p.fg)).truncate());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if theme::button(ui, tr("Selecionar pasta do kit…"), BtnOpts::new(Btn::Accent).icon(Icon::Folder)).clicked() {
-                                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                        let p = folder.to_string_lossy().to_string();
-                                        app.settings.kit_path = Some(p.clone());
-                                        app.persist_settings(json!({ "kitPath": p }));
-                                        app.load_kit_async(p);
-                                    }
+                                if theme::button(ui, tr("Trocar"), BtnOpts::new(Btn::Secondary).small()).clicked() {
+                                    pick_folder_req = true;
                                 }
                             });
                         });
                     });
+                ui.add_space(18.0);
 
-                ui.add_space(14.0);
-                if let Some(ref kit) = app.loaded_kit {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(&kit.name)
-                                .size(16.0)
-                                .semibold()
-                                .color(prism.palette.text_primary),
-                        );
-                        ui.add(
-                            GlassBadge::new(&format!("{} widgets", kit.widgets.len()))
-                                .variant(BadgeVariant::Accent),
-                        );
+                if kit.is_none() || widgets.is_empty() {
+                    theme::empty_state(
+                        ui,
+                        Icon::Folder,
+                        tr("Selecione uma pasta de kit para listar overlays, alertas e telas de pausa."),
+                        tr("Os widgets HTML são lidos com parsing estático seguro, sem executar scripts."),
+                    );
+                    ui.vertical_centered(|ui| {
+                        if theme::button(
+                            ui,
+                            tr("Selecionar pasta do kit…"),
+                            BtnOpts::new(Btn::Accent).icon(Icon::Folder).height(32.0),
+                        )
+                        .clicked()
+                        {
+                            pick_folder_req = true;
+                        }
                     });
-                    ui.add_space(8.0);
-                    for w in &kit.widgets {
-                        GlassCard::new()
-                            .elevation(GlassElevation::Subtle)
-                            .padding(Margin::same(13))
-                            .fill_width(true)
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            RichText::new(&w.name)
-                                                .semibold()
-                                                .color(prism.palette.text_primary),
-                                        );
-                                        ui.label(
-                                            RichText::new(&w.description)
-                                                .size(11.8)
-                                                .color(prism.palette.text_secondary),
-                                        );
-                                    });
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.add(
-                                            GlassBadge::new(&format!("{}×{}", w.width, w.height))
-                                                .variant(BadgeVariant::Neutral),
-                                        );
-                                    });
-                                });
-                            });
-                        ui.add_space(6.0);
-                    }
-                } else {
-                    GlassCard::new()
-                        .elevation(GlassElevation::Subtle)
-                        .padding(Margin::same(18))
-                        .fill_width(true)
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(tr("Selecione uma pasta de kit para listar overlays, alertas e telas de pausa."))
-                                    .color(prism.palette.text_secondary),
-                            );
-                        });
+                    return;
+                }
+
+                let visible: Vec<&KitOverlay> = widgets
+                    .iter()
+                    .filter(|w| filter == 0 || in_scene.contains(&w.file))
+                    .collect();
+                let cols = if ui.available_width() >= 760.0 { 3 } else { 2 };
+                let gap = 14.0;
+                let col_w = (ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32;
+                for row in visible.chunks(cols) {
+                    ui.columns(cols, |columns| {
+                        for (i, w) in row.iter().enumerate() {
+                            if let Some(req) = widget_card(&mut columns[i], w, col_w) {
+                                add_widget = Some(req);
+                            }
+                        }
+                    });
+                    ui.add_space(gap);
+                }
+                if visible.is_empty() {
+                    ui.label(theme::text(
+                        ui,
+                        tr("Nenhum widget desta pasta está na cena atual."),
+                        12.5,
+                        FontWeight::Regular,
+                        p.fg_3,
+                    ));
                 }
             });
         });
+
+    ui.data_mut(|d| d.insert_temp(filter_id, filter));
+
+    if pick_folder_req {
+        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+            let path = folder.to_string_lossy().to_string();
+            app.settings.kit_path = Some(path.clone());
+            app.persist_settings(json!({ "kitPath": path }));
+            app.load_kit_async(path);
+        }
+    }
+
+    if let Some(w) = add_widget {
+        add_kit_widget_to_scene(app, &w);
+    }
+}
+
+/// Um cartão de widget: prévia 16:9 em preto, nome, descrição e, no hover, "Adicionar à cena".
+/// Devolve o widget quando o botão é clicado.
+fn widget_card(ui: &mut Ui, w: &KitOverlay, width: f32) -> Option<KitOverlay> {
+    let p = pal(ui);
+    let mut request = None;
+    Frame::NONE
+        .fill(p.ink_1)
+        .stroke(Stroke::new(1.0, p.line))
+        .corner_radius(CornerRadius::same(12))
+        .show(ui, |ui| {
+            ui.set_width(width);
+            let (pv, _) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
+            let painter = ui.painter();
+            painter.rect_filled(
+                pv,
+                CornerRadius {
+                    nw: 12,
+                    ne: 12,
+                    sw: 0,
+                    se: 0,
+                },
+                PREVIEW_FILL,
+            );
+            painter.line_segment(
+                [pv.left_bottom(), pv.right_bottom()],
+                Stroke::new(1.0, p.line),
+            );
+            paint_icon(
+                painter,
+                Rect::from_center_size(pv.center(), Vec2::splat(22.0)),
+                Icon::Globe,
+                p.fg_4,
+            );
+            painter.text(
+                pv.left_bottom() + vec2(10.0, -10.0),
+                Align2::LEFT_BOTTOM,
+                format!("{}×{}", w.width, w.height),
+                theme::num_font(ui, 10.5, FontWeight::Regular),
+                p.fg_4,
+            );
+            if ui.rect_contains_pointer(pv) {
+                let btn =
+                    Rect::from_min_size(pv.right_bottom() - vec2(158.0, 36.0), vec2(148.0, 26.0));
+                ui.scope_builder(UiBuilder::new().max_rect(btn), |ui| {
+                    if theme::button(
+                        ui,
+                        tr("Adicionar à cena"),
+                        BtnOpts::new(Btn::Accent).small(),
+                    )
+                    .clicked()
+                    {
+                        request = Some(w.clone());
+                    }
+                });
+            }
+            Frame::NONE
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(width - 24.0);
+                    ui.add(
+                        egui::Label::new(theme::text(ui, &w.name, 13.0, FontWeight::Medium, p.fg))
+                            .truncate(),
+                    );
+                    ui.add(
+                        egui::Label::new(theme::text(
+                            ui,
+                            &w.description,
+                            11.5,
+                            FontWeight::Regular,
+                            p.fg_3,
+                        ))
+                        .truncate(),
+                    );
+                });
+        });
+    request
+}
+
+/// Cria um item de navegador (HTML) na cena atual com o arquivo do widget do kit.
+fn add_kit_widget_to_scene(app: &mut PrismCastNativeApp, w: &KitOverlay) {
+    app.add_simple_source(SourceType::BrowserSource);
+    if let Some(scene) = app.editing_scene_mut() {
+        if let Some(item) = scene.items.iter_mut().max_by_key(|i| i.transform.z_index) {
+            item.name = w.name.clone();
+            item.settings.url = Some(w.url.clone());
+            item.settings.width = Some(w.width);
+            item.settings.height = Some(w.height);
+            item.settings.kit_widget = Some(w.file.clone());
+        }
+    }
+    app.persist_scenes();
 }
 
 // ------------------------------------------------------------------ Tela: Rede Local (LAN P2P)
 
+/// Código de pareamento com espaço no meio (`482 913`).
+pub(crate) fn format_pin(pin: &str) -> String {
+    if pin.len() == 6 && pin.chars().all(|c| c.is_ascii_digit()) {
+        format!("{} {}", &pin[..3], &pin[3..])
+    } else {
+        pin.to_string()
+    }
+}
+
 pub(crate) fn show_lan_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
-    let prism = ui.ctx().prism_theme();
+    let p = pal(ui);
+    let hosting = app.lan_hosting;
+    let mut host_toggle: Option<bool> = None;
+    let mut regen = false;
+    let mut firewall = false;
+    let mut copy_pin: Option<String> = None;
 
     egui::CentralPanel::default()
-        .frame(Frame::NONE.inner_margin(page_margin(ui)))
+        .frame(Frame::NONE)
         .show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(tr("Rede Local (LAN P2P)"))
-                            .size(21.0)
-                            .semibold()
-                            .color(prism.palette.text_primary),
-                    );
-                    if app.lan_hosting {
-                        ui.add(
-                            GlassBadge::new(tr("HOST ATIVO"))
-                                .variant(BadgeVariant::Success)
-                                .dot(true),
-                        );
-                    }
-                });
-                ui.label(
-                    RichText::new(
-                        tr("Compartilhe a saída do estúdio em ultra-baixa latência na rede local com descoberta UDP e PIN."),
-                    )
-                    .size(12.5)
-                    .color(prism.palette.text_secondary),
+            page(ui, 680.0, |ui| {
+                theme::page_title(
+                    ui,
+                    tr("Rede local"),
+                    tr("Envie ou receba tela entre computadores da mesma rede, sem passar pela internet"),
+                    |ui| {
+                        if hosting {
+                            theme::chip(ui, tr("HOST ATIVO"), theme::SPEC_GREEN);
+                        }
+                    },
                 );
-                ui.add_space(14.0);
 
-                GlassCard::new()
-                    .elevation(GlassElevation::Elevated)
-                    .padding(Margin::same(16))
-                    .fill_width(true)
-                    .show(ui, |ui| {
+                let two_cols = ui.available_width() >= 560.0;
+                let gap = 14.0;
+                let card_w = if two_cols {
+                    (ui.available_width() - gap) / 2.0
+                } else {
+                    ui.available_width()
+                };
+                let mut this_card = |ui: &mut Ui| {
+                    lan_card(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    RichText::new(tr("Transmitir na rede local (Host)"))
-                                        .size(15.0)
-                                        .semibold()
-                                        .color(prism.palette.text_primary),
-                                );
-                                if app.lan_hosting {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} {}:{} · PIN: {}",
-                                            tr("Ativo em"),
-                                            app.lan_ip,
-                                            app.lan_port,
-                                            app.lan_pin.as_deref().unwrap_or(tr("livre"))
-                                        ))
-                                        .monospace()
-                                        .color(prism.palette.accent),
-                                    );
-                                } else {
-                                    ui.label(
-                                        RichText::new(tr("Parado"))
-                                            .color(prism.palette.text_secondary),
-                                    );
-                                }
-                            });
+                            ui.label(theme::text(ui, tr("Este computador"), 14.0, FontWeight::Semibold, p.fg));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if app.lan_hosting {
-                                    if ui
-                                        .add(
-                                            GlassButton::secondary(tr("Parar Host LAN"))
-                                                .pill(true)
-                                                .min_size(Vec2::new(0.0, 32.0)),
-                                        )
-                                        .clicked()
-                                    {
-                                        let engine = app.engine.clone();
-                                        let tx = app.bg_tx.clone();
-                                        app.rt.spawn(async move {
-                                            let _ = engine
-                                                .handle_command("host_stop", Value::Null)
-                                                .await;
-                                            let _ = tx.send(BgUiMsg::LanHostStopped);
-                                        });
-                                    }
-                                } else if theme::tally_button(ui, tr("Iniciar Host LAN")).clicked() {
-                                    let engine = app.engine.clone();
-                                    let tx = app.bg_tx.clone();
-                                    let req_pin = app.settings.require_pin;
-                                    let host_name = app.settings.host_name.clone();
-                                    app.rt.spawn(async move {
-                                        let res = engine
-                                            .handle_command(
-                                                "host_start",
-                                                json!({
-                                                    "hostName": host_name,
-                                                    "requirePin": req_pin,
-                                                    "sourceName": "PrismCast Studio",
-                                                    "sourceKind": "screen",
-                                                }),
-                                            )
-                                            .await;
-                                        if res.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                                            let ip = res
-                                                .get("ip")
-                                                .and_then(|v| v.as_str())
-                                                .unwrap_or("127.0.0.1")
-                                                .to_string();
-                                            let port = res
-                                                .get("port")
-                                                .and_then(|v| v.as_u64())
-                                                .unwrap_or(41235)
-                                                as u16;
-                                            let pin = res
-                                                .get("pin")
-                                                .and_then(|v| v.as_str())
-                                                .map(str::to_string);
-                                            let _ =
-                                                tx.send(BgUiMsg::LanHostStarted { ip, port, pin });
-                                        }
-                                    });
+                                let mut on = hosting;
+                                if theme::toggle(ui, &mut on).changed() {
+                                    host_toggle = Some(on);
                                 }
                             });
                         });
-
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    GlassToggle::new(&mut app.settings.require_pin)
-                                        .label(tr("Exigir código PIN (6 dígitos)")),
-                                )
-                                .changed()
-                            {
-                                app.persist_settings(
-                                    json!({ "requirePin": app.settings.require_pin }),
-                                );
+                        ui.add_space(4.0);
+                        let host_name = app.settings.host_name.clone();
+                        ui.label(theme::text(
+                            ui,
+                            format!("{} {host_name}. {}", tr("Visível como"), tr("Digite o código no outro aparelho.")),
+                            12.0,
+                            FontWeight::Regular,
+                            p.fg_3,
+                        ));
+                        ui.add_space(14.0);
+                        match (&app.lan_pin, hosting) {
+                            (Some(pin), true) => {
+                                ui.label(theme::num_text(ui, format_pin(pin), 34.0, FontWeight::Medium, p.fg));
                             }
-                            ui.add_space(12.0);
-                            if ui
-                                .add(
-                                    GlassButton::secondary(tr("Autorizar Firewall"))
-                                        .pill(true)
-                                        .min_size(Vec2::new(0.0, 28.0)),
-                                )
-                                .clicked()
-                            {
-                                let engine = app.engine.clone();
-                                let tx = app.bg_tx.clone();
-                                app.rt.spawn(async move {
-                                    let res = engine
-                                        .handle_command("firewall_authorize", Value::Null)
-                                        .await;
-                                    let ok =
-                                        res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                                    let _ = tx.send(BgUiMsg::FirewallChecked(ok));
-                                    let _ = tx.send(BgUiMsg::Toast {
-                                        message: if ok {
-                                            tr("Regras de firewall verificadas.").to_string()
-                                        } else {
-                                            tr("Não foi possível autorizar o firewall automaticamente.")
-                                                .to_string()
-                                        },
-                                        is_error: !ok,
-                                    });
-                                });
-                            }
-                        });
-                    });
-
-                ui.add_space(12.0);
-                GlassCard::new()
-                    .elevation(GlassElevation::Elevated)
-                    .padding(Margin::same(16))
-                    .fill_width(true)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(tr("Computadores encontrados na LAN"))
-                                    .size(15.0)
-                                    .semibold()
-                                    .color(prism.palette.text_primary),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if theme::button(
+                            (None, true) => {
+                                ui.label(theme::text(
                                     ui,
-                                    tr("Procurar na rede"),
-                                    BtnOpts::new(Btn::Secondary).icon(Icon::Refresh).small(),
-                                )
-                                .clicked()
-                                {
-                                    let engine = app.engine.clone();
-                                    let tx = app.bg_tx.clone();
-                                    app.rt.spawn(async move {
-                                        let _ = engine
-                                            .handle_command("discovery_start", Value::Null)
-                                            .await;
-                                        let res = engine
-                                            .handle_command("discovery_refresh", Value::Null)
-                                            .await;
-                                        if let Ok(hosts) =
-                                            serde_json::from_value::<Vec<DiscoveredHost>>(res)
-                                        {
-                                            let _ = tx.send(BgUiMsg::DiscoveredHosts(hosts));
-                                        }
-                                    });
-                                }
-                            });
-                        });
-                        ui.add_space(8.0);
-                        if app.lan_hosts.is_empty() {
-                            ui.label(
-                                RichText::new(tr("Nenhum host PrismCast detectado nesta rede."))
-                                    .color(prism.palette.text_muted),
-                            );
-                        } else {
-                            for h in &app.lan_hosts {
-                                GlassCard::new()
-                                    .elevation(GlassElevation::Subtle)
-                                    .padding(Margin::symmetric(12, 8))
-                                    .fill_width(true)
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(&h.name)
-                                                    .semibold()
-                                                    .color(prism.palette.text_primary),
-                                            );
-                                            ui.add(
-                                                GlassBadge::new(&format!("{}:{}", h.ip, h.port))
-                                                    .variant(BadgeVariant::Accent),
-                                            );
-                                            ui.label(
-                                                RichText::new(&h.source_name)
-                                                    .color(prism.palette.text_secondary),
-                                            );
-                                        });
-                                    });
-                                ui.add_space(5.0);
+                                    tr("Sem código: o host aceita conexões livres."),
+                                    12.5,
+                                    FontWeight::Regular,
+                                    p.fg_3,
+                                ));
+                            }
+                            _ => {
+                                ui.label(theme::text(
+                                    ui,
+                                    tr("Ligue o host para gerar um código."),
+                                    12.5,
+                                    FontWeight::Regular,
+                                    p.fg_3,
+                                ));
                             }
                         }
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if let (Some(pin), true) = (&app.lan_pin, hosting) {
+                                if theme::button(ui, tr("Copiar"), BtnOpts::new(Btn::Secondary).small()).clicked() {
+                                    copy_pin = Some(pin.clone());
+                                }
+                                if theme::button(ui, tr("Gerar novo"), BtnOpts::new(Btn::Ghost).small()).clicked() {
+                                    regen = true;
+                                }
+                            }
+                        });
                     });
+                };
+                let receiving = |ui: &mut Ui| {
+                    lan_card(ui, |ui| {
+                        ui.label(theme::text(ui, tr("Recebendo agora"), 14.0, FontWeight::Semibold, p.fg));
+                        ui.add_space(10.0);
+                        let frame_h = card_w * 9.0 / 16.0;
+                        let (rect, _) = ui.allocate_exact_size(vec2(card_w - 36.0, frame_h.min(150.0)), Sense::hover());
+                        ui.painter()
+                            .rect_filled(rect, CornerRadius::same(8), PREVIEW_FILL);
+                        ui.painter().rect_stroke(
+                            rect,
+                            CornerRadius::same(8),
+                            Stroke::new(1.0, p.line_2),
+                            StrokeKind::Inside,
+                        );
+                        let glyph = if hosting {
+                            tr("Enviando a saída do estúdio")
+                        } else {
+                            tr("Nada chegando agora")
+                        };
+                        ui.painter().text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            glyph,
+                            theme::font(ui, 12.0, FontWeight::Regular),
+                            p.fg_3,
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            theme::status_dot(ui, if hosting { theme::SPEC_GREEN } else { p.fg_4 }, hosting);
+                            let state = if hosting {
+                                format!("{}:{}", app.lan_ip, app.lan_port)
+                            } else {
+                                tr("Parado").to_string()
+                            };
+                            ui.label(theme::num_text(ui, state, 12.0, FontWeight::Regular, p.fg_2));
+                        });
+                    });
+                };
+                if two_cols {
+                    ui.columns(2, |cols| {
+                        this_card(&mut cols[0]);
+                        receiving(&mut cols[1]);
+                    });
+                } else {
+                    this_card(ui);
+                    ui.add_space(gap);
+                    receiving(ui);
+                }
+                ui.add_space(22.0);
+
+                theme::list_group(ui, Some(tr("Opções")), |g, ui| {
+                    let mut require_pin = app.settings.require_pin;
+                    g.row(
+                        ui,
+                        tr("Exigir código PIN (6 dígitos)"),
+                        Some(tr("Aparelhos precisam digitar o código para conectar")),
+                        |ui| {
+                            if theme::toggle(ui, &mut require_pin).changed() {
+                                app.settings.require_pin = require_pin;
+                                app.persist_settings(json!({ "requirePin": require_pin }));
+                            }
+                        },
+                    );
+                    g.row(
+                        ui,
+                        tr("Firewall do Windows"),
+                        Some(tr("Libera a porta do host para a rede local")),
+                        |ui| {
+                            if theme::button(ui, tr("Autorizar Firewall"), BtnOpts::new(Btn::Secondary).small()).clicked() {
+                                firewall = true;
+                            }
+                        },
+                    );
+                });
+
+                theme::list_group(ui, Some(tr("Aparelhos encontrados")), |g, ui| {
+                    if app.lan_hosts.is_empty() {
+                        g.row(
+                            ui,
+                            tr("Nenhum host PrismCast detectado nesta rede."),
+                            None,
+                            |_ui| {},
+                        );
+                    }
+                    for h in &app.lan_hosts {
+                        let letter = h.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
+                        let desc = format!("{}:{} · {}", h.ip, h.port, h.source_name);
+                        g.row_lead(ui, |ui| theme::platform_badge(ui, &letter, None, false), &h.name, Some(&desc), |_ui| {});
+                    }
+                });
             });
         });
+
+    if let Some(pin) = copy_pin {
+        ui.ctx().copy_text(pin);
+    }
+    if let Some(on) = host_toggle {
+        if on {
+            start_lan_host(app);
+        } else {
+            stop_lan_host(app);
+        }
+    }
+    if regen && hosting {
+        let engine = app.engine.clone();
+        let tx = app.bg_tx.clone();
+        app.rt.spawn(async move {
+            let _ = engine.handle_command("host_stop", Value::Null).await;
+            let _ = tx.send(BgUiMsg::LanHostStopped);
+        });
+        start_lan_host(app);
+    }
+    if firewall {
+        let engine = app.engine.clone();
+        let tx = app.bg_tx.clone();
+        app.rt.spawn(async move {
+            let res = engine
+                .handle_command("firewall_authorize", Value::Null)
+                .await;
+            let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            let _ = tx.send(BgUiMsg::FirewallChecked(ok));
+            let _ = tx.send(BgUiMsg::Toast {
+                message: if ok {
+                    tr("Regras de firewall verificadas.").to_string()
+                } else {
+                    tr("Não foi possível autorizar o firewall automaticamente.").to_string()
+                },
+                is_error: !ok,
+            });
+        });
+    }
+}
+
+/// Cartão da página Rede local: fundo `ink_1`, borda `line`, raio 12, padding 18.
+fn lan_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let p = pal(ui);
+    Frame::NONE
+        .fill(p.ink_1)
+        .stroke(Stroke::new(1.0, p.line))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(18))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical(|ui| add(ui));
+        });
+}
+
+/// Inicia o host LAN com as preferências atuais (mesma chamada de antes do redesign).
+fn start_lan_host(app: &mut PrismCastNativeApp) {
+    let engine = app.engine.clone();
+    let tx = app.bg_tx.clone();
+    let req_pin = app.settings.require_pin;
+    let host_name = app.settings.host_name.clone();
+    app.rt.spawn(async move {
+        let res = engine
+            .handle_command(
+                "host_start",
+                json!({
+                    "hostName": host_name,
+                    "requirePin": req_pin,
+                    "sourceName": "PrismCast Studio",
+                    "sourceKind": "screen",
+                }),
+            )
+            .await;
+        if res.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+            let ip = res
+                .get("ip")
+                .and_then(|v| v.as_str())
+                .unwrap_or("127.0.0.1")
+                .to_string();
+            let port = res.get("port").and_then(|v| v.as_u64()).unwrap_or(41235) as u16;
+            let pin = res.get("pin").and_then(|v| v.as_str()).map(str::to_string);
+            let _ = tx.send(BgUiMsg::LanHostStarted { ip, port, pin });
+        }
+    });
+}
+
+/// Para o host LAN.
+fn stop_lan_host(app: &mut PrismCastNativeApp) {
+    let engine = app.engine.clone();
+    let tx = app.bg_tx.clone();
+    app.rt.spawn(async move {
+        let _ = engine.handle_command("host_stop", Value::Null).await;
+        let _ = tx.send(BgUiMsg::LanHostStopped);
+    });
 }
 
 // ------------------------------------------------------------------ Tela: Ajustes
 
+/// Categorias de Ajustes (SPEC §3.5). A ordem é a da coluna de navegação.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsCat {
+    Geral,
+    Aparencia,
+    Video,
+    Audio,
+    Saida,
+    Atalhos,
+    Plugins,
+    Scripts,
+    Ndi,
+    Rede,
+    Sobre,
+}
+
+/// Categorias na ordem da coluna; o separador fica antes de Plugins.
+const SETTINGS_CATS: [SettingsCat; 11] = [
+    SettingsCat::Geral,
+    SettingsCat::Aparencia,
+    SettingsCat::Video,
+    SettingsCat::Audio,
+    SettingsCat::Saida,
+    SettingsCat::Atalhos,
+    SettingsCat::Plugins,
+    SettingsCat::Scripts,
+    SettingsCat::Ndi,
+    SettingsCat::Rede,
+    SettingsCat::Sobre,
+];
+
+const SETTINGS_SEPARATOR_BEFORE: SettingsCat = SettingsCat::Plugins;
+
+fn settings_cat_index_id() -> Id {
+    Id::unique("settings_category_index")
+}
+
+/// Abre Ajustes na categoria pedida (usado por atalhos entre páginas).
+pub(crate) fn open_settings_category(ctx: &egui::Context, cat: SettingsCat) {
+    let idx = SETTINGS_CATS.iter().position(|c| *c == cat).unwrap_or(0);
+    ctx.data_mut(|d| d.insert_temp(settings_cat_index_id(), idx));
+}
+
+fn settings_cat_label(cat: SettingsCat) -> &'static str {
+    match cat {
+        SettingsCat::Geral => tr("Geral"),
+        SettingsCat::Aparencia => tr("Aparência"),
+        SettingsCat::Video => tr("Vídeo"),
+        SettingsCat::Audio => tr("Áudio"),
+        SettingsCat::Saida => tr("Saída e gravação"),
+        SettingsCat::Atalhos => tr("Atalhos"),
+        SettingsCat::Plugins => tr("Plugins"),
+        SettingsCat::Scripts => tr("Scripts"),
+        SettingsCat::Ndi => tr("NDI e câmera virtual"),
+        SettingsCat::Rede => tr("Rede"),
+        SettingsCat::Sobre => tr("Sobre"),
+    }
+}
+
+fn settings_cat_icon(cat: SettingsCat) -> Icon {
+    match cat {
+        SettingsCat::Geral => Icon::Sliders,
+        SettingsCat::Aparencia => Icon::Swatch,
+        SettingsCat::Video => Icon::Monitor,
+        SettingsCat::Audio => Icon::Volume,
+        SettingsCat::Saida => Icon::Record,
+        SettingsCat::Atalhos => Icon::Keyboard,
+        SettingsCat::Plugins => Icon::Bolt,
+        SettingsCat::Scripts => Icon::Text,
+        SettingsCat::Ndi => Icon::Camera,
+        SettingsCat::Rede => Icon::Network,
+        SettingsCat::Sobre => Icon::Menu,
+    }
+}
+
+/// Título e subtítulo da página de cada categoria.
+fn settings_cat_heading(cat: SettingsCat) -> (&'static str, &'static str) {
+    match cat {
+        SettingsCat::Geral => (
+            tr("Geral"),
+            tr("Comportamento durante a live, assistentes e importação."),
+        ),
+        SettingsCat::Aparencia => (
+            tr("Aparência"),
+            tr("Tema, espectro e a escala da interface."),
+        ),
+        SettingsCat::Video => (
+            tr("Vídeo"),
+            tr("Resolução, quadros por segundo e o pipeline de GPU."),
+        ),
+        SettingsCat::Audio => (
+            tr("Áudio"),
+            tr("Taxa e canais do áudio enviado ao encoder."),
+        ),
+        SettingsCat::Saida => (
+            tr("Saída e gravação"),
+            tr("Encoder, bitrate, pasta e formato dos arquivos."),
+        ),
+        SettingsCat::Atalhos => (tr("Atalhos"), tr("Teclas de atalho para ações do estúdio.")),
+        SettingsCat::Plugins => (tr("Plugins"), tr("Filtros de vídeo e áudio instalados.")),
+        SettingsCat::Scripts => (
+            tr("Scripts"),
+            tr("Automações em Rhai que reagem a eventos."),
+        ),
+        SettingsCat::Ndi => (
+            tr("NDI e câmera virtual"),
+            tr("Saídas NDI e a câmera virtual do sistema."),
+        ),
+        SettingsCat::Rede => (
+            tr("Rede"),
+            tr("Reconexão, atraso da transmissão e controle externo."),
+        ),
+        SettingsCat::Sobre => (tr("Sobre"), tr("Versão instalada e atualizações.")),
+    }
+}
+
 pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
-    let prism = ui.ctx().prism_theme();
+    let wide = LayoutMetrics::from_ctx(ui.ctx()).wclass != WidthClass::S;
+    let search_id = Id::unique("settings_search");
+    let mut query: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
+    let mut idx: usize = ui
+        .data(|d| d.get_temp(settings_cat_index_id()))
+        .unwrap_or(0)
+        .min(SETTINGS_CATS.len() - 1);
 
     egui::CentralPanel::default()
-        .frame(Frame::NONE.inner_margin(page_margin(ui)))
+        .frame(Frame::NONE)
         .show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.label(
-                    RichText::new(tr("Ajustes do Estúdio"))
-                        .size(21.0)
-                        .semibold()
-                        .color(prism.palette.text_primary),
-                );
-                ui.label(
-                    RichText::new(
-                        tr("Personalize a aparência PrismGlass, o pipeline GPU Zero-Copy, a Câmera Virtual e integrações."),
-                    )
-                    .size(12.5)
-                    .color(prism.palette.text_secondary),
-                );
-                ui.add_space(14.0);
-                super::autoconfig::show_settings_tools_card(app, ui);
-                ui.add_space(14.0);
-
-                super::settings_video::show_video_settings(app, ui);
-                super::settings_audio::show_audio_settings(app, ui);
-                super::settings_output::show_output_settings(app, ui);
-                super::settings_ndi::show_ndi_settings(app, ui);
-                super::settings_network::show_network_settings(app, ui);
-                super::settings_hotkeys::show_hotkeys_settings(app, ui);
-                super::settings_scripts::show_scripts_settings(app, ui);
-                super::settings_plugins::show_plugins_settings(app, ui);
-                super::show_obs_import_card(app, ui);
-
-                // 0. Aparência: galeria de temas Prism / clássicos, cor de destaque e material
-                GlassCard::new()
-                    .elevation(GlassElevation::Elevated)
-                    .padding(Margin::same(16))
-                    .fill_width(true)
-                    .show(ui, |ui| {
-                        let mut app_dirty = false;
-                        ui.horizontal(|ui| {
-                            theme::icon(ui, Icon::Swatch, 16.0, prism.palette.accent);
-                            ui.label(theme::text(ui, tr("Aparência"), 15.5, FontWeight::Semibold, prism.palette.text_primary));
-                            theme::chip(ui, "EGUI-PRISMGLASS 0.3", prism.palette.text_muted);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if theme::button(ui, tr("Restaurar padrão"), BtnOpts::new(Btn::Ghost).icon(Icon::Undo).small())
-                                    .clicked()
-                                {
-                                    // Restaura só a aparência: a barra lateral e o layout dos painéis ficam como estão.
-                                    let keep_collapsed = app.settings.ui_appearance.sidebar_collapsed;
-                                    let keep_docks = app.settings.ui_appearance.dock_layout.clone();
-                                    app.settings.ui_appearance = UiAppearanceSettings {
-                                        sidebar_collapsed: keep_collapsed,
-                                        dock_layout: keep_docks,
-                                        ..Default::default()
-                                    };
-                                    app_dirty = true;
-                                }
-                            });
-                        });
-                        ui.label(theme::text(
-                            ui,
-                            tr("Linguagem Prism: tipografia Inter, neutros calibrados e vidro reservado ao que flutua."),
-                            12.0,
-                            FontWeight::Regular,
-                            prism.palette.text_secondary,
-                        ));
-                        ui.add_space(12.0);
-
-                        let mut theme_gallery = |ui: &mut Ui, title: &str, presets: &[UiThemePreset], dirty: &mut bool| {
-                            theme::section_heading(ui, title, &prism);
-                            ui.add_space(6.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
-                                for &preset in presets {
-                                    let active = app.settings.ui_appearance.preset == preset;
-                                    if theme_card(ui, preset, app.settings.ui_appearance.accent, active).clicked() {
-                                        app.settings.ui_appearance.preset = preset;
-                                        *dirty = true;
-                                    }
-                                }
-                            });
-                            ui.add_space(12.0);
-                        };
-                        theme::section_heading(ui, tr("Idioma"), &prism);
-                        ui.add_space(6.0);
-                        let mut lang_idx =
-                            usize::from(app.settings.ui_appearance.language == UiLanguage::En);
-                        if ui
-                            .add(
-                                GlassSegmented::new(&mut lang_idx, &["Português (Brasil)", "English"])
-                                    .height(30.0),
-                            )
-                            .changed()
-                        {
-                            app.settings.ui_appearance.language =
-                                if lang_idx == 1 { UiLanguage::En } else { UiLanguage::PtBr };
-                            app_dirty = true;
-                        }
-                        ui.add_space(14.0);
-                        theme::section_heading(ui, tr("Escala da interface"), &prism);
-                        ui.add_space(6.0);
-                        const UI_SCALES: [f32; 4] = [0.9, 1.0, 1.1, 1.25];
-                        let mut scale_idx = UI_SCALES
-                            .iter()
-                            .enumerate()
-                            .min_by(|(_, a), (_, b)| {
-                                (**a - app.settings.ui_appearance.ui_scale)
-                                    .abs()
-                                    .total_cmp(&(**b - app.settings.ui_appearance.ui_scale).abs())
-                            })
-                            .map_or(1, |(i, _)| i);
-                        if ui
-                            .add(
-                                GlassSegmented::new(&mut scale_idx, &["90%", "100%", "110%", "125%"])
-                                    .height(30.0),
-                            )
-                            .changed()
-                        {
-                            app.settings.ui_appearance.ui_scale = UI_SCALES[scale_idx];
-                            app_dirty = true;
-                        }
-                        ui.add_space(14.0);
-                        theme_gallery(ui, tr("Temas Prism"), &UiThemePreset::PRISM, &mut app_dirty);
-                        theme_gallery(ui, tr("Clássicos (v0.2)"), &UiThemePreset::CLASSIC, &mut app_dirty);
-
-                        theme::section_heading(ui, tr("Cor de destaque"), &prism);
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                            for accent in UiAccent::ALL {
-                                let active = app.settings.ui_appearance.accent == accent;
-                                if accent_swatch_button(ui, accent, active).clicked() {
-                                    app.settings.ui_appearance.accent = accent;
-                                    app_dirty = true;
-                                }
-                            }
-                        });
-                        if theme::accent_is_tally_like(prism.palette.accent) {
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new(tr("Com destaques vermelhos, a seleção usa um tom neutro para não ser confundida com \"no ar\"."))
-                                    .size(11.0)
-                                    .color(prism.palette.text_muted),
-                            );
-                        }
-                        ui.add_space(14.0);
-
-                        theme::section_heading(ui, tr("Material & fundo"), &prism);
-                        ui.add_space(6.0);
-                        let is_glass = prism.surface_style != SurfaceStyle::Minimal;
-                        ui.columns(2, |cols| {
-                            if is_glass
-                                && cols[0]
-                                    .add(
-                                        GlassSlider::new(&mut app.settings.ui_appearance.glass_opacity, 0.55..=1.45)
-                                            .label(tr("Densidade do vidro"))
-                                            .suffix("×")
-                                            .decimals(2),
-                                    )
-                                    .changed()
-                            {
-                                app_dirty = true;
-                            }
-                            if prism.surface_style == SurfaceStyle::Glass
-                                && cols[0]
-                                    .add(
-                                        GlassSlider::new(&mut app.settings.ui_appearance.specular_intensity, 0.0..=1.8)
-                                            .label(tr("Brilho especular"))
-                                            .suffix("×")
-                                            .decimals(2),
-                                    )
-                                    .changed()
-                            {
-                                app_dirty = true;
-                            }
-                            if cols[1]
-                                .add(
-                                    GlassSlider::new(&mut app.settings.ui_appearance.radius_scale, 0.5..=1.4)
-                                        .label(tr("Arredondamento"))
-                                        .suffix("×")
-                                        .decimals(2),
-                                )
-                                .changed()
-                            {
-                                app_dirty = true;
-                            }
-                            if is_glass
-                                && cols[1]
-                                    .add(
-                                        GlassSlider::new(&mut app.settings.ui_appearance.backdrop_intensity, 0.0..=1.4)
-                                            .label(tr("Luz do fundo"))
-                                            .suffix("×")
-                                            .decimals(2),
-                                    )
-                                    .changed()
-                            {
-                                app_dirty = true;
-                            }
-                        });
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 18.0;
-                            if is_glass
-                                && ui
-                                    .add(GlassToggle::new(&mut app.settings.ui_appearance.animate_backdrop).label(tr("Animar a luz do fundo")))
-                                    .changed()
-                            {
-                                app_dirty = true;
-                            }
-                            if ui
-                                .add(GlassToggle::new(&mut app.settings.ui_appearance.show_status_bar).label(tr("Barra de status com telemetria")))
-                                .changed()
-                            {
-                                app_dirty = true;
-                            }
-                            if is_glass
-                                && ui
-                                    .add(
-                                        GlassToggle::new(&mut app.settings.ui_appearance.real_blur)
-                                            .label(tr("Desfoque real na GPU")),
-                                    )
-                                    .changed()
-                            {
-                                app_dirty = true;
-                            }
-                            let mut collapsed = app.settings.ui_appearance.sidebar_collapsed;
-                            if ui.add(GlassToggle::new(&mut collapsed).label(tr("Barra lateral compacta"))).changed() {
-                                app.settings.ui_appearance.sidebar_collapsed = collapsed;
-                                app_dirty = true;
-                            }
-                            // Modo ao vivo: preferência persistida (o botão temporário fica no cabeçalho do palco).
-                            let mut hide_live = app.settings.live_mode.hide_settings_when_live;
-                            if ui
-                                .add(GlassToggle::new(&mut hide_live).label(tr("Ocultar ajustes durante a live")))
-                                .changed()
-                            {
-                                app.settings.live_mode.hide_settings_when_live = hide_live;
-                                app.persist_settings(json!({ "liveMode": { "hideSettingsWhenLive": hide_live } }));
-                            }
-                        });
-
-                        if app_dirty {
-                            app.settings.ui_appearance.normalize();
-                            app.persist_appearance();
-                        }
-                    });
-
-                ui.add_space(12.0);
-
-                // 1. Pipeline GPU Zero-Copy & Vídeo
-                GlassCard::new()
-                    .elevation(GlassElevation::Elevated)
-                    .padding(Margin::same(16))
-                    .fill_width(true)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(tr("Vídeo & Pipeline GPU Zero-Copy"))
-                                    .size(15.0)
-                                    .semibold()
-                                    .color(prism.palette.text_primary),
-                            );
-                            ui.add(
-                                GlassBadge::new(&format!(
-                                    "{} · {}",
-                                    app.gpu_status.compositor_backend, app.gpu_status.adapter_name
-                                ))
-                                .variant(BadgeVariant::Accent),
-                            );
-                        });
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            ui.label(tr("FPS do estúdio:"));
-                            for fps in [30u32, 60u32] {
-                                if theme::glass_toggle_button(
-                                    ui,
-                                    &format!("{fps} FPS"),
-                                    app.settings.studio.fps == fps,
-                                )
-                                .clicked()
-                                {
-                                    app.settings.studio.fps = fps;
-                                    app.persist_studio();
-                                }
-                            }
-                        });
-                        ui.add_space(8.0);
-                        let mut gpu_dirty = false;
-                        if ui
-                            .add(
-                                GlassToggle::new(&mut app.settings.gpu_pipeline.zero_copy_enabled)
-                                    .label(tr("Ativar captura GPU Zero-Copy (DXGI / PipeWire)")),
-                            )
-                            .changed()
-                        {
-                            gpu_dirty = true;
-                        }
-                        ui.add_space(4.0);
-                        if ui
-                            .add(
-                                GlassToggle::new(&mut app.settings.gpu_pipeline.prefer_wgpu)
-                                    .label(tr("Usar compositor acelerado por GPU (wgpu)")),
-                            )
-                            .changed()
-                        {
-                            gpu_dirty = true;
-                        }
-                        if gpu_dirty {
-                            if let Ok(val) = serde_json::to_value(&app.settings.gpu_pipeline) {
-                                app.persist_settings(json!({ "gpuPipeline": val }));
-                            }
-                        }
-                    });
-
-                ui.add_space(12.0);
-
-                // 2. Câmera Virtual Nativa
-                GlassCard::new()
-                    .elevation(GlassElevation::Elevated)
-                    .padding(Margin::same(16))
-                    .fill_width(true)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(tr("Câmera Virtual Nativa"))
-                                            .size(15.0)
-                                            .semibold()
-                                            .color(prism.palette.text_primary),
-                                    );
-                                    ui.add(
-                                        GlassBadge::new(if app.virtual_cam.active {
-                                            tr("Ativa")
-                                        } else {
-                                            tr("Parada")
-                                        })
-                                        .variant(if app.virtual_cam.active {
-                                            BadgeVariant::Success
-                                        } else {
-                                            BadgeVariant::Neutral
-                                        })
-                                        .dot(app.virtual_cam.active),
-                                    );
-                                });
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{}: {}",
-                                        tr("Frames enviados"),
-                                        app.virtual_cam.frames_sent
-                                    ))
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(prism.palette.text_secondary),
-                                );
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if app.virtual_cam.active {
-                                    if ui
-                                        .add(
-                                            GlassButton::secondary(tr("Parar Câmera Virtual"))
-                                                .pill(true)
-                                                .min_size(Vec2::new(0.0, 32.0)),
-                                        )
-                                        .clicked()
-                                    {
-                                        let engine = app.engine.clone();
-                                        let tx = app.bg_tx.clone();
-                                        app.rt.spawn(async move {
-                                            let res = engine
-                                                .handle_command("virtual_cam_stop", Value::Null)
-                                                .await;
-                                            if let Ok(st) = serde_json::from_value(res) {
-                                                let _ = tx.send(BgUiMsg::VirtualCamStatus(st));
-                                            }
-                                        });
-                                    }
-                                } else if theme::tally_button(ui, tr("Iniciar Câmera Virtual"))
-                                    .clicked()
-                                {
-                                    let engine = app.engine.clone();
-                                    let tx = app.bg_tx.clone();
-                                    let orient = app.settings.virtual_camera.orientation;
-                                    app.rt.spawn(async move {
-                                        let o = match orient {
-                                            CanvasOrientation::Horizontal => "horizontal",
-                                            CanvasOrientation::Vertical => "vertical",
-                                        };
-                                        let res = engine
-                                            .handle_command(
-                                                "virtual_cam_start",
-                                                json!({ "orientation": o }),
-                                            )
-                                            .await;
-                                        if let Ok(st) = serde_json::from_value(res) {
-                                            let _ = tx.send(BgUiMsg::VirtualCamStatus(st));
-                                        }
-                                    });
-                                }
-                            });
-                        });
-                    });
-
-                ui.add_space(12.0);
-
-                // 3. Controle Externo (obs-websocket v5 / Stream Deck)
-                GlassCard::new()
-                    .elevation(GlassElevation::Elevated)
-                    .padding(Margin::same(16))
-                    .fill_width(true)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(
-                                    tr("Controladores Externos (obs-websocket v5 / Stream Deck)"),
-                                )
-                                .size(15.0)
-                                .semibold()
-                                .color(prism.palette.text_primary),
-                            );
-                            ui.add(
-                                GlassBadge::new(&if app.external_ctrl.obs_ws_running {
-                                    format!(
-                                        "{} ({} {})",
-                                        tr("Rodando"),
-                                        app.external_ctrl.obs_ws_clients,
-                                        tr("clientes")
-                                    )
-                                } else {
-                                    tr("Parado").to_string()
+            if wide {
+                ui.horizontal_top(|ui| {
+                    let h = ui.available_height();
+                    let nav = ui.allocate_ui_with_layout(
+                        vec2(224.0, h),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            Frame::NONE
+                                .inner_margin(Margin {
+                                    left: 10,
+                                    right: 10,
+                                    top: 14,
+                                    bottom: 14,
                                 })
-                                .variant(if app.external_ctrl.obs_ws_running {
-                                    BadgeVariant::Success
-                                } else {
-                                    BadgeVariant::Neutral
-                                })
-                                .dot(app.external_ctrl.obs_ws_running),
-                            );
-                        });
-                        ui.add_space(8.0);
-                        let mut ext_dirty = false;
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    GlassToggle::new(
-                                        &mut app.settings.external_control.obs_ws_enabled,
-                                    )
-                                    .label(tr("Ativar servidor obs-websocket v5")),
-                                )
-                                .changed()
-                            {
-                                ext_dirty = true;
-                            }
-                            ui.add_space(12.0);
-                            ui.label(tr("Porta:"));
-                            if ui
-                                .add(
-                                    egui::DragValue::new(
-                                        &mut app.settings.external_control.obs_ws_port,
-                                    )
-                                    .range(1024..=65535),
-                                )
-                                .changed()
-                            {
-                                ext_dirty = true;
-                            }
-                        });
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.label(tr("Senha obs-websocket:"));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut app.obs_password_input)
-                                    .password(true)
-                                    .desired_width(210.0)
-                                    .hint_text(tr("Definir nova senha")),
-                            );
-                            if ui
-                                .add(
-                                    GlassButton::secondary(tr("Salvar senha"))
-                                        .pill(true)
-                                        .enabled(!app.obs_password_input.trim().is_empty())
-                                        .min_size(Vec2::new(0.0, 28.0)),
-                                )
-                                .clicked()
-                            {
-                                let pwd = app.obs_password_input.trim().to_string();
-                                app.obs_password_input.clear();
-                                let engine = app.engine.clone();
-                                let tx = app.bg_tx.clone();
-                                app.rt.spawn(async move {
-                                    let _ = engine
-                                        .handle_command(
-                                            "external_control_set_obs_password",
-                                            json!({ "password": pwd }),
-                                        )
-                                        .await;
-                                    let _ = tx.send(BgUiMsg::Toast {
-                                        message: tr("Senha obs-websocket salva no cofre.").to_string(),
-                                        is_error: false,
-                                    });
+                                .show(ui, |ui| {
+                                    ui.set_width(224.0 - 20.0);
+                                    theme::search_field(ui, &mut query, tr("Buscar ajuste"));
+                                    ui.add_space(10.0);
+                                    settings_nav_list(ui, &mut idx, &query);
                                 });
-                            }
-                        });
-                        if ext_dirty {
-                            if let Ok(val) = serde_json::to_value(&app.settings.external_control) {
-                                app.persist_settings(json!({ "externalControl": val }));
-                            }
-                        }
+                        },
+                    );
+                    let r = nav.response.rect;
+                    let line = pal(ui).line;
+                    let bottom = ui.max_rect().bottom();
+                    ui.painter().vline(
+                        r.right(),
+                        egui::Rangef::new(r.top(), bottom),
+                        Stroke::new(1.0, line),
+                    );
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        settings_page(app, ui, SETTINGS_CATS[idx]);
                     });
-
-                ui.add_space(12.0);
-
-                // 4. Atualizador Automático (GitHub Releases)
-                GlassCard::new()
-                    .elevation(GlassElevation::Elevated)
-                    .padding(Margin::same(16))
-                    .fill_width(true)
+                });
+            } else {
+                Frame::NONE
+                    .inner_margin(Margin::symmetric(16, 12))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(tr("Atualizações (GitHub Releases)"))
-                                            .size(15.0)
-                                            .semibold()
-                                            .color(prism.palette.text_primary),
-                                    );
-                                    ui.add(
-                                        GlassBadge::new(&format!(
-                                            "v{}",
-                                            app.updater.current_version
-                                        ))
-                                        .variant(BadgeVariant::Neutral),
-                                    );
-                                });
-                                ui.label(
-                                    RichText::new(format!("{}: {}", tr("Modo"), app.updater.install_kind))
-                                        .monospace()
-                                        .size(11.0)
-                                        .color(prism.palette.text_secondary),
-                                );
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add(
-                                        GlassButton::secondary(tr("Verificar atualizações"))
-                                            .pill(true)
-                                            .min_size(Vec2::new(0.0, 30.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    let engine = app.engine.clone();
-                                    let tx = app.bg_tx.clone();
-                                    app.rt.spawn(async move {
-                                        let res = engine
-                                            .handle_command("updater_check", Value::Null)
-                                            .await;
-                                        if let Ok(st) = serde_json::from_value(res) {
-                                            let _ = tx.send(BgUiMsg::UpdateStatus(st));
-                                        }
-                                    });
-                                }
-                                if app.updater.state == UpdateState::Available {
-                                    if theme::button(ui, tr("Baixar atualização"), BtnOpts::new(Btn::Accent).icon(Icon::Download)).clicked() {
-                                        let engine = app.engine.clone();
-                                        app.rt.spawn(async move {
-                                            let _ = engine
-                                                .handle_command("updater_download", Value::Null)
-                                                .await;
-                                        });
-                                    }
-                                } else if app.updater.state == UpdateState::Ready
-                                    && theme::tally_button(ui, tr("Instalar e reiniciar")).clicked()
-                                {
-                                    {
-                                        let engine = app.engine.clone();
-                                        let tx = app.bg_tx.clone();
-                                        app.rt.spawn(async move {
-                                            let res = engine
-                                                .handle_command("updater_install", Value::Null)
-                                                .await;
-                                            if res.get("shouldExit").and_then(|v| v.as_bool())
-                                                == Some(true)
-                                            {
-                                                let _ = tx.send(BgUiMsg::ExitRequested);
-                                            }
-                                        });
-                                    }
+                        ui.set_width(ui.available_width());
+                        theme::GlassCombo::from_id_salt("settings_cat_combo")
+                            .selected_text(settings_cat_label(SETTINGS_CATS[idx]))
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for (i, cat) in SETTINGS_CATS.iter().enumerate() {
+                                    ui.selectable_value(&mut idx, i, settings_cat_label(*cat));
                                 }
                             });
-                        });
-
-                        if app.updater.state == UpdateState::Downloading {
-                            ui.add_space(8.0);
-                            ui.add(
-                                egui::ProgressBar::new(
-                                    (app.updater.progress_percent / 100.0).clamp(0.0, 1.0),
-                                )
-                                .text(format!("{:.0}%", app.updater.progress_percent)),
-                            );
-                        }
-                        if let Some(ref err) = app.updater.error {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(err).color(theme::SPEC_RED).size(11.5));
-                        }
                     });
-            });
+                settings_page(app, ui, SETTINGS_CATS[idx]);
+            }
         });
+
+    ui.data_mut(|d| {
+        d.insert_temp(search_id, query);
+        d.insert_temp(settings_cat_index_id(), idx);
+    });
 }
 
-/// Marca quadrada com a cor e as iniciais da plataforma de destino.
-pub(crate) fn platform_mark(ui: &mut Ui, platform: PlatformId) {
-    let (col, txt) = match platform {
-        PlatformId::Twitch => (theme::TWITCH, "TW"),
-        PlatformId::Youtube => (theme::YOUTUBE, "YT"),
-        PlatformId::Kick => (theme::KICK, "K"),
-        PlatformId::Tiktok => (theme::TIKTOK, "TT"),
-        _ => (theme::SPEC_BLUE, "RT"),
-    };
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 7.0, col.gamma_multiply(0.22));
-    ui.painter().rect_stroke(
-        rect,
-        7.0,
-        egui::Stroke::new(1.0, col.gamma_multiply(0.55)),
-        egui::StrokeKind::Inside,
-    );
-    let f = theme::font(ui, 10.5, FontWeight::Semibold);
-    ui.painter()
-        .text(rect.center(), Align2::CENTER_CENTER, txt, f, col);
-}
-
-/// Cartão clicável de tema com miniatura renderizada pelo próprio tema.
-pub(crate) fn theme_card(
-    ui: &mut Ui,
-    preset: UiThemePreset,
-    accent: UiAccent,
-    active: bool,
-) -> egui::Response {
-    let prism = ui.ctx().prism_theme();
-    let size = Vec2::new(150.0, 128.0);
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    if ui.is_rect_visible(rect) {
-        let mut preview = theme::base_theme(preset);
-        theme::apply_accent(&mut preview, accent);
-        let p = ui.painter();
-        let cr = egui::CornerRadius::same(10);
-        let fill = if resp.hovered() {
-            theme::hover_fill(&prism)
-        } else {
-            Color32::TRANSPARENT
-        };
-        p.rect_filled(rect, cr, fill);
-        let border = if active {
-            egui::Stroke::new(2.0, prism.palette.accent)
-        } else {
-            egui::Stroke::new(1.0, theme::hairline_color(&prism))
-        };
-        p.rect_stroke(rect, cr, border, egui::StrokeKind::Inside);
-        let thumb = egui::Rect::from_min_size(
-            rect.min + Vec2::new(6.0, 6.0),
-            Vec2::new(size.x - 12.0, 78.0),
-        );
-        theme::paint_theme_preview(p, thumb, &preview);
-        let tf = theme::font(ui, 12.5, FontWeight::Medium);
-        p.text(
-            egui::pos2(rect.left() + 10.0, thumb.bottom() + 15.0),
-            Align2::LEFT_CENTER,
-            preset.label(),
-            tf,
-            prism.palette.text_primary,
-        );
-        let cf = theme::font(ui, 10.5, FontWeight::Regular);
-        p.text(
-            egui::pos2(rect.left() + 10.0, thumb.bottom() + 31.0),
-            Align2::LEFT_CENTER,
-            tr(preset.caption()),
-            cf,
-            prism.palette.text_muted,
-        );
-        if active {
-            let c = egui::pos2(thumb.right() - 10.0, thumb.top() + 10.0);
-            p.circle_filled(c, 8.0, prism.palette.accent);
-            crate::native_ui::icons::paint_icon(
-                p,
-                egui::Rect::from_center_size(c, Vec2::splat(10.0)),
-                Icon::Check,
-                prism.on_accent(),
-            );
+/// Lista de categorias da coluna de navegação; a busca filtra pelo nome.
+fn settings_nav_list(ui: &mut Ui, idx: &mut usize, query: &str) {
+    let q = query.trim().to_lowercase();
+    let p = pal(ui);
+    for (i, cat) in SETTINGS_CATS.iter().enumerate() {
+        if *cat == SETTINGS_SEPARATOR_BEFORE {
+            ui.add_space(6.0);
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter()
+                .hline(r.x_range(), r.top(), Stroke::new(1.0, p.line));
+            ui.add_space(6.0);
+        }
+        let label = settings_cat_label(*cat);
+        if !q.is_empty() && !label.to_lowercase().contains(&q) {
+            continue;
+        }
+        if theme::nav_item(ui, settings_cat_icon(*cat), label, *idx == i).clicked() {
+            *idx = i;
         }
     }
-    resp
 }
 
-/// Amostra circular de cor de destaque com rótulo.
-pub(crate) fn accent_swatch_button(ui: &mut Ui, accent: UiAccent, active: bool) -> egui::Response {
-    let prism = ui.ctx().prism_theme();
-    let f = theme::font(ui, 12.0, FontWeight::Medium);
-    let g =
-        ui.painter()
-            .layout_no_wrap(tr(accent.label()).to_owned(), f, prism.palette.text_primary);
-    let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(g.size().x + 40.0, 30.0), egui::Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let p = ui.painter();
-    let cr = egui::CornerRadius::same(15);
-    if active {
-        p.rect_filled(rect, cr, theme::hover_fill(&prism).gamma_multiply(2.0));
-        p.rect_stroke(
-            rect,
-            cr,
-            egui::Stroke::new(1.0, theme::hairline_color(&prism)),
-            egui::StrokeKind::Inside,
+/// Conteúdo de uma categoria: cabeçalho da página e os grupos da categoria.
+fn settings_page(app: &mut PrismCastNativeApp, ui: &mut Ui, cat: SettingsCat) {
+    let (title, subtitle) = settings_cat_heading(cat);
+    page(ui, 680.0, |ui| {
+        theme::page_title(ui, title, subtitle, |ui| match cat {
+            SettingsCat::Video => {
+                if theme::button(
+                    ui,
+                    tr("Configurar automaticamente"),
+                    BtnOpts::new(Btn::Secondary)
+                        .icon(Icon::Sliders)
+                        .height(28.0),
+                )
+                .clicked()
+                {
+                    app.autoconfig_ui.open_wizard();
+                }
+            }
+            SettingsCat::Aparencia
+                if theme::button(
+                    ui,
+                    tr("Restaurar padrão"),
+                    BtnOpts::new(Btn::Ghost).icon(Icon::Undo).height(28.0),
+                )
+                .clicked() =>
+            {
+                restore_appearance(app);
+            }
+            _ => {}
+        });
+        match cat {
+            SettingsCat::Geral => show_general(app, ui),
+            SettingsCat::Aparencia => show_appearance(app, ui),
+            SettingsCat::Video => super::settings_video::show_video_settings(app, ui),
+            SettingsCat::Audio => super::settings_audio::show_audio_settings(app, ui),
+            SettingsCat::Saida => super::settings_output::show_output_settings(app, ui),
+            SettingsCat::Atalhos => super::settings_hotkeys::show_hotkeys_settings(app, ui),
+            SettingsCat::Plugins => super::settings_plugins::show_plugins_settings(app, ui),
+            SettingsCat::Scripts => super::settings_scripts::show_scripts_settings(app, ui),
+            SettingsCat::Ndi => {
+                super::settings_ndi::show_ndi_settings(app, ui);
+                show_virtual_camera_group(app, ui);
+            }
+            SettingsCat::Rede => {
+                super::settings_network::show_network_settings(app, ui);
+                show_external_control_group(app, ui);
+            }
+            SettingsCat::Sobre => show_about(app, ui),
+        }
+    });
+}
+
+/// Restaura só a aparência: o layout dos painéis e a densidade de docks ficam como estão.
+fn restore_appearance(app: &mut PrismCastNativeApp) {
+    let keep_docks = app.settings.ui_appearance.dock_layout.clone();
+    app.settings.ui_appearance = UiAppearanceSettings {
+        dock_layout: keep_docks,
+        ..Default::default()
+    };
+    app.settings.ui_appearance.normalize();
+    app.persist_appearance();
+}
+
+/// Geral: ao vivo, assistentes de configuração e importação do OBS.
+fn show_general(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    theme::list_group(ui, Some(tr("Ao vivo")), |g, ui| {
+        let mut hide_live = app.settings.live_mode.hide_settings_when_live;
+        g.row(
+            ui,
+            tr("Ocultar ajustes durante a live"),
+            Some(tr("Esconde esta área enquanto a transmissão estiver no ar")),
+            |ui| {
+                if theme::toggle(ui, &mut hide_live).changed() {
+                    app.settings.live_mode.hide_settings_when_live = hide_live;
+                    app.persist_settings(
+                        json!({ "liveMode": { "hideSettingsWhenLive": hide_live } }),
+                    );
+                }
+            },
         );
-    } else if resp.hovered() {
-        p.rect_filled(rect, cr, theme::hover_fill(&prism));
+    });
+    super::autoconfig::show_settings_tools_card(app, ui);
+    ui.add_space(22.0);
+    super::show_obs_import_card(app, ui);
+}
+
+/// Aparência: tema (Escuro, Claro, Sistema), espectro e interface (escala, densidade, movimento).
+fn show_appearance(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    let p = pal(ui);
+    let mut dirty = false;
+    let appearance = app.settings.ui_appearance.clone();
+    let is_system = appearance.follow_system;
+    let is_dark = !is_system && appearance.preset == UiThemePreset::Black;
+    let is_light = !is_system && appearance.preset == UiThemePreset::White;
+
+    theme::group_label(ui, tr("Tema"));
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        let w = (ui.available_width() - 24.0) / 3.0;
+        if theme::choice_card(ui, tr("Escuro"), is_dark, w, |painter, rect| {
+            paint_mini_window(painter, rect, true);
+        })
+        .clicked()
+        {
+            app.settings.ui_appearance.follow_system = false;
+            app.settings.ui_appearance.preset = UiThemePreset::Black;
+            dirty = true;
+        }
+        if theme::choice_card(ui, tr("Claro"), is_light, w, |painter, rect| {
+            paint_mini_window(painter, rect, false);
+        })
+        .clicked()
+        {
+            app.settings.ui_appearance.follow_system = false;
+            app.settings.ui_appearance.preset = UiThemePreset::White;
+            dirty = true;
+        }
+        if theme::choice_card(ui, tr("Sistema"), is_system, w, |painter, rect| {
+            let left = Rect::from_min_max(rect.min, pos2(rect.center().x, rect.bottom()));
+            let right = Rect::from_min_max(pos2(rect.center().x, rect.top()), rect.max);
+            paint_mini_window(painter, left, true);
+            paint_mini_window(painter, right, false);
+        })
+        .clicked()
+        {
+            app.settings.ui_appearance.follow_system = true;
+            dirty = true;
+        }
+    });
+    ui.add_space(22.0);
+
+    theme::list_group(ui, Some(tr("Espectro")), |g, ui| {
+        let mut level_idx = match appearance.spectrum {
+            SpectrumLevel::Off => 0,
+            SpectrumLevel::Subtle => 1,
+            SpectrumLevel::Full => 2,
+        };
+        g.row(
+            ui,
+            tr("Intensidade"),
+            Some(tr(
+                "Onde o espectro aparece: nos sinais, ou também nas bordas e medidores",
+            )),
+            |ui| {
+                if theme::segmented(
+                    ui,
+                    &mut level_idx,
+                    &[tr("Desligado"), tr("Sutil"), tr("Pleno")],
+                )
+                .changed()
+                {
+                    app.settings.ui_appearance.spectrum = match level_idx {
+                        0 => SpectrumLevel::Off,
+                        1 => SpectrumLevel::Subtle,
+                        _ => SpectrumLevel::Full,
+                    };
+                    dirty = true;
+                }
+            },
+        );
+        g.row(
+            ui,
+            tr("Linha de luz ao vivo"),
+            Some(tr(
+                "Faixa espectral na base da barra superior enquanto estiver no ar",
+            )),
+            |ui| {
+                let mut on = appearance.live_beam;
+                if theme::toggle(ui, &mut on).changed() {
+                    app.settings.ui_appearance.live_beam = on;
+                    dirty = true;
+                }
+                let (sample, _) = ui.allocate_exact_size(vec2(90.0, 2.0), Sense::hover());
+                theme::paint_spectrum_rect(ui.painter(), sample, 0.0);
+            },
+        );
+        g.row(
+            ui,
+            tr("Medidores espectrais"),
+            Some(tr(
+                "Medidores de áudio com o gradiente do espectro, em vez de cor única",
+            )),
+            |ui| {
+                let mut on = appearance.spectral_meters;
+                if theme::toggle(ui, &mut on).changed() {
+                    app.settings.ui_appearance.spectral_meters = on;
+                    dirty = true;
+                }
+            },
+        );
+    });
+
+    theme::list_group(ui, Some(tr("Interface")), |g, ui| {
+        g.block(ui, |ui| {
+            ui.label(theme::text(
+                ui,
+                format!(
+                    "{} · {}%",
+                    tr("Escala"),
+                    (appearance.ui_scale * 100.0).round() as u32
+                ),
+                13.5,
+                FontWeight::Medium,
+                p.fg,
+            ));
+            let mut pct = appearance.ui_scale * 100.0;
+            if ui
+                .add(
+                    GlassSlider::new(&mut pct, 90.0..=125.0)
+                        .suffix("%")
+                        .decimals(0),
+                )
+                .changed()
+            {
+                app.settings.ui_appearance.ui_scale = (pct / 100.0).clamp(0.9, 1.25);
+                dirty = true;
+            }
+        });
+        let mut density_idx = usize::from(appearance.compact_density);
+        g.row(
+            ui,
+            tr("Densidade"),
+            Some(tr(
+                "Compacta reduz a altura das linhas de lista e as margens",
+            )),
+            |ui| {
+                if theme::segmented(ui, &mut density_idx, &[tr("Confortável"), tr("Compacta")])
+                    .changed()
+                {
+                    app.settings.ui_appearance.compact_density = density_idx == 1;
+                    dirty = true;
+                }
+            },
+        );
+        g.row(
+            ui,
+            tr("Reduzir movimento"),
+            Some(tr(
+                "Para a linha de luz e os pulsos; as transições ficam instantâneas",
+            )),
+            |ui| {
+                let mut on = appearance.reduce_motion;
+                if theme::toggle(ui, &mut on).changed() {
+                    app.settings.ui_appearance.reduce_motion = on;
+                    dirty = true;
+                }
+            },
+        );
+        g.row(
+            ui,
+            tr("Barra de status com telemetria"),
+            Some(tr("FPS, render, perdidos e encoder na parte inferior")),
+            |ui| {
+                let mut on = appearance.show_status_bar;
+                if theme::toggle(ui, &mut on).changed() {
+                    app.settings.ui_appearance.show_status_bar = on;
+                    dirty = true;
+                }
+            },
+        );
+        if appearance_is_glass(ui) {
+            g.row(
+                ui,
+                tr("Desfoque real na GPU"),
+                Some(tr(
+                    "Desfoque verdadeiro em camadas flutuantes; desligue em GPUs fracas",
+                )),
+                |ui| {
+                    let mut on = appearance.real_blur;
+                    if theme::toggle(ui, &mut on).changed() {
+                        app.settings.ui_appearance.real_blur = on;
+                        dirty = true;
+                    }
+                },
+            );
+        }
+        let mut lang_idx = usize::from(appearance.language == UiLanguage::En);
+        g.row(
+            ui,
+            tr("Idioma"),
+            Some(tr("Idioma da interface; vale na hora")),
+            |ui| {
+                if theme::segmented(ui, &mut lang_idx, &["Português (Brasil)", "English"]).changed()
+                {
+                    app.settings.ui_appearance.language = if lang_idx == 1 {
+                        UiLanguage::En
+                    } else {
+                        UiLanguage::PtBr
+                    };
+                    dirty = true;
+                }
+            },
+        );
+    });
+
+    if dirty {
+        app.settings.ui_appearance.normalize();
+        app.persist_appearance();
     }
-    let c = egui::pos2(rect.left() + 16.0, rect.center().y);
-    let col = theme::accent_swatch(accent);
-    p.circle_filled(c, 8.0, col);
-    if active {
-        p.circle_stroke(c, 10.5, egui::Stroke::new(1.5, col));
-    }
-    p.galley_with_override_text_color(
-        egui::pos2(rect.left() + 30.0, rect.center().y - g.size().y * 0.5),
-        g,
-        if active {
-            prism.palette.text_primary
+}
+
+/// `true` quando o material atual é vidro (o desfoque só existe nele).
+fn appearance_is_glass(ui: &Ui) -> bool {
+    ui.ctx().prism_theme().surface_style != SurfaceStyle::Minimal
+}
+
+/// Miniatura de uma janela do estúdio no tema escuro ou claro (cartões de tema).
+fn paint_mini_window(painter: &Painter, rect: Rect, dark: bool) {
+    let pal: Palette = theme::palette_for(dark);
+    let r = CornerRadius::same(9);
+    painter.rect_filled(rect, r, pal.black);
+    let side = Rect::from_min_max(
+        rect.min,
+        pos2(rect.left() + rect.width() * 0.22, rect.bottom()),
+    );
+    painter.rect_filled(side, CornerRadius::same(0), pal.ink_1);
+    let canvas = Rect::from_min_max(
+        pos2(
+            side.right() + rect.width() * 0.07,
+            rect.top() + rect.height() * 0.14,
+        ),
+        pos2(
+            rect.right() - rect.width() * 0.08,
+            rect.bottom() - rect.height() * 0.2,
+        ),
+    );
+    painter.rect_filled(canvas, CornerRadius::same(4), pal.ink_2);
+    painter.rect_stroke(
+        canvas,
+        CornerRadius::same(4),
+        Stroke::new(1.0, pal.line_2),
+        StrokeKind::Inside,
+    );
+    let bar = Rect::from_min_size(
+        pos2(canvas.left(), canvas.bottom() + rect.height() * 0.06),
+        vec2(canvas.width() * 0.8, rect.height() * 0.05),
+    );
+    painter.rect_filled(bar, CornerRadius::same(2), pal.fg_4);
+    let strip = Rect::from_min_size(
+        pos2(canvas.left(), canvas.bottom() - 3.0),
+        vec2(canvas.width(), 2.0),
+    );
+    theme::paint_spectrum_rect(painter, strip, 0.0);
+}
+
+/// Vídeo e NDI: câmera virtual (iniciar e parar, frames enviados).
+fn show_virtual_camera_group(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    let active = app.virtual_cam.active;
+    let frames = app.virtual_cam.frames_sent;
+    let orient_label = match app.settings.virtual_camera.orientation {
+        CanvasOrientation::Horizontal => "16:9",
+        CanvasOrientation::Vertical => "9:16",
+    };
+    let desc = format!("{} {frames} · {orient_label}", tr("Frames enviados:"));
+    let mut toggle_req: Option<bool> = None;
+    theme::list_group(ui, Some(tr("Câmera virtual")), |g, ui| {
+        g.row(ui, tr("Câmera Virtual Nativa"), Some(&desc), |ui| {
+            if active {
+                if theme::button(
+                    ui,
+                    tr("Parar Câmera Virtual"),
+                    BtnOpts::new(Btn::Secondary).small(),
+                )
+                .clicked()
+                {
+                    toggle_req = Some(false);
+                }
+                theme::status_dot(ui, theme::SPEC_GREEN, false);
+            } else if theme::button(
+                ui,
+                tr("Iniciar Câmera Virtual"),
+                BtnOpts::new(Btn::Accent).small(),
+            )
+            .clicked()
+            {
+                toggle_req = Some(true);
+            }
+        });
+    });
+    if let Some(start) = toggle_req {
+        let engine = app.engine.clone();
+        let tx = app.bg_tx.clone();
+        if start {
+            let orient = app.settings.virtual_camera.orientation;
+            app.rt.spawn(async move {
+                let o = match orient {
+                    CanvasOrientation::Horizontal => "horizontal",
+                    CanvasOrientation::Vertical => "vertical",
+                };
+                let res = engine
+                    .handle_command("virtual_cam_start", json!({ "orientation": o }))
+                    .await;
+                if let Ok(st) = serde_json::from_value(res) {
+                    let _ = tx.send(BgUiMsg::VirtualCamStatus(st));
+                }
+            });
         } else {
-            prism.palette.text_secondary
+            app.rt.spawn(async move {
+                let res = engine.handle_command("virtual_cam_stop", Value::Null).await;
+                if let Ok(st) = serde_json::from_value(res) {
+                    let _ = tx.send(BgUiMsg::VirtualCamStatus(st));
+                }
+            });
+        }
+    }
+}
+
+/// Rede: controle externo (obs-websocket v5 e Stream Deck).
+fn show_external_control_group(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    let running = app.external_ctrl.obs_ws_running;
+    let clients = app.external_ctrl.obs_ws_clients;
+    let desc = if running {
+        format!("{} · {clients} {}", tr("Rodando"), tr("clientes"))
+    } else {
+        tr("Parado").to_string()
+    };
+    let mut ext_dirty = false;
+    let mut pwd_req: Option<String> = None;
+    theme::list_group(
+        ui,
+        Some(tr("Controle externo (obs-websocket v5 / Stream Deck)")),
+        |g, ui| {
+            g.row(
+                ui,
+                tr("Ativar servidor obs-websocket v5"),
+                Some(&desc),
+                |ui| {
+                    let mut on = app.settings.external_control.obs_ws_enabled;
+                    if theme::toggle(ui, &mut on).changed() {
+                        app.settings.external_control.obs_ws_enabled = on;
+                        ext_dirty = true;
+                    }
+                },
+            );
+            g.row(ui, tr("Porta"), None, |ui| {
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut app.settings.external_control.obs_ws_port)
+                            .range(1024..=65535),
+                    )
+                    .changed()
+                {
+                    ext_dirty = true;
+                }
+            });
+            g.block(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(theme::text(
+                        ui,
+                        tr("Senha obs-websocket:"),
+                        12.0,
+                        FontWeight::Regular,
+                        pal(ui).fg_2,
+                    ));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.obs_password_input)
+                            .password(true)
+                            .desired_width(220.0)
+                            .hint_text(tr("Definir nova senha")),
+                    );
+                    if theme::button(
+                        ui,
+                        tr("Salvar senha"),
+                        BtnOpts::new(Btn::Secondary)
+                            .small()
+                            .enabled(!app.obs_password_input.trim().is_empty()),
+                    )
+                    .clicked()
+                    {
+                        pwd_req = Some(app.obs_password_input.trim().to_string());
+                        app.obs_password_input.clear();
+                    }
+                });
+            });
         },
     );
-    resp
+    if ext_dirty {
+        if let Ok(val) = serde_json::to_value(&app.settings.external_control) {
+            app.persist_settings(json!({ "externalControl": val }));
+        }
+    }
+    if let Some(pwd) = pwd_req {
+        let engine = app.engine.clone();
+        let tx = app.bg_tx.clone();
+        app.rt.spawn(async move {
+            let _ = engine
+                .handle_command(
+                    "external_control_set_obs_password",
+                    json!({ "password": pwd }),
+                )
+                .await;
+            let _ = tx.send(BgUiMsg::Toast {
+                message: tr("Senha obs-websocket salva no cofre.").to_string(),
+                is_error: false,
+            });
+        });
+    }
+}
+
+/// Sobre: versão instalada, atualizações (GitHub Releases) e instalação.
+fn show_about(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    let version = app.updater.current_version.clone();
+    let mode = app.updater.install_kind.clone();
+    let mut check = false;
+    let mut download = false;
+    let mut install = false;
+    theme::list_group(ui, Some(tr("Atualizações")), |g, ui| {
+        g.row(
+            ui,
+            &format!("PrismCast v{version}"),
+            Some(&format!("{}: {mode}", tr("Modo"))),
+            |ui| {
+                if app.updater.state == UpdateState::Ready {
+                    if theme::button(
+                        ui,
+                        tr("Instalar e reiniciar"),
+                        BtnOpts::new(Btn::Tally).small(),
+                    )
+                    .clicked()
+                    {
+                        install = true;
+                    }
+                } else if app.updater.state == UpdateState::Available
+                    && theme::button(
+                        ui,
+                        tr("Baixar atualização"),
+                        BtnOpts::new(Btn::Accent).small(),
+                    )
+                    .clicked()
+                {
+                    download = true;
+                }
+                if theme::button(
+                    ui,
+                    tr("Verificar atualizações"),
+                    BtnOpts::new(Btn::Secondary).small(),
+                )
+                .clicked()
+                {
+                    check = true;
+                }
+            },
+        );
+        if app.updater.state == UpdateState::Downloading {
+            g.block(ui, |ui| {
+                ui.add(
+                    egui::ProgressBar::new((app.updater.progress_percent / 100.0).clamp(0.0, 1.0))
+                        .text(format!("{:.0}%", app.updater.progress_percent)),
+                );
+            });
+        }
+        if let Some(err) = app.updater.error.clone() {
+            g.block(ui, |ui| {
+                ui.label(theme::text(
+                    ui,
+                    err,
+                    11.5,
+                    FontWeight::Regular,
+                    theme::SPEC_RED,
+                ));
+            });
+        }
+    });
+    if check {
+        let engine = app.engine.clone();
+        let tx = app.bg_tx.clone();
+        app.rt.spawn(async move {
+            let res = engine.handle_command("updater_check", Value::Null).await;
+            if let Ok(st) = serde_json::from_value(res) {
+                let _ = tx.send(BgUiMsg::UpdateStatus(st));
+            }
+        });
+    }
+    if download {
+        let engine = app.engine.clone();
+        app.rt.spawn(async move {
+            let _ = engine.handle_command("updater_download", Value::Null).await;
+        });
+    }
+    if install {
+        let engine = app.engine.clone();
+        let tx = app.bg_tx.clone();
+        app.rt.spawn(async move {
+            let res = engine.handle_command("updater_install", Value::Null).await;
+            if res.get("shouldExit").and_then(|v| v.as_bool()) == Some(true) {
+                let _ = tx.send(BgUiMsg::ExitRequested);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_pin;
+
+    #[test]
+    fn pin_is_grouped_in_halves() {
+        assert_eq!(format_pin("482913"), "482 913");
+        assert_eq!(format_pin("12"), "12");
+    }
 }
