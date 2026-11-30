@@ -1,0 +1,1719 @@
+<title>PrismCast Redesign</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: página longa e escura; cada tela é um mockup 1:1 (1280×800) escalado para caber. Tema único e deliberado: preto absoluto. */
+:root{
+  color-scheme: dark;
+  --black:#000000;
+  --ink-1:#0A0A0B;   /* painéis */
+  --ink-2:#121214;   /* hover / elevado */
+  --ink-3:#1A1A1D;   /* campos */
+  --ink-4:#26262A;   /* bordas fortes */
+  --line:rgba(255,255,255,.075);
+  --line-2:rgba(255,255,255,.13);
+  --fg:#F5F5F7;
+  --fg-2:#A1A1A6;
+  --fg-3:#6E6E73;
+  --fg-4:#45454A;
+  --s-red:#E5443B; --s-orange:#F08A24; --s-yellow:#F5CF3A; --s-green:#39B86A; --s-blue:#2E8BDB; --s-violet:#7A4FD0;
+  --spectrum:linear-gradient(90deg,var(--s-red),var(--s-orange),var(--s-yellow),var(--s-green),var(--s-blue),var(--s-violet));
+  --font:"Geist",Inter,-apple-system,"Segoe UI",system-ui,sans-serif;
+  --mono:"Geist Mono",ui-monospace,"SF Mono","Cascadia Mono",Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{background:var(--black);color:var(--fg)}
+body{font:15px/1.6 var(--font);-webkit-font-smoothing:antialiased;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1180px;margin:0 auto}
+a{color:inherit}
+h1,h2,h3{text-wrap:balance;margin:0;font-weight:600;letter-spacing:-.02em}
+p{margin:0}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+:focus-visible{outline:2px solid var(--fg);outline-offset:2px;border-radius:4px}
+
+/* ---------- navegação da página */
+.pnav{position:sticky;top:env(safe-area-inset-top,0px);z-index:20;background:rgba(0,0,0,.82);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-bottom:1px solid var(--line);margin:0 calc(-1*max(16px,env(safe-area-inset-left,0px)))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:30;background:#000}
+.pnav-in{max-width:1180px;margin:0 auto;display:flex;gap:4px;align-items:center;overflow-x:auto;padding:10px max(16px,env(safe-area-inset-left,0px));scrollbar-width:none}
+.pnav-in::-webkit-scrollbar{display:none}
+.pnav a{white-space:nowrap;text-decoration:none;font-size:13px;color:var(--fg-2);padding:6px 10px;border-radius:999px}
+.pnav a:hover{color:var(--fg);background:var(--ink-2)}
+.pnav .brand{display:flex;align-items:center;gap:8px;color:var(--fg);font-weight:600;margin-right:8px;padding-left:0}
+.pnav .brand:hover{background:none}
+
+/* ---------- hero */
+.hero{padding-block:88px 72px;display:grid;grid-template-columns:1.25fr 1fr;gap:48px;align-items:center}
+.eyebrow{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-3);font-weight:500}
+.hero h1{font-size:clamp(40px,6vw,72px);line-height:1.02;letter-spacing:-.045em;font-weight:600;margin:18px 0 22px}
+.hero h1 .dim{color:var(--fg-3)}
+.hero .lede{color:var(--fg-2);font-size:17px;max-width:52ch}
+.decisions{display:flex;flex-wrap:wrap;gap:8px;margin-top:28px}
+.decisions span{font-size:13px;border:1px solid var(--line-2);border-radius:999px;padding:6px 12px;color:var(--fg-2)}
+.hero-art{position:relative;aspect-ratio:1;max-width:420px;width:100%;justify-self:end}
+.hero-art svg{width:100%;height:100%;display:block}
+
+/* ---------- seções */
+section.sec{padding-block:96px 24px;border-top:1px solid var(--line);scroll-margin-top:56px}
+.sec-head{display:grid;grid-template-columns:220px 1fr;gap:32px;margin-bottom:40px}
+.sec-head h2{font-size:34px;line-height:1.1}
+.sec-head .eyebrow{padding-top:10px}
+.sec-head p{color:var(--fg-2);max-width:64ch;margin-top:12px}
+.notes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-top:24px}
+.notes>div{background:var(--black);padding:20px 22px}
+.notes h4{margin:0 0 6px;font-size:14px;font-weight:600}
+.notes p{font-size:14px;color:var(--fg-2);line-height:1.55}
+.cap{font-size:13px;color:var(--fg-3);margin-top:12px}
+
+/* frames escaláveis */
+.fit{position:relative;width:100%;overflow:hidden;aspect-ratio:var(--w)/var(--h)}
+.fit>.inner{position:absolute;top:0;left:0;transform-origin:0 0}
+.stage-desk{background:radial-gradient(120% 80% at 50% 0%,#0d0d10 0%,#000 70%);border:1px solid var(--line);border-radius:16px;padding:28px}
+.pop-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.pop-grid .stage-desk{display:flex;flex-direction:column;gap:14px;min-width:0}
+.pop-grid h3{font-size:16px}
+.pop-grid .stage-desk>p{color:var(--fg-2);font-size:14px}
+.span2{grid-column:1/-1}
+
+/* ---------- ícone */
+.icon-board{display:grid;grid-template-columns:1.3fr 1fr;gap:20px}
+.icon-hero{border:1px solid var(--line);border-radius:16px;display:grid;place-items:center;padding:48px;background:radial-gradient(80% 70% at 50% 40%,#111 0%,#000 75%)}
+.icon-hero svg{width:min(320px,100%);height:auto;filter:drop-shadow(0 30px 60px rgba(0,0,0,.6))}
+.icon-side{display:grid;gap:20px}
+.tile{border:1px solid var(--line);border-radius:16px;padding:22px;display:flex;flex-direction:column;gap:14px}
+.tile h4{margin:0;font-size:13px;color:var(--fg-3);font-weight:500}
+.sizes{display:flex;align-items:flex-end;gap:22px;flex-wrap:wrap}
+.sizes figure{margin:0;display:flex;flex-direction:column;align-items:center;gap:8px;font-size:11px;color:var(--fg-3)}
+.lockups{display:flex;flex-wrap:wrap;gap:28px;align-items:center}
+.wordmark{display:flex;align-items:center;gap:12px;font-size:26px;font-weight:600;letter-spacing:-.035em}
+.wordmark.light{background:#F5F5F7;color:#000;padding:14px 18px;border-radius:12px;font-size:20px}
+.ba{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.ba div{border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px;align-items:flex-start;font-size:13px;color:var(--fg-2)}
+.ba b{color:var(--fg);font-weight:600}
+
+/* ---------- cor */
+.ramp{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}
+.sw{border-radius:12px;border:1px solid var(--line);overflow:hidden;min-width:0}
+.sw .swc{height:88px}
+.sw .meta{padding:10px 12px;font-size:12px;display:flex;flex-direction:column;gap:2px}
+.sw .meta b{font-weight:600;font-size:13px}
+.sw .meta span{color:var(--fg-3);font-family:var(--mono)}
+.sw .meta i{font-style:normal;color:var(--fg-2)}
+.ratio{display:flex;height:44px;border-radius:10px;overflow:hidden;border:1px solid var(--line);margin-top:8px}
+.ratio div{display:flex;align-items:center;padding:0 12px;font-size:12px;white-space:nowrap;overflow:hidden}
+.sub-h{font-size:13px;color:var(--fg-3);margin:36px 0 14px;font-weight:500}
+
+/* ---------- tipo */
+.type-rows{border-top:1px solid var(--line)}
+.type-row{display:grid;grid-template-columns:200px 1fr;gap:24px;padding:22px 0;border-bottom:1px solid var(--line);align-items:baseline}
+.type-row .spec{font-size:12px;color:var(--fg-3);font-family:var(--mono)}
+.type-row .spec b{display:block;font-family:var(--font);color:var(--fg-2);font-weight:500;font-size:13px;margin-bottom:2px}
+
+/* ---------- princípios */
+.principles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.pr{border:1px solid var(--line);border-radius:14px;padding:22px;display:flex;flex-direction:column;gap:8px;background:var(--ink-1)}
+.pr h3{font-size:17px;letter-spacing:-.01em}
+.pr p{color:var(--fg-2);font-size:14px}
+.pr .from{font-size:12px;color:var(--fg-3);font-family:var(--mono);margin-top:auto;padding-top:10px;border-top:1px solid var(--line)}
+
+/* ---------- componentes (página) */
+.comp-board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.comp{border:1px solid var(--line);border-radius:14px;padding:20px;display:flex;flex-direction:column;gap:16px;min-width:0;background:var(--ink-1)}
+.comp h4{margin:0;font-size:12px;color:var(--fg-3);font-weight:500}
+.comp .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+
+/* ---------- próximas decisões */
+.qs{display:grid;gap:10px;counter-reset:q}
+.q{border:1px solid var(--line);border-radius:12px;padding:18px 20px;display:grid;grid-template-columns:1fr auto;gap:16px;align-items:center}
+.q b{font-weight:600}
+.q p{color:var(--fg-2);font-size:14px;margin-top:4px}
+.q .opts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.q .opts span{font-size:12px;border:1px solid var(--line-2);border-radius:999px;padding:4px 10px;color:var(--fg-2);white-space:nowrap}
+footer{padding-block:64px 80px;color:var(--fg-3);font-size:13px;border-top:1px solid var(--line);margin-top:96px;display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+
+/* =====================================================================
+   KIT DO APP (mockups)
+   ===================================================================== */
+.app{width:1280px;height:800px;background:#000;color:var(--fg);font:13px/1.35 var(--font);display:grid;grid-template-rows:44px 1fr 26px;border-radius:12px;overflow:hidden;border:1px solid var(--line-2);position:relative;letter-spacing:-.003em}
+.app svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.app svg.i.s{width:14px;height:14px}
+.app svg.i.l{width:18px;height:18px}
+.tb{display:flex;align-items:center;gap:10px;padding:0 0 0 14px;border-bottom:1px solid var(--line);position:relative}
+.tb .mark{display:flex;align-items:center;gap:8px;font-weight:600;font-size:13px}
+.tb .sep{width:1px;height:16px;background:var(--line-2)}
+.scene-sw{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:7px;color:var(--fg)}
+.scene-sw:hover{background:var(--ink-2)}
+.scene-sw .i{color:var(--fg-3)}
+.search{margin:0 auto;width:340px;height:28px;border-radius:8px;background:var(--ink-1);border:1px solid var(--line);display:flex;align-items:center;gap:8px;padding:0 6px 0 10px;color:var(--fg-3)}
+.search .kbd{margin-left:auto}
+.kbd{font-family:var(--mono);font-size:10.5px;color:var(--fg-2);border:1px solid var(--line-2);border-bottom-width:2px;border-radius:5px;padding:0 5px;line-height:16px;background:var(--ink-1);white-space:nowrap}
+.tb-right{display:flex;align-items:center;gap:8px}
+.status{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--fg-3);padding:0 6px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--fg-4);flex:none}
+.btn{height:28px;display:inline-flex;align-items:center;gap:7px;padding:0 12px;border-radius:8px;font:500 12.5px var(--font);color:var(--fg);background:transparent;border:1px solid var(--line-2);cursor:pointer;white-space:nowrap}
+.btn:hover{background:var(--ink-2)}
+.btn.pri{background:var(--fg);color:#000;border-color:var(--fg)}
+.btn.pri:hover{background:#fff}
+.btn.ghost{border-color:transparent;color:var(--fg-2)}
+.btn.ghost:hover{color:var(--fg)}
+.btn.icon{width:28px;padding:0;justify-content:center}
+.btn.sm{height:24px;padding:0 9px;font-size:12px;border-radius:7px}
+.btn.lg{height:36px;padding:0 16px;font-size:13.5px;border-radius:10px}
+.btn.danger{color:var(--s-red);border-color:rgba(229,68,59,.35)}
+.recdot{width:9px;height:9px;border-radius:50%;border:1.5px solid currentColor}
+.win{display:flex;height:100%;margin-left:6px}
+.win span{width:44px;display:grid;place-items:center;color:var(--fg-3)}
+.win span:hover{background:var(--ink-2);color:var(--fg)}
+
+.body{display:grid;grid-template-columns:52px 240px 1fr 288px;min-height:0}
+.body.no-insp{grid-template-columns:52px 240px 1fr}
+.body.page{grid-template-columns:52px 1fr}
+.body.page2{grid-template-columns:52px 224px 1fr}
+.rail{border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;gap:4px;padding:10px 0}
+.rail a{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;color:var(--fg-3);position:relative}
+.rail a:hover{color:var(--fg);background:var(--ink-2)}
+.rail a.on{color:var(--fg);background:var(--ink-3)}
+.rail .grow{flex:1}
+.rail .live-pip{position:absolute;top:7px;right:7px;width:6px;height:6px;border-radius:50%;background:var(--s-red)}
+.avatar{width:26px;height:26px;border-radius:50%;background:linear-gradient(135deg,#2a2a2e,#151517);border:1px solid var(--line-2);display:grid;place-items:center;font-size:11px;color:var(--fg-2);margin-top:6px}
+
+.panel{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;padding:6px 8px}
+.ph{display:flex;align-items:center;justify-content:space-between;padding:10px 6px 6px;color:var(--fg-3);font-size:11.5px;font-weight:500}
+.ph .act{display:flex;gap:2px}
+.ph .act span{width:22px;height:22px;border-radius:6px;display:grid;place-items:center}
+.ph .act span:hover{background:var(--ink-2);color:var(--fg)}
+.li{display:flex;align-items:center;gap:9px;height:32px;padding:0 8px;border-radius:8px;color:var(--fg-2);position:relative}
+.li:hover{background:var(--ink-1);color:var(--fg)}
+.li.on{background:var(--ink-3);color:var(--fg)}
+.li.sel{background:var(--ink-2);color:var(--fg);box-shadow:inset 0 0 0 1px var(--line-2)}
+.li.off{color:var(--fg-4)}
+.li .tail{margin-left:auto;display:flex;gap:6px;align-items:center;color:var(--fg-3)}
+.li .num{font-family:var(--mono);font-size:10.5px;color:var(--fg-4)}
+.thumb{width:30px;height:17px;border-radius:3px;flex:none;border:1px solid var(--line-2);overflow:hidden;position:relative}
+.panel .divider{height:1px;background:var(--line);margin:8px 6px}
+.panel .foot{margin-top:auto;border-top:1px solid var(--line);padding:10px 6px 4px;display:flex;align-items:center;gap:8px;color:var(--fg-3);font-size:12px}
+.panel .foot b{color:var(--fg-2);font-weight:500}
+
+.center{display:grid;grid-template-rows:40px 1fr auto;min-width:0;min-height:0}
+.ctb{display:flex;align-items:center;gap:10px;padding:0 14px;border-bottom:1px solid var(--line)}
+.seg{display:inline-flex;background:var(--ink-1);border:1px solid var(--line);border-radius:8px;padding:2px;gap:2px}
+.seg span{height:22px;padding:0 10px;display:inline-flex;align-items:center;gap:6px;border-radius:6px;font-size:12px;color:var(--fg-3);white-space:nowrap}
+.seg span.on{background:var(--ink-4);color:var(--fg)}
+.ctb .right{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--fg-3);font-size:12px}
+.stagewrap{display:flex;align-items:center;justify-content:center;gap:18px;padding:20px;min-height:0;background:radial-gradient(70% 60% at 50% 45%,#08080a 0%,#000 80%)}
+.canvas{position:relative;border-radius:4px;box-shadow:0 0 0 1px var(--line-2),0 40px 80px rgba(0,0,0,.6)}
+.canvas.live{box-shadow:0 0 0 1px rgba(229,68,59,.55),0 40px 80px rgba(0,0,0,.6)}
+.cv-label{position:absolute;top:-22px;left:0;font-size:11px;color:var(--fg-3);display:flex;gap:8px;align-items:center;white-space:nowrap}
+.cv-label b{color:var(--fg-2);font-weight:500}
+.cv-label .onair{color:var(--s-red);font-weight:600;letter-spacing:.06em;font-size:10px}
+
+/* arte do palco (captura fictícia de jogo) */
+.art{position:absolute;inset:0;border-radius:inherit;overflow:hidden;background:linear-gradient(180deg,#0a1430 0%,#22214a 40%,#7a3b4a 66%,#e08a4a 88%,#f2b25c 100%)}
+.art .sun{position:absolute;width:16%;aspect-ratio:1;border-radius:50%;left:58%;top:46%;background:radial-gradient(circle,#ffe2a6 0%,#f7b35a 55%,rgba(247,179,90,0) 72%)}
+.art .m1{position:absolute;inset:0;background:#2a1838;clip-path:polygon(0 100%,0 64%,12% 55%,24% 63%,38% 47%,52% 60%,66% 50%,80% 61%,92% 53%,100% 58%,100% 100%)}
+.art .m2{position:absolute;inset:0;background:#120a1c;clip-path:polygon(0 100%,0 78%,16% 70%,30% 80%,46% 68%,64% 79%,82% 70%,100% 77%,100% 100%)}
+.art .hud{position:absolute;top:5%;right:4%;display:flex;flex-direction:column;align-items:flex-end;gap:4px;font:600 9px var(--mono);color:rgba(255,255,255,.85)}
+.art .hp{width:70px;height:5px;border-radius:3px;background:rgba(255,255,255,.18);overflow:hidden}
+.art .hp i{display:block;height:100%;width:72%;background:#fff}
+.cam{position:absolute;border-radius:9px;overflow:hidden;background:radial-gradient(120% 90% at 30% 20%,#4a4a52 0%,#1e1e22 70%)}
+.cam::before{content:"";position:absolute;width:30%;aspect-ratio:1;border-radius:50%;left:35%;top:22%;background:#8c8c94}
+.cam::after{content:"";position:absolute;width:64%;height:40%;left:18%;bottom:-8%;border-radius:50% 50% 0 0;background:#6f6f77}
+.overlay-alert{position:absolute;left:50%;top:9%;transform:translateX(-50%);background:rgba(0,0,0,.72);border:1px solid rgba(255,255,255,.18);border-radius:8px;padding:5px 10px;font-size:9px;color:#fff;white-space:nowrap}
+.overlay-chat{position:absolute;right:3%;bottom:6%;width:26%;display:flex;flex-direction:column;gap:3px}
+.overlay-chat div{background:rgba(0,0,0,.55);border-radius:5px;padding:3px 6px;font-size:7.5px;color:#eee}
+.selbox{position:absolute;outline:1px solid #fff;outline-offset:0}
+.selbox i{position:absolute;width:7px;height:7px;background:#fff;border:1px solid #000;border-radius:1.5px}
+.selbox i:nth-child(1){left:-4px;top:-4px}.selbox i:nth-child(2){right:-4px;top:-4px}.selbox i:nth-child(3){left:-4px;bottom:-4px}.selbox i:nth-child(4){right:-4px;bottom:-4px}
+.selbox .tag{position:absolute;left:0;top:-19px;font-size:10px;background:#fff;color:#000;padding:1px 6px;border-radius:4px;font-weight:600;white-space:nowrap}
+.hint{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);display:flex;gap:10px;align-items:center;font-size:11px;color:var(--fg-4);white-space:nowrap}
+
+/* mixer */
+.mixer{border-top:1px solid var(--line);padding:6px 14px 10px}
+.mixer .ph{padding:6px 0 4px}
+.ch{display:grid;grid-template-columns:18px 104px 1fr 62px 24px 24px;align-items:center;gap:10px;height:28px;color:var(--fg-2)}
+.ch b{font-weight:500;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ch.muted b,.ch.muted .val{color:var(--fg-4)}
+.ch .val{font:11.5px var(--mono);color:var(--fg-2);text-align:right}
+.ch .ico{width:24px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--fg-3)}
+.ch .ico.active{color:var(--s-red);background:rgba(229,68,59,.12)}
+.meter{height:6px;position:relative;border-radius:3px;background:var(--ink-2);overflow:hidden}
+.meter i{position:absolute;inset:0;right:auto;border-radius:3px;background:linear-gradient(90deg,var(--s-green) 0%,var(--s-green) 62%,var(--s-yellow) 80%,var(--s-orange) 90%,var(--s-red) 100%);background-size:var(--bw,600px) 100%}
+.meter s{position:absolute;top:0;bottom:0;width:2px;background:#fff;opacity:.8}
+.meter .fader{position:absolute;top:-4px;width:2px;height:14px;background:var(--fg-2)}
+.ch.muted .meter i{background:var(--ink-4)}
+
+/* inspetor */
+.insp{border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.ih{padding:14px 16px 12px;display:flex;flex-direction:column;gap:12px;border-bottom:1px solid var(--line)}
+.ih .t{display:flex;align-items:center;gap:10px}
+.ih .t .ic{width:30px;height:30px;border-radius:8px;background:var(--ink-3);display:grid;place-items:center;color:var(--fg-2)}
+.ih .t b{font-size:14px;font-weight:600;display:block}
+.ih .t small{color:var(--fg-3);font-size:11.5px}
+.ih .seg{width:100%}
+.ih .seg span{flex:1;justify-content:center}
+.isec{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:10px}
+.isec h5{margin:0;font-size:11.5px;color:var(--fg-3);font-weight:500;display:flex;justify-content:space-between;align-items:center}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.fields.four{grid-template-columns:repeat(4,1fr)}
+.fld{height:28px;border-radius:7px;background:var(--ink-2);border:1px solid transparent;display:flex;align-items:center;gap:8px;padding:0 9px;font:12px var(--mono);color:var(--fg)}
+.fld:hover{border-color:var(--line-2)}
+.fld em{font-style:normal;color:var(--fg-3);font-family:var(--font);font-size:11px}
+.fld.sel{justify-content:space-between;font-family:var(--font)}
+.kv{display:flex;align-items:center;justify-content:space-between;gap:10px;color:var(--fg-2);font-size:12.5px;min-height:24px}
+.kv b{font-weight:500;color:var(--fg)}
+.slider{position:relative;height:16px;flex:1;display:flex;align-items:center}
+.slider::before{content:"";position:absolute;left:0;right:0;height:3px;border-radius:2px;background:var(--ink-4)}
+.slider i{position:absolute;left:0;height:3px;border-radius:2px;background:var(--fg)}
+.slider b{position:absolute;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.6);transform:translateX(-50%)}
+.tog{width:30px;height:18px;border-radius:999px;background:var(--ink-4);position:relative;flex:none}
+.tog::after{content:"";position:absolute;width:14px;height:14px;border-radius:50%;background:var(--fg-2);top:2px;left:2px;transition:left .18s}
+.tog.on{background:var(--fg)}
+.tog.on::after{left:14px;background:#000}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{height:24px;display:inline-flex;align-items:center;gap:6px;padding:0 9px;border-radius:999px;border:1px solid var(--line-2);font-size:11.5px;color:var(--fg-2);white-space:nowrap}
+.chip.add{border-style:dashed;color:var(--fg-3)}
+
+/* barra de status */
+.sb{border-top:1px solid var(--line);display:flex;align-items:center;gap:16px;padding:0 14px;font:11px var(--mono);color:var(--fg-3);white-space:nowrap}
+.sb b{color:var(--fg-2);font-weight:400}
+.sb .r{margin-left:auto;display:flex;gap:16px}
+.sb .okdot{width:6px;height:6px;border-radius:50%;background:var(--s-green)}
+
+/* ao vivo */
+.beam{position:absolute;left:0;right:0;bottom:-1px;height:2px;background:var(--spectrum);background-size:200% 100%;animation:beam 6s linear infinite}
+@keyframes beam{to{background-position:200% 0}}
+.livepill{margin:0 auto;display:flex;align-items:center;gap:10px;height:28px;padding:0 12px;border-radius:999px;background:var(--ink-1);border:1px solid var(--line-2);font-size:12px}
+.livepill .ld{width:8px;height:8px;border-radius:50%;background:var(--s-red);box-shadow:0 0 0 0 rgba(229,68,59,.6);animation:pulse 1.8s ease-out infinite}
+@keyframes pulse{70%{box-shadow:0 0 0 7px rgba(229,68,59,0)}100%{box-shadow:0 0 0 0 rgba(229,68,59,0)}}
+.livepill b{font-weight:600;letter-spacing:.04em;font-size:11px}
+.livepill .v{color:var(--fg-3)}
+.specbtn{position:relative;border:none!important;background:var(--black)!important;color:var(--fg)!important}
+.specbtn::before{content:"";position:absolute;inset:-1px;border-radius:9px;padding:1px;background:var(--spectrum);background-size:200% 100%;animation:beam 4s linear infinite;-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+.health{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--fg-2);padding:0 8px;height:24px;border-radius:999px;border:1px solid var(--line)}
+.health .dot{background:var(--s-green);width:6px;height:6px}
+.health.warn .dot{background:var(--s-yellow)}
+.chat{flex:1;overflow:hidden;display:flex;flex-direction:column;gap:12px;padding:14px 16px;justify-content:flex-end}
+.msg{display:flex;gap:9px;font-size:12.5px;line-height:1.45}
+.msg .pf{width:16px;height:16px;border-radius:4px;flex:none;display:grid;place-items:center;font:600 8.5px var(--font);color:#000;margin-top:1px}
+.msg b{font-weight:600;color:var(--fg);margin-right:4px}
+.msg span{color:var(--fg-2)}
+.msg.hl{background:var(--ink-2);margin:0 -8px;padding:8px;border-radius:8px}
+.composer{margin:0 12px 12px;border:1px solid var(--line-2);border-radius:12px;background:var(--ink-1);padding:10px 10px 8px 12px;display:flex;flex-direction:column;gap:8px}
+.composer .ph2{color:var(--fg-3);font-size:12.5px}
+.composer .row{display:flex;align-items:center;gap:6px}
+.composer .send{margin-left:auto;width:26px;height:26px;border-radius:8px;background:var(--fg);color:#000;display:grid;place-items:center}
+
+/* páginas (Destinos, Widgets, Rede, Ajustes) */
+.pg{overflow:hidden;display:flex;justify-content:center;padding:40px 40px 0}
+.pg-col{width:680px;display:flex;flex-direction:column;gap:26px}
+.pg-col.wide{width:900px}
+.pg-title{display:flex;align-items:flex-end;justify-content:space-between;gap:16px}
+.pg-title h1{font-size:26px;letter-spacing:-.03em;font-weight:600}
+.pg-title p{color:var(--fg-3);font-size:13px;margin-top:4px}
+.grp-h{font-size:11.5px;color:var(--fg-3);font-weight:500;padding:0 4px 8px}
+.grp{border:1px solid var(--line);border-radius:12px;background:var(--ink-1);overflow:hidden}
+.grp .row{display:flex;align-items:center;gap:12px;padding:0 16px;min-height:52px;border-bottom:1px solid var(--line)}
+.grp .row:last-child{border-bottom:none}
+.grp .row .tx{display:flex;flex-direction:column;gap:1px;min-width:0}
+.grp .row .tx b{font-weight:500;font-size:13.5px}
+.grp .row .tx small{color:var(--fg-3);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.grp .row .end{margin-left:auto;display:flex;align-items:center;gap:10px;color:var(--fg-2);font-size:12.5px}
+.mono-badge{width:32px;height:32px;border-radius:9px;background:var(--ink-3);border:1px solid var(--line);display:grid;place-items:center;font-weight:600;font-size:12px;position:relative;flex:none}
+.mono-badge i{position:absolute;right:-2px;bottom:-2px;width:9px;height:9px;border-radius:50%;border:2px solid var(--ink-1)}
+.pill-ok{font-size:11.5px;color:var(--fg-2);display:flex;align-items:center;gap:6px}
+.pill-ok .dot{background:var(--s-green);width:6px;height:6px}
+
+.wgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.wcard{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--ink-1)}
+.wcard .pv{aspect-ratio:16/9;background:#050506;position:relative;border-bottom:1px solid var(--line);overflow:hidden}
+.wcard .meta{padding:10px 12px;display:flex;align-items:center;justify-content:space-between}
+.wcard .meta b{font-weight:500;font-size:13px}
+.wcard .meta small{color:var(--fg-3);font-size:11.5px;display:block}
+.wcard.hover{box-shadow:0 0 0 1px var(--line-2)}
+.pathbar{display:flex;align-items:center;gap:10px;height:40px;border:1px solid var(--line);border-radius:10px;padding:0 6px 0 12px;background:var(--ink-1);color:var(--fg-2);font-size:12.5px}
+.pathbar .mono{color:var(--fg)}
+.pathbar .btn{margin-left:auto}
+
+.code{font:500 34px var(--mono);letter-spacing:.12em;color:var(--fg)}
+.net-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.card{border:1px solid var(--line);border-radius:12px;background:var(--ink-1);padding:18px;display:flex;flex-direction:column;gap:14px}
+.card h3{font-size:14px;font-weight:600;letter-spacing:-.01em}
+.card small{color:var(--fg-3);font-size:12px}
+
+.setnav{border-right:1px solid var(--line);padding:14px 10px;display:flex;flex-direction:column;gap:2px}
+.setnav .search{width:auto;margin:0 0 10px}
+.theme-cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:16px}
+.tcard{display:flex;flex-direction:column;gap:8px;font-size:12.5px;color:var(--fg-2)}
+.tcard .tp{aspect-ratio:16/10;border-radius:9px;border:1px solid var(--line-2);overflow:hidden;position:relative}
+.tcard.on .tp{box-shadow:0 0 0 2px var(--fg)}
+.tcard.on{color:var(--fg)}
+.mini{position:absolute;inset:0;display:grid;grid-template-columns:10% 22% 1fr;gap:0}
+.mini div{border-right:1px solid}
+.mini .st{display:grid;place-items:center;border:none}
+.mini .st i{width:70%;aspect-ratio:16/9;border-radius:2px}
+
+/* popups */
+.pop{background:rgba(14,14,16,.92);backdrop-filter:blur(30px) saturate(140%);-webkit-backdrop-filter:blur(30px) saturate(140%);border:1px solid var(--line-2);border-radius:16px;box-shadow:0 30px 80px rgba(0,0,0,.7),0 0 0 .5px rgba(255,255,255,.06) inset;color:var(--fg);font:13px/1.35 var(--font);overflow:hidden}
+.pop svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.pal-in{display:flex;align-items:center;gap:12px;height:56px;padding:0 18px;border-bottom:1px solid var(--line);font-size:16px}
+.pal-in .qtext{color:var(--fg)}
+.caret{display:inline-block;width:1.5px;height:18px;background:var(--fg);vertical-align:middle;animation:blink 1s steps(1) infinite;margin-left:1px}
+@keyframes blink{50%{opacity:0}}
+.pal-g{padding:8px}
+.pal-g h6{margin:6px 10px 4px;font-size:11px;color:var(--fg-3);font-weight:500}
+.pal-r{display:flex;align-items:center;gap:12px;height:38px;padding:0 10px;border-radius:9px;color:var(--fg-2)}
+.pal-r.on{background:var(--ink-3);color:var(--fg)}
+.pal-r .end{margin-left:auto;display:flex;gap:4px;align-items:center;color:var(--fg-3);font-size:12px}
+.pal-r mark{background:none;color:var(--fg);font-weight:600}
+.pal-f{display:flex;gap:16px;align-items:center;padding:10px 18px;border-top:1px solid var(--line);color:var(--fg-3);font-size:11.5px}
+.pal-f .kbd{margin-right:4px}
+
+.src{display:grid;grid-template-columns:176px 1fr;height:100%}
+.src-nav{border-right:1px solid var(--line);padding:14px 8px;display:flex;flex-direction:column;gap:2px}
+.src-nav h6{margin:2px 10px 8px;font-size:14px;font-weight:600}
+.src-main{display:flex;flex-direction:column;min-width:0}
+.src-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:16px;flex:1}
+.shot{display:flex;flex-direction:column;gap:7px;font-size:12px;color:var(--fg-2)}
+.shot .sp{aspect-ratio:16/10;border-radius:8px;border:1px solid var(--line-2);overflow:hidden;position:relative;background:#0b0b0d}
+.shot.on .sp{box-shadow:0 0 0 2px var(--fg)}
+.shot.on{color:var(--fg)}
+.shot small{color:var(--fg-4);font-family:var(--mono);font-size:10.5px}
+.src-foot{display:flex;align-items:center;gap:10px;padding:12px 16px;border-top:1px solid var(--line);color:var(--fg-2);font-size:12.5px}
+.src-foot .r{margin-left:auto;display:flex;gap:8px}
+
+.pf-head{padding:18px 18px 12px;display:flex;flex-direction:column;gap:4px}
+.pf-head b{font-size:15px;font-weight:600}
+.pf-head small{color:var(--fg-3);font-size:12.5px}
+.ck{display:flex;align-items:center;gap:10px;padding:8px 18px;font-size:12.5px;color:var(--fg-2)}
+.ck .c{width:18px;height:18px;border-radius:50%;display:grid;place-items:center;background:var(--ink-3);color:var(--s-green)}
+.ck .c.w{color:var(--s-yellow)}
+.ck b{color:var(--fg);font-weight:500}
+.ck .end{margin-left:auto;font:11px var(--mono);color:var(--fg-3)}
+.pf-go{padding:14px 18px 18px;display:flex;flex-direction:column;gap:10px}
+.gobtn{height:44px;border-radius:12px;background:var(--fg);color:#000;font-weight:600;font-size:14px;display:flex;align-items:center;justify-content:center;gap:10px;position:relative;overflow:hidden}
+.gobtn .fill{position:absolute;left:0;top:0;bottom:0;width:66%;background:linear-gradient(90deg,rgba(0,0,0,.08),rgba(0,0,0,.14))}
+.gobtn .n{font-family:var(--mono);width:22px;height:22px;border-radius:50%;background:#000;color:#fff;display:grid;place-items:center;font-size:12px;position:relative}
+.pf-go .sub{display:flex;justify-content:space-between;color:var(--fg-3);font-size:12px}
+
+.menu{width:240px;padding:6px;border-radius:12px}
+.mi{display:flex;align-items:center;gap:10px;height:30px;padding:0 10px;border-radius:7px;color:var(--fg-2);font-size:12.5px}
+.mi.on{background:var(--ink-3);color:var(--fg)}
+.mi .end{margin-left:auto;font:11px var(--mono);color:var(--fg-4)}
+.mi.red{color:var(--s-red)}
+.msep{height:1px;background:var(--line);margin:5px 4px}
+.toast{display:flex;align-items:center;gap:12px;padding:12px 12px 12px 14px;border-radius:14px;width:380px}
+.toast .ti{width:30px;height:30px;border-radius:9px;background:var(--ink-3);display:grid;place-items:center;color:var(--s-green)}
+.toast b{font-weight:600;display:block;font-size:13px}
+.toast small{color:var(--fg-3);font-size:12px}
+.toast .btn{margin-left:auto}
+
+.dlg{width:420px;padding:22px;display:flex;flex-direction:column;gap:12px}
+.dlg b{font-size:16px;font-weight:600}
+.dlg p{color:var(--fg-2);font-size:13px;line-height:1.55}
+.dlg .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
+
+/* onboarding */
+.ob{position:relative;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;background:radial-gradient(60% 50% at 50% 30%,#0b0b0e 0%,#000 75%)}
+.ob .steps{display:flex;gap:6px;width:240px}
+.ob .steps i{flex:1;height:3px;border-radius:2px;background:var(--ink-4)}
+.ob .steps i.on{background:linear-gradient(90deg,var(--s-red),var(--s-orange))}
+.ob h2{font-size:34px;letter-spacing:-.035em;font-weight:600;text-align:center}
+.ob p{color:var(--fg-2);font-size:14.5px;text-align:center;max-width:46ch}
+.ob .choices{display:grid;grid-template-columns:repeat(3,220px);gap:16px}
+.ob .acts{display:flex;gap:10px}
+.ob .top{position:absolute;top:24px;left:28px;display:flex;gap:10px;align-items:center;font-weight:600}
+.ob .skip{position:absolute;top:24px;right:28px;color:var(--fg-3);font-size:13px}
+
+/* splash */
+.splash{width:520px;height:320px;background:#000;border:1px solid var(--line-2);border-radius:16px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;position:relative;overflow:hidden;font-family:var(--font)}
+.splash .wm{font-size:20px;font-weight:600;letter-spacing:-.03em}
+.splash small{font:11px var(--mono);color:var(--fg-3)}
+.splash .bar{position:absolute;left:0;bottom:0;height:2px;width:100%;background:var(--spectrum);transform-origin:left;animation:load 2.6s ease-in-out infinite}
+@keyframes load{0%{transform:scaleX(0)}70%{transform:scaleX(1)}100%{transform:scaleX(1);opacity:0}}
+.beam-in{stroke-dasharray:60;stroke-dashoffset:60;animation:draw 2.6s ease-out infinite}
+.fan{opacity:0;animation:fan 2.6s ease-out infinite}
+@keyframes draw{0%{stroke-dashoffset:60}35%,100%{stroke-dashoffset:0}}
+@keyframes fan{0%,35%{opacity:0}55%,90%{opacity:1}100%{opacity:0}}
+
+/* demo do botão ao vivo (componentes) */
+.golive{position:relative;height:36px;padding:0 16px;border-radius:10px;font:600 13px var(--font);display:inline-flex;align-items:center;gap:9px;cursor:pointer;border:1px solid var(--fg);background:var(--fg);color:#000;transition:background .2s,color .2s}
+.golive[data-s="count"]{background:var(--ink-2);color:var(--fg);border-color:var(--line-2)}
+.golive[data-s="live"]{background:#000;color:var(--fg);border-color:transparent}
+.golive[data-s="live"]::before{content:"";position:absolute;inset:-1px;border-radius:11px;padding:1px;background:var(--spectrum);background-size:200% 100%;animation:beam 4s linear infinite;-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+.golive .ld{width:8px;height:8px;border-radius:50%;background:currentColor}
+.golive[data-s="live"] .ld{background:var(--s-red);animation:pulse 1.8s ease-out infinite}
+
+
+/* v2: doca inferior com Cenas | Fontes | Mixer vertical */
+.body.v2{grid-template-columns:52px 1fr 288px}
+.center.v2{grid-template-rows:40px 1fr 236px}
+.dock{border-top:1px solid var(--line);display:grid;grid-template-columns:216px 248px 1fr;min-height:0}
+.dock>div{border-right:1px solid var(--line);padding:2px 8px 8px;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.dock>div:last-child{border-right:none;padding-right:0}
+.dock .li{height:30px}
+.dock .foot{margin-top:auto;border-top:1px solid var(--line);padding:8px 6px 0;display:flex;align-items:center;gap:8px;color:var(--fg-3);font-size:12px}
+.dock .foot b{color:var(--fg-2);font-weight:500;margin-left:auto}
+.vmix{display:flex;flex:1;min-height:0}
+.vch{width:94px;flex:none;display:flex;flex-direction:column;align-items:center;gap:6px;padding:0 6px 2px;border-right:1px solid var(--line)}
+.vch.master{background:var(--ink-1);border-right:none;margin-left:auto;width:96px}
+.vch .nm{font-size:11px;color:var(--fg);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;display:flex;align-items:center;gap:5px}
+.vch .nm .i{color:var(--fg-3)}
+.vch.muted .nm{color:var(--fg-4)}
+.vbody{flex:1;display:flex;gap:4px;align-items:stretch;min-height:0;padding:2px 0}
+.vm{width:4px;background:var(--ink-2);border-radius:2px;position:relative;overflow:hidden}
+.vm i{position:absolute;left:0;right:0;bottom:0;background:linear-gradient(0deg,var(--s-green) 0,var(--s-green) 62%,var(--s-yellow) 80%,var(--s-orange) 90%,var(--s-red) 100%);background-size:100% 112px;background-position:bottom}
+.vm s{position:absolute;left:0;right:0;height:2px;background:#fff;opacity:.85}
+.vch.muted .vm i{background:var(--ink-4)}
+.vf{width:26px;position:relative;margin-left:4px}
+.vf::before{content:"";position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--ink-4);border-radius:1px}
+.vf b{position:absolute;left:50%;width:20px;height:9px;margin-left:-10px;margin-bottom:-4px;border-radius:3px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.7)}
+.vf b::after{content:"";position:absolute;left:4px;right:4px;top:4px;height:1px;background:#000;opacity:.5}
+.vscale{display:flex;flex-direction:column;justify-content:space-between;font:9px var(--mono);color:var(--fg-4);padding:0 0 0 2px}
+.vch .val{font:11px var(--mono);color:var(--fg-2)}
+.vch.muted .val{color:var(--fg-4)}
+.vch .ics{display:flex;gap:2px}
+.vch .ics span{width:24px;height:22px;border-radius:6px;display:grid;place-items:center;color:var(--fg-3)}
+.vch .ics span.act{color:var(--s-red);background:rgba(229,68,59,.12)}
+.vch .lufs{font:10px var(--mono);color:var(--fg-3)}
+.collapse{display:flex;align-items:center;gap:4px;color:var(--fg-4);font-size:11px}
+
+
+/* v3 */
+.oswin{width:420px;height:640px;background:#000;border:1px solid var(--line-2);border-radius:12px;overflow:hidden;display:flex;flex-direction:column;font:13px/1.35 var(--font);color:var(--fg);box-shadow:0 40px 90px rgba(0,0,0,.7)}
+.oswin svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.oswin svg.i.s{width:14px;height:14px}
+.oswin .wt{height:38px;display:flex;align-items:center;gap:8px;padding-left:12px;border-bottom:1px solid var(--line);font-size:12.5px;color:var(--fg-2)}
+.oswin .wt .win{margin-left:auto}
+.oswin .wt .win span{width:40px}
+.oswin .ih{border-bottom:1px solid var(--line)}
+.kbrow{display:grid;grid-template-columns:1fr 200px 24px;align-items:center;gap:12px;padding:0 16px;min-height:44px;border-bottom:1px solid var(--line);font-size:13px}
+.kbrow:last-child{border-bottom:none}
+.kbrow .keys{display:flex;gap:4px;justify-content:flex-end}
+.kbrow .rec{justify-self:end;height:26px;display:flex;align-items:center;gap:8px;padding:0 10px;border-radius:7px;border:1px solid var(--fg);font-size:12px;color:var(--fg)}
+.kbrow .rec i{width:6px;height:6px;border-radius:50%;background:var(--s-red);animation:pulse 1.8s ease-out infinite}
+.kbrow .x{color:var(--fg-4);display:grid;place-items:center}
+.kbrow small{color:var(--fg-3);font-size:12px;margin-left:6px}
+.state-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.empty{position:relative;aspect-ratio:16/9;border-radius:6px;box-shadow:0 0 0 1px var(--line-2);background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;font:13px/1.4 var(--font);color:var(--fg)}
+.empty .glyph{width:44px;height:44px;border-radius:12px;border:1px dashed var(--fg-4);display:grid;place-items:center;color:var(--fg-3)}
+.empty b{font-size:15px;font-weight:600}
+.empty p{color:var(--fg-3);font-size:12.5px;max-width:36ch}
+.empty .acts{display:flex;gap:8px}
+.empty svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.banner{display:flex;align-items:center;gap:12px;padding:10px 12px 10px 14px;border-radius:12px;border:1px solid rgba(229,68,59,.35);background:rgba(229,68,59,.08);font-size:13px}
+.banner.warn{border-color:rgba(245,207,58,.3);background:rgba(245,207,58,.06)}
+.banner svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.banner .ic{color:var(--s-red)}
+.banner.warn .ic{color:var(--s-yellow)}
+.banner b{font-weight:600}
+.banner span.d{color:var(--fg-2)}
+.banner .r{margin-left:auto;display:flex;gap:6px}
+.lost{position:absolute;inset:0;background:repeating-linear-gradient(135deg,#0a0a0b 0 10px,#0d0d0f 10px 20px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
+
+@media (prefers-reduced-motion:reduce){
+  .kbrow .rec i,.beam,.specbtn::before,.golive::before,.livepill .ld,.splash .bar,.beam-in,.fan,.caret,.hero-art *{animation:none!important}
+  .beam-in{stroke-dashoffset:0}.fan{opacity:1}
+}
+@media (max-width:900px){
+  .hero{grid-template-columns:1fr;padding-block:48px 40px}
+  .hero-art{justify-self:center;max-width:280px}
+  .sec-head{grid-template-columns:1fr;gap:8px}
+  .notes,.principles,.comp-board{grid-template-columns:1fr}
+  .icon-board{grid-template-columns:1fr}
+  .ramp{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .pop-grid{grid-template-columns:1fr}
+  .type-row{grid-template-columns:1fr;gap:6px}
+  .q{grid-template-columns:1fr}
+  .q .opts{justify-content:flex-start}
+  .stage-desk{padding:14px}
+  section.sec{padding-block:64px 16px}
+}
+</style>
+
+<!-- ícones (traço 1.5, grade 24) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-studio" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M10.5 9.5v5l4-2.5z"/></symbol>
+  <symbol id="i-dest" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.6"/><path d="M8.6 8.6a4.8 4.8 0 0 0 0 6.8M15.4 8.6a4.8 4.8 0 0 1 0 6.8M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/></symbol>
+  <symbol id="i-widgets" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.8"/><rect x="13" y="4" width="7" height="7" rx="1.8"/><rect x="4" y="13" width="7" height="7" rx="1.8"/><rect x="13" y="13" width="7" height="7" rx="1.8"/></symbol>
+  <symbol id="i-net" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M11 6.8 6 16.2M13 6.8l5 9.4M7 18h10"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.2-4.2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 6 12 6s9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.5"/></symbol>
+  <symbol id="i-eyeoff" viewBox="0 0 24 24"><path d="M4 4l16 16M9.9 6.2A9.6 9.6 0 0 1 12 6c6 0 9.5 6 9.5 6a16 16 0 0 1-2.6 3.2M6.2 7.8A15 15 0 0 0 2.5 12s3.5 6 9.5 6c1.5 0 2.8-.4 4-.9"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></symbol>
+  <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M4 9.5h3l5-4v13l-5-4H4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5h3l5-4v13l-5-4H4z"/><path d="m16 9.5 5 5M21 9.5l-5 5"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16v4"/></symbol>
+  <symbol id="i-window" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="10" rx="2"/><path d="m16 11 5-3v8l-5-3z"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 16-5-5-9 8"/></symbol>
+  <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 6h14M12 6v13M9 19h6"/></symbol>
+  <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3 2.5 8 12 13l9.5-5z"/><path d="m2.5 13 9.5 5 9.5-5"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+  <symbol id="i-chevr" viewBox="0 0 24 24"><path d="m10 7 5 5-5 5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.6"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-min" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
+  <symbol id="i-max" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></symbol>
+  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 12h2M7 8.5v7M11 5v14M15 9v6M19 11v2"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4.5 14H11l-1 8 8.5-12H12z"/></symbol>
+  <symbol id="i-trans" viewBox="0 0 24 24"><path d="M4 8h13l-3-3M20 16H7l3 3"/></symbol>
+  <symbol id="i-kb" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M7.5 14h9"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 8-4 4 4 4M16 8l4 4-4 4"/></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v18M12 12 4.2 7.5M12 12l7.8-4.5"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></symbol>
+  <symbol id="i-disk" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 4 2.8 19.5h18.4z"/><path d="M12 10v4.5M12 17h.01"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V3M8 7l4-4 4 4M5 12v7h14v-7"/></symbol>
+  <symbol id="i-portrait" viewBox="0 0 24 24"><rect x="7.5" y="3" width="9" height="18" rx="2"/></symbol>
+  <symbol id="i-land" viewBox="0 0 24 24"><rect x="3" y="7.5" width="18" height="9" rx="2"/></symbol>
+  <symbol id="i-both" viewBox="0 0 24 24"><rect x="2.5" y="8" width="12" height="8" rx="1.5"/><rect x="16.5" y="5" width="5" height="14" rx="1.5"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></symbol>
+  <symbol id="i-dup" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V6a2 2 0 0 1 2-2h10"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="i-wand" viewBox="0 0 24 24"><path d="M4 20 15 9M14 4v3M19 9h-3M18 5l-2 2M11 5l1 1M19 12l-1-1"/></symbol>
+
+  <!-- marca: prisma em linha -->
+  <symbol id="mark" viewBox="0 0 24 24"><path d="M12 3.5 21 19.5H3z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M1 14.2 8.2 11.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M15.4 10.6 23 13" stroke="#E5443B" stroke-width="1.1"/><path d="M15.7 11.2 23 14.6" stroke="#F5CF3A" stroke-width="1.1"/><path d="M16 11.8 23 16.2" stroke="#2E8BDB" stroke-width="1.1"/></symbol>
+</svg>
+
+<nav class="pnav" aria-label="Seções">
+  <div class="pnav-in">
+    <a class="brand" href="#topo"><svg width="20" height="20"><use href="#mark"/></svg>PrismCast</a>
+    <a href="#conceito">Conceito</a>
+    <a href="#icone">Ícone</a>
+    <a href="#cor">Cor</a>
+    <a href="#tipografia">Tipografia</a>
+    <a href="#componentes">Componentes</a>
+    <a href="#estudio">Estúdio</a>
+    <a href="#ao-vivo">Ao vivo</a>
+    <a href="#chat">Chat</a>
+    <a href="#destinos">Destinos</a>
+    <a href="#widgets">Widgets</a>
+    <a href="#rede">Rede local</a>
+    <a href="#ajustes">Ajustes</a>
+    <a href="#ajustes-video">Vídeo</a>
+    <a href="#atalhos">Atalhos</a>
+    <a href="#estados">Estados</a>
+    <a href="#popups">Popups</a>
+    <a href="#primeiro-uso">Primeiro uso</a>
+    <a href="#movimento">Movimento</a>
+    <a href="#decisoes">Próximas decisões</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+<!-- ========================== HERO -->
+<header class="hero" id="topo">
+  <div>
+    <div class="eyebrow">PrismCast Studio · proposta de redesign · v3</div>
+    <h1>A interface é luz branca.<br><span class="dim">O espectro é o sinal.</span></h1>
+    <p class="lede">Tudo no app é preto, branco e cinza. As cores do prisma só aparecem quando algo está realmente saindo: você entrou ao vivo, o áudio está passando, a gravação está rodando. Se há cor na tela, há sinal.</p>
+    <div class="decisions">
+      <span>Preto absoluto</span><span>Espectro só nos momentos-chave</span><span>Palco no centro, painéis recolhíveis</span><span>Prisma em linha fina</span>
+    </div>
+  </div>
+  <div class="hero-art" aria-hidden="true">
+    <svg viewBox="0 0 400 400">
+      <defs>
+        <linearGradient id="hglow" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity=".0"/><stop offset="1" stop-color="#fff" stop-opacity=".9"/></linearGradient>
+        <linearGradient id="hin" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity=".22"/><stop offset="1" stop-color="#fff" stop-opacity=".06"/></linearGradient>
+      </defs>
+      <path d="M0 238 L151 190" stroke="url(#hglow)" stroke-width="3" stroke-linecap="round"/>
+      <polygon points="151,190 243,170 251,186" fill="url(#hin)"/>
+      <g opacity=".95">
+        <polygon points="243,170 244.6,173.2 400,214 400,200" fill="#E5443B"/>
+        <polygon points="244.6,173.2 246.2,176.4 400,228 400,214" fill="#F08A24"/>
+        <polygon points="246.2,176.4 247.8,179.6 400,242 400,228" fill="#F5CF3A"/>
+        <polygon points="247.8,179.6 249.4,182.8 400,256 400,242" fill="#39B86A"/>
+        <polygon points="249.4,182.8 251,186 400,270 400,256" fill="#2E8BDB"/>
+        <polygon points="251,186 252.6,189.2 400,284 400,270" fill="#7A4FD0"/>
+      </g>
+      <path d="M200 70 L330 300 L70 300 Z" fill="#000" fill-opacity=".35" stroke="#F5F5F7" stroke-width="2.4" stroke-linejoin="round"/>
+    </svg>
+  </div>
+</header>
+
+<!-- ========================== CONCEITO -->
+<section class="sec" id="conceito">
+  <div class="sec-head">
+    <div class="eyebrow">01 · Estratégia</div>
+    <div>
+      <h2>Sete regras que guiam todas as telas</h2>
+      <p>O design anterior tinha 10 temas, 9 cores de destaque, vidro, brilho e auroras de fundo. Esta proposta troca variedade por acabamento: uma linguagem só, muito bem resolvida, onde o palco é o protagonista.</p>
+    </div>
+  </div>
+  <div class="principles">
+    <div class="pr"><h3>Cor significa sinal</h3><p>Neutros em 98% da tela. O espectro aparece só para estado de saída: ao vivo, gravando, nível de áudio, progresso. Nunca como decoração.</p><div class="from">antes: destaque teal em tudo</div></div>
+    <div class="pr"><h3>O palco é a tela</h3><p>O vídeo ocupa o topo em fundo preto puro, como numa ilha de edição. Cenas, fontes e mixer ficam numa doca recolhível embaixo; <span class="mono">Tab</span> esconde tudo.</p><div class="from">antes: 3 docks fixos abaixo do palco</div></div>
+    <div class="pr"><h3>Inspetor sob demanda</h3><p>A coluna da direita só existe quando há algo selecionado. Ao vivo, ela vira o chat unificado.</p><div class="from">antes: inspetor sempre aberto</div></div>
+    <div class="pr"><h3>Teclado primeiro</h3><p>A busca no topo é a paleta de comandos. Tudo que existe em menu também existe ali, com atalho visível.</p><div class="from">antes: Ctrl+K escondido num canto</div></div>
+    <div class="pr"><h3>Ir ao vivo é um ritual</h3><p>Transmitir abre um pré-voo com checagem de destinos, áudio e encoder, e uma contagem de 3 segundos que pode ser cancelada.</p><div class="from">antes: um clique, sem confirmação</div></div>
+    <div class="pr"><h3>Telemetria silenciosa</h3><p>Números em fonte mono, cinza, na barra de status. Eles só ganham cor quando algo sai do normal: quadros perdidos, bitrate caindo.</p><div class="from">antes: selos coloridos permanentes</div></div>
+  </div>
+</section>
+
+<!-- ========================== ÍCONE -->
+<section class="sec" id="icone">
+  <div class="sec-head">
+    <div class="eyebrow">02 · Marca</div>
+    <div>
+      <h2>Ícone: o prisma em linha fina</h2>
+      <p>Saem o azulejo azulado, os chanfros e o vidro facetado. Fica o desenho da capa: um triângulo de contorno branco sobre preto, um feixe branco entrando pela esquerda e seis faixas saindo pela direita. O feixe interno é um brilho quase invisível, que dá profundidade sem efeito 3D.</p>
+    </div>
+  </div>
+  <div class="icon-board">
+    <div class="icon-hero">
+      <svg viewBox="0 0 100 100" role="img" aria-label="Novo ícone do PrismCast">
+        <defs>
+          <clipPath id="sq"><rect x="2" y="2" width="96" height="96" rx="22"/></clipPath>
+          <linearGradient id="tilebg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121214"/><stop offset="1" stop-color="#000"/></linearGradient>
+          <linearGradient id="beamg" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity=".15"/><stop offset="1" stop-color="#fff"/></linearGradient>
+        </defs>
+        <rect x="2" y="2" width="96" height="96" rx="22" fill="url(#tilebg)"/>
+        <g clip-path="url(#sq)">
+          <path d="M0 57.5 37.9 44.9" stroke="url(#beamg)" stroke-width="1.6" stroke-linecap="round"/>
+          <polygon points="37.9,44.9 59.68,40.72 63.64,47.56" fill="#fff" fill-opacity=".14"/>
+          <polygon points="59.68,40.72 60.34,41.86 100,54 100,50" fill="#E5443B"/>
+          <polygon points="60.34,41.86 61,43 100,58 100,54" fill="#F08A24"/>
+          <polygon points="61,43 61.66,44.14 100,62 100,58" fill="#F5CF3A"/>
+          <polygon points="61.66,44.14 62.32,45.28 100,66 100,62" fill="#39B86A"/>
+          <polygon points="62.32,45.28 62.98,46.42 100,70 100,66" fill="#2E8BDB"/>
+          <polygon points="62.98,46.42 63.64,47.56 100,74 100,70" fill="#7A4FD0"/>
+          <path d="M50 24 72 62H28Z" fill="#000" fill-opacity=".25" stroke="#F5F5F7" stroke-width="1.5" stroke-linejoin="round"/>
+        </g>
+        <rect x="2.5" y="2.5" width="95" height="95" rx="21.5" fill="none" stroke="#fff" stroke-opacity=".09"/>
+      </svg>
+    </div>
+    <div class="icon-side">
+      <div class="tile">
+        <h4>Tamanhos · o traço engrossa e o espectro vira 3 faixas abaixo de 32 px</h4>
+        <div class="sizes">
+          <figure><svg width="96" height="96" viewBox="0 0 100 100"><use href="#appicon"/></svg>96</figure>
+          <figure><svg width="48" height="48" viewBox="0 0 100 100"><use href="#appicon"/></svg>48</figure>
+          <figure><svg width="32" height="32" viewBox="0 0 100 100"><use href="#appicon-s"/></svg>32</figure>
+          <figure><svg width="16" height="16" viewBox="0 0 100 100"><use href="#appicon-s"/></svg>16</figure>
+        </div>
+      </div>
+      <div class="tile">
+        <h4>Assinatura e marca dentro do app</h4>
+        <div class="lockups">
+          <div class="wordmark"><svg width="30" height="30"><use href="#mark"/></svg>PrismCast</div>
+          <div class="wordmark light"><svg width="24" height="24" style="color:#000"><use href="#mark"/></svg>PrismCast</div>
+        </div>
+      </div>
+      <div class="ba">
+        <div><b>Antes</b>Azulejo azul-marinho, prisma sólido com 4 gradientes de chanfro, vidro interno, 5 faixas que saíam do azulejo.</div>
+        <div><b>Depois</b>Preto, 1 traço, 6 faixas fiéis à capa. Lê bem em 16 px na barra de tarefas e não briga com ícones vizinhos.</div>
+      </div>
+    </div>
+  </div>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="appicon" viewBox="0 0 100 100">
+      <rect x="2" y="2" width="96" height="96" rx="22" fill="#0b0b0c"/>
+      <g clip-path="url(#sq)">
+        <path d="M0 57.5 37.9 44.9" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+        <polygon points="37.9,44.9 59.68,40.72 63.64,47.56" fill="#fff" fill-opacity=".14"/>
+        <polygon points="59.68,40.72 60.34,41.86 100,54 100,50" fill="#E5443B"/><polygon points="60.34,41.86 61,43 100,58 100,54" fill="#F08A24"/><polygon points="61,43 61.66,44.14 100,62 100,58" fill="#F5CF3A"/><polygon points="61.66,44.14 62.32,45.28 100,66 100,62" fill="#39B86A"/><polygon points="62.32,45.28 62.98,46.42 100,70 100,66" fill="#2E8BDB"/><polygon points="62.98,46.42 63.64,47.56 100,74 100,70" fill="#7A4FD0"/>
+        <path d="M50 24 72 62H28Z" fill="none" stroke="#F5F5F7" stroke-width="2.2" stroke-linejoin="round"/>
+      </g>
+    </symbol>
+    <symbol id="appicon-s" viewBox="0 0 100 100">
+      <rect x="2" y="2" width="96" height="96" rx="22" fill="#0b0b0c"/>
+      <g clip-path="url(#sq)">
+        <path d="M0 60 36 46" stroke="#fff" stroke-width="6" stroke-linecap="round"/>
+        <polygon points="58,38 60,42 100,58 100,48" fill="#E5443B"/><polygon points="60,42 62,46 100,68 100,58" fill="#F5CF3A"/><polygon points="62,46 64,50 100,78 100,68" fill="#2E8BDB"/>
+        <path d="M50 20 76 66H24Z" fill="none" stroke="#fff" stroke-width="6.5" stroke-linejoin="round"/>
+      </g>
+    </symbol>
+  </svg>
+</section>
+
+<!-- ========================== COR -->
+<section class="sec" id="cor">
+  <div class="sec-head">
+    <div class="eyebrow">03 · Cor</div>
+    <div>
+      <h2>Uma rampa neutra e um espectro</h2>
+      <p>Não há cor de destaque. O destaque é o branco. As cores semânticas (ok, atenção, ao vivo) vêm do próprio espectro, então o app inteiro usa só duas famílias: os neutros e as seis cores da luz decomposta.</p>
+    </div>
+  </div>
+  <div class="sub-h">Neutros · a base é preto puro, não cinza-escuro</div>
+  <div class="ramp">
+    <div class="sw"><div class="swc" style="background:#000"></div><div class="meta"><b>Black</b><span>#000000</span><i>Janela, palco</i></div></div>
+    <div class="sw"><div class="swc" style="background:#0A0A0B"></div><div class="meta"><b>Ink 1</b><span>#0A0A0B</span><i>Painéis, cards</i></div></div>
+    <div class="sw"><div class="swc" style="background:#121214"></div><div class="meta"><b>Ink 2</b><span>#121214</span><i>Hover, campos</i></div></div>
+    <div class="sw"><div class="swc" style="background:#26262A"></div><div class="meta"><b>Ink 4</b><span>#26262A</span><i>Selecionado</i></div></div>
+    <div class="sw"><div class="swc" style="background:#6E6E73"></div><div class="meta"><b>Fg 3</b><span>#6E6E73</span><i>Rótulos</i></div></div>
+    <div class="sw"><div class="swc" style="background:#F5F5F7"></div><div class="meta"><b>Fg</b><span>#F5F5F7</span><i>Texto, ação primária</i></div></div>
+  </div>
+  <div class="sub-h">Espectro · tirado da capa, levemente dessaturado para não vibrar no preto</div>
+  <div class="ramp">
+    <div class="sw"><div class="swc" style="background:var(--s-red)"></div><div class="meta"><b>Vermelho</b><span>#E5443B</span><i>Ao vivo, gravando, clip</i></div></div>
+    <div class="sw"><div class="swc" style="background:var(--s-orange)"></div><div class="meta"><b>Laranja</b><span>#F08A24</span><i>Áudio alto</i></div></div>
+    <div class="sw"><div class="swc" style="background:var(--s-yellow)"></div><div class="meta"><b>Amarelo</b><span>#F5CF3A</span><i>Atenção</i></div></div>
+    <div class="sw"><div class="swc" style="background:var(--s-green)"></div><div class="meta"><b>Verde</b><span>#39B86A</span><i>Conectado, ok</i></div></div>
+    <div class="sw"><div class="swc" style="background:var(--s-blue)"></div><div class="meta"><b>Azul</b><span>#2E8BDB</span><i>Links, informação</i></div></div>
+    <div class="sw"><div class="swc" style="background:var(--s-violet)"></div><div class="meta"><b>Violeta</b><span>#7A4FD0</span><i>Fim do feixe</i></div></div>
+  </div>
+  <div class="sub-h">Proporção numa tela típica do estúdio, fora do ar</div>
+  <div class="ratio" role="img" aria-label="Proporção de cor: 90% neutros escuros, 8% branco e cinza claro, 2% espectro">
+    <div style="flex:90;background:#0A0A0B;color:var(--fg-3)">Neutros escuros · 90%</div>
+    <div style="flex:8;background:#F5F5F7;color:#000">Branco · 8%</div>
+    <div style="flex:2;background:var(--spectrum)"></div>
+  </div>
+  <p class="cap">Ao vivo, a cor sobe para uns 4%: o vermelho do estado (ponto, contorno, etiqueta NO AR) e o espectro da linha de luz, da borda do botão Encerrar e dos medidores.</p>
+</section>
+
+<!-- ========================== TIPO -->
+<section class="sec" id="tipografia">
+  <div class="sec-head">
+    <div class="eyebrow">04 · Tipografia</div>
+    <div>
+      <h2>Geist para tudo, Geist Mono para números</h2>
+      <p>Uma família geométrica e neutra, próxima do SF Pro da Apple, com uma versão mono que alinha FPS, dB e cronômetros. Cinco tamanhos, dois pesos. Sem caixa-alta nos títulos de seção: rótulos em caixa normal, cinza.</p>
+    </div>
+  </div>
+  <div class="type-rows">
+    <div class="type-row"><div class="spec"><b>Título de página</b>26 / 600 / −0.03em</div><div style="font-size:26px;font-weight:600;letter-spacing:-.03em">Destinos</div></div>
+    <div class="type-row"><div class="spec"><b>Título de item</b>14 / 600</div><div style="font-size:14px;font-weight:600">Câmera · Logitech C920</div></div>
+    <div class="type-row"><div class="spec"><b>Corpo</b>13 / 400</div><div style="font-size:13px;color:var(--fg-2)">Transmita para Twitch, YouTube e TikTok ao mesmo tempo, em 16:9 e 9:16.</div></div>
+    <div class="type-row"><div class="spec"><b>Rótulo</b>11.5 / 500 / Fg 3</div><div style="font-size:11.5px;font-weight:500;color:var(--fg-3)">Fontes</div></div>
+    <div class="type-row"><div class="spec"><b>Telemetria</b>Geist Mono 11.5 / tabular</div><div class="mono" style="font-size:13px;color:var(--fg-2)">60 fps · 4.2 ms · 0 perdidos · 6.000 kbps · −14.2 LUFS · 01:24:07</div></div>
+  </div>
+</section>
+
+<!-- ========================== COMPONENTES -->
+<section class="sec" id="componentes">
+  <div class="sec-head">
+    <div class="eyebrow">05 · Componentes</div>
+    <div>
+      <h2>Kit de componentes</h2>
+      <p>Raio de 8 px em controles, 12 px em cards e 16 px em janelas flutuantes. Bordas são linhas de 1 px a 8% de branco. Sombra só no que flutua. O botão primário é branco sólido, e só existe um por tela.</p>
+    </div>
+  </div>
+  <div class="app" style="display:contents">
+  <div class="comp-board">
+    <div class="comp"><h4>Botões</h4>
+      <div class="row"><span class="btn pri">Transmitir</span><span class="btn"><span class="recdot"></span>Gravar</span><span class="btn ghost">Cancelar</span><span class="btn icon"><svg class="i"><use href="#i-plus"/></svg></span></div>
+      <div class="row"><span class="btn sm">Pequeno</span><span class="btn danger sm">Remover</span><span class="btn lg pri">Continuar</span></div>
+    </div>
+    <div class="comp"><h4>Botão ao vivo · clique para ver os 3 estados</h4>
+      <div class="row"><button class="golive" id="golive" data-s="off" type="button"><span class="ld"></span><span id="golive-t">Transmitir</span></button></div>
+      <p style="font-size:12.5px;color:var(--fg-3)" id="golive-d">Fora do ar: branco sólido, a única ação primária da tela.</p>
+    </div>
+    <div class="comp"><h4>Campos com rótulo interno</h4>
+      <div class="fields"><div class="fld"><em>X</em>48</div><div class="fld"><em>Y</em>612</div><div class="fld"><em>L</em>420</div><div class="fld"><em>A</em>236</div></div>
+      <div class="fld sel">Esmaecer<svg class="i s"><use href="#i-chev"/></svg></div>
+    </div>
+    <div class="comp"><h4>Seletor segmentado e chaves</h4>
+      <div class="row"><span class="seg"><span><svg class="i s"><use href="#i-land"/></svg>16:9</span><span><svg class="i s"><use href="#i-portrait"/></svg>9:16</span><span class="on"><svg class="i s"><use href="#i-both"/></svg>Ambos</span></span></div>
+      <div class="row"><span class="tog on"></span><span style="font-size:12.5px;color:var(--fg-2)">Ligado</span><span class="tog"></span><span style="font-size:12.5px;color:var(--fg-2)">Desligado</span></div>
+      <div class="row" style="width:100%"><div class="slider"><i style="width:72%"></i><b style="left:72%"></b></div><span class="mono" style="font-size:12px;color:var(--fg-2)">72%</span></div>
+    </div>
+    <div class="comp"><h4>Linhas de lista</h4>
+      <div style="display:flex;flex-direction:column;gap:2px">
+        <div class="li"><svg class="i"><use href="#i-monitor"/></svg>Normal</div>
+        <div class="li" style="background:var(--ink-1);color:var(--fg)"><svg class="i"><use href="#i-monitor"/></svg>Hover<span class="tail"><svg class="i s"><use href="#i-eye"/></svg><svg class="i s"><use href="#i-lock"/></svg></span></div>
+        <div class="li sel"><svg class="i"><use href="#i-camera"/></svg>Selecionada</div>
+        <div class="li off"><svg class="i"><use href="#i-eyeoff"/></svg>Oculta</div>
+      </div>
+    </div>
+    <div class="comp"><h4>Medidores, estados e teclas</h4>
+      <div class="meter" style="--bw:300px"><i style="width:64%"></i><s style="left:78%"></s></div>
+      <div class="meter" style="--bw:300px"><i style="width:94%"></i><s style="left:97%"></s></div>
+      <div class="row"><span class="health"><span class="dot"></span>Conectado</span><span class="health warn"><span class="dot"></span>Instável</span><span class="kbd">Ctrl K</span><span class="kbd">Tab</span></div>
+    </div>
+  </div>
+  </div>
+</section>
+
+<!-- ========================== ESTÚDIO -->
+<section class="sec" id="estudio">
+  <div class="sec-head">
+    <div class="eyebrow">06 · Tela principal · v2</div>
+    <div>
+      <h2>Estúdio, fora do ar</h2>
+      <p>O palco ocupa o topo inteiro. Embaixo, uma doca recolhível com três áreas lado a lado: Cenas, Fontes da cena atual e o mixer com canais verticais. O inspetor à direita aparece porque a câmera está selecionada.</p>
+    </div>
+  </div>
+  <div class="fit" data-w="1280" data-h="800" style="--w:1280;--h:800"><div class="inner">
+  <div class="app">
+    <div class="tb">
+      <div class="mark"><svg width="18" height="18"><use href="#mark"/></svg></div>
+      <div class="sep"></div>
+      <div class="scene-sw"><svg class="i s"><use href="#i-layers"/></svg>Cena principal<svg class="i s"><use href="#i-chev"/></svg></div>
+      <div class="search"><svg class="i s"><use href="#i-search"/></svg>Buscar ou executar um comando<span class="kbd">Ctrl K</span></div>
+      <div class="tb-right">
+        <div class="status"><span class="dot"></span>Fora do ar</div>
+        <span class="btn"><span class="recdot"></span>Gravar</span>
+        <span class="btn pri">Transmitir</span>
+        <div class="win"><span><svg class="i s"><use href="#i-min"/></svg></span><span><svg class="i s"><use href="#i-max"/></svg></span><span><svg class="i s"><use href="#i-x"/></svg></span></div>
+      </div>
+    </div>
+    
+    <div class="body v2">
+      <nav class="rail">
+        <a class="on"><svg class="i l"><use href="#i-studio"/></svg></a>
+        <a><svg class="i l"><use href="#i-dest"/></svg></a>
+        <a><svg class="i l"><use href="#i-widgets"/></svg></a>
+        <a><svg class="i l"><use href="#i-net"/></svg></a>
+        <div class="grow"></div>
+        <a><svg class="i l"><use href="#i-gear"/></svg></a>
+        <div class="avatar">K</div>
+      </nav>
+      <main class="center v2">
+        <div class="ctb">
+          <span class="seg"><span class="on"><svg class="i s"><use href="#i-land"/></svg>16:9</span><span><svg class="i s"><use href="#i-portrait"/></svg>9:16</span><span><svg class="i s"><use href="#i-both"/></svg>Ambos</span></span>
+          <div class="right">Ajustar à janela<svg class="i s"><use href="#i-chev"/></svg></div>
+        </div>
+        <div class="stagewrap" style="position:relative">
+          <div class="canvas" style="width:672px;height:378px;margin-bottom:18px">
+            <div class="art"><div class="sun"></div><div class="m1"></div><div class="m2"></div><div class="hud">NÍVEL 12<div class="hp"><i></i></div></div></div>
+            <div class="overlay-chat"><div><b>luna_dev</b> que mapa lindo</div><div><b>torres</b> gg</div></div>
+            <div class="cam" style="left:3%;bottom:5%;width:22%;aspect-ratio:16/9"></div>
+            <div class="selbox" style="left:3%;bottom:5%;width:22%;aspect-ratio:16/9"><i></i><i></i><i></i><i></i><span class="tag">Câmera</span></div>
+          </div>
+          <div class="hint"><span class="kbd">Shift</span>proporção livre<span class="kbd">Alt</span>recortar<span class="kbd">Tab</span>só o palco</div>
+        </div>
+        <div class="dock">
+          <div>
+            <div class="ph">Cenas<span class="act"><span><svg class="i s"><use href="#i-plus"/></svg></span><span><svg class="i s"><use href="#i-more"/></svg></span></span></div>
+            <div class="li on"><span class="thumb"><span class="art"></span></span>Cena principal<span class="tail"><span class="num">1</span></span></div>
+            <div class="li"><span class="thumb" style="background:#111"></span>Começando em breve<span class="tail"><span class="num">2</span></span></div>
+            <div class="li"><span class="thumb" style="background:linear-gradient(135deg,#1b1b1f,#0a0a0b)"></span>Pausa<span class="tail"><span class="num">3</span></span></div>
+            <div class="li"><span class="thumb" style="background:#0d0d0f"></span>Encerramento<span class="tail"><span class="num">4</span></span></div>
+            <div class="foot"><svg class="i s"><use href="#i-trans"/></svg>Transição<b class="mono" style="white-space:nowrap">Esmaecer 300 ms</b></div>
+          </div>
+          <div>
+            <div class="ph">Fontes · Cena principal<span class="act"><span><svg class="i s"><use href="#i-plus"/></svg></span><span><svg class="i s"><use href="#i-more"/></svg></span></span></div>
+            <div class="li sel"><svg class="i"><use href="#i-camera"/></svg>Câmera<span class="tail"><svg class="i s"><use href="#i-eye"/></svg><svg class="i s"><use href="#i-lock"/></svg></span></div>
+            <div class="li"><svg class="i"><use href="#i-widgets"/></svg>Alertas</div>
+            <div class="li"><svg class="i"><use href="#i-text"/></svg>Chat na tela</div>
+            <div class="li"><svg class="i"><use href="#i-monitor"/></svg>Jogo · Tela 1</div>
+            <div class="li off"><svg class="i"><use href="#i-eyeoff"/></svg>Fundo alternativo</div>
+          </div>
+          <div>
+            <div class="ph" style="padding-right:14px">Mixer<span class="act"><span title="Recolher mixer (M)"><svg class="i s"><use href="#i-chev"/></svg></span><span><svg class="i s"><use href="#i-plus"/></svg></span></span></div>
+            <div class="vmix">
+              <div class="vch"><div class="nm"><svg class="i s"><use href="#i-mic"/></svg>Microfone</div><div class="vbody"><div class="vm"><i style="height:58%"></i><s style="bottom:66%"></s></div><div class="vm"><i style="height:52%"></i><s style="bottom:62%"></s></div><div class="vf"><b style="bottom:74%"></b></div></div><span class="val">−12.4 dB</span><div class="ics"><span><svg class="i s"><use href="#i-speaker"/></svg></span><span><svg class="i s"><use href="#i-sliders"/></svg></span></div></div>
+              <div class="vch"><div class="nm"><svg class="i s"><use href="#i-speaker"/></svg>Áudio do PC</div><div class="vbody"><div class="vm"><i style="height:44%"></i><s style="bottom:52%"></s></div><div class="vm"><i style="height:38%"></i><s style="bottom:48%"></s></div><div class="vf"><b style="bottom:66%"></b></div></div><span class="val">−18.0 dB</span><div class="ics"><span><svg class="i s"><use href="#i-speaker"/></svg></span><span><svg class="i s"><use href="#i-sliders"/></svg></span></div></div>
+              <div class="vch muted"><div class="nm"><svg class="i s"><use href="#i-wave"/></svg>Música</div><div class="vbody"><div class="vm"><i style="height:30%"></i></div><div class="vm"><i style="height:24%"></i></div><div class="vf"><b style="bottom:48%"></b></div></div><span class="val">mudo</span><div class="ics"><span class="act"><svg class="i s"><use href="#i-mute"/></svg></span><span><svg class="i s"><use href="#i-sliders"/></svg></span></div></div>
+              
+              <div class="vch master"><div class="nm"><svg class="i s"><use href="#i-dest"/></svg>Saída</div><div class="vbody"><div class="vm"><i style="height:52%"></i><s style="bottom:59%"></s></div><div class="vm"><i style="height:46%"></i><s style="bottom:55%"></s></div><div class="vf"><b style="bottom:80%"></b></div><div class="vscale"><span>0</span><span>−12</span><span>−24</span><span>−48</span></div></div><span class="val">−1.2 dB</span><span class="lufs">−14.2 LUFS</span></div>
+            </div>
+          </div>
+        </div>
+      </main>
+      <aside class="insp">
+        <div class="ih">
+          <div class="t"><span class="ic"><svg class="i"><use href="#i-camera"/></svg></span><div><b>Câmera</b><small>Webcam USB · 1080p · 30 fps</small></div></div>
+          <div class="seg"><span class="on">Ajustes</span><span>Filtros</span><span>Chat</span></div>
+        </div>
+        <div class="isec"><h5>Posição e tamanho<span class="mono" style="font-size:10.5px">px em 1920×1080</span></h5>
+          <div class="fields"><div class="fld"><em>X</em>58</div><div class="fld"><em>Y</em>780</div><div class="fld"><em>L</em>422</div><div class="fld"><em>A</em>238</div></div>
+          <div class="kv">Rotação<b class="mono">0°</b></div>
+        </div>
+        <div class="isec"><h5>Recorte</h5>
+          <div class="fields four"><div class="fld"><em>↑</em>0</div><div class="fld"><em>↓</em>0</div><div class="fld"><em>←</em>0</div><div class="fld"><em>→</em>0</div></div>
+        </div>
+        <div class="isec"><h5>Aparência</h5>
+          <div class="kv">Opacidade<span class="mono">100%</span></div>
+          <div class="slider" style="flex:none"><i style="width:100%"></i><b style="left:97%"></b></div>
+          <div class="kv">Cantos arredondados<span class="mono">16 px</span></div>
+          <div class="slider" style="flex:none"><i style="width:32%"></i><b style="left:32%"></b></div>
+          <div class="kv">Espelhar<span class="tog on"></span></div>
+          <div class="kv">Mesclagem<div class="fld sel" style="width:120px">Normal<svg class="i s"><use href="#i-chev"/></svg></div></div>
+        </div>
+        <div class="isec" style="border-bottom:none"><h5>Filtros ativos</h5>
+          <div class="chips"><span class="chip">Correção de cor</span><span class="chip">Remover fundo</span><span class="chip add"><svg class="i s"><use href="#i-plus"/></svg>Filtro</span></div>
+        </div>
+      </aside>
+    </div>
+    <div class="sb"><span class="okdot"></span><span><b>60</b> fps</span><span>render <b>4.2 ms</b></span><span>perdidos <b>0</b></span><span>encoder <b>x264</b></span><span>GPU <b>DirectX 12 · zero-copy</b></span><div class="r"><span>câmera virtual <b>ligada</b></span><span>v5.0</span></div></div>
+  </div>
+  </div></div>
+  <div class="notes">
+    <div><h4>Palco maior que na v1</h4><p>Com as listas movidas para a doca, o 16:9 passa de 640 para 672 px de largura na mesma janela. <span class="mono">Tab</span> esconde doca e inspetor de uma vez.</p></div>
+    <div><h4>Cenas e Fontes em colunas</h4><p>Duas listas independentes. O título da coluna de fontes diz de qual cena elas são, então nunca há dúvida sobre o que está sendo editado.</p></div>
+    <div><h4>Mixer de mesa de som</h4><p>Cada canal tem medidor estéreo, fader branco e dB em mono. A Saída fica à direita, com escala e LUFS, num fundo um tom acima.</p></div>
+    <div><h4>Doca recolhível</h4><p>A tecla <span class="mono">M</span> recolhe só o mixer, e a doca inteira pode ser arrastada para cima ou para baixo. A altura fica salva por perfil.</p></div>
+    <div><h4>Mudo evidente</h4><p>O canal mudo perde cor no medidor e no nome, e o botão de mudo ganha fundo vermelho fraco. Dá para ver do outro lado da sala.</p></div>
+    <div><h4>Seleção em branco</h4><p>Contorno de 1 px e alças brancas, com o nome colado na caixa. O vermelho fica reservado para o ao vivo.</p></div>
+  </div>
+</section>
+
+<!-- ========================== AO VIVO -->
+<section class="sec" id="ao-vivo">
+  <div class="sec-head">
+    <div class="eyebrow">07 · Estado · v2</div>
+    <div>
+      <h2>Estúdio, ao vivo</h2>
+      <p>O vermelho clássico marca o que está no ar: ponto pulsando, contorno do palco e a etiqueta NO AR. O espectro fica como reforço: a linha de luz sob a barra superior e a borda do botão Encerrar. Sem seleção, o inspetor vira o chat unificado.</p>
+    </div>
+  </div>
+  <div class="fit" data-w="1280" data-h="800" style="--w:1280;--h:800"><div class="inner">
+  <div class="app">
+    <div class="tb">
+      <div class="mark"><svg width="18" height="18"><use href="#mark"/></svg></div>
+      <div class="sep"></div>
+      <div class="scene-sw"><svg class="i s"><use href="#i-layers"/></svg>Cena principal<svg class="i s"><use href="#i-chev"/></svg></div>
+      <div class="livepill"><span class="ld"></span><b>AO VIVO</b><span class="mono">01:24:07</span><span class="v">·</span><span class="v">1.284 assistindo</span></div>
+      <div class="tb-right">
+        <div class="status" style="color:var(--fg-2)"><span class="dot" style="background:var(--s-red)"></span><span class="mono">01:24:07</span></div>
+        <span class="btn specbtn">Encerrar</span>
+        <div class="win"><span><svg class="i s"><use href="#i-min"/></svg></span><span><svg class="i s"><use href="#i-max"/></svg></span><span><svg class="i s"><use href="#i-x"/></svg></span></div>
+      </div>
+      <div class="beam"></div>
+    </div>
+    <div class="body v2">
+      <nav class="rail">
+        <a class="on"><svg class="i l"><use href="#i-studio"/></svg></a>
+        <a><svg class="i l"><use href="#i-dest"/></svg><span class="live-pip"></span></a>
+        <a><svg class="i l"><use href="#i-widgets"/></svg></a>
+        <a><svg class="i l"><use href="#i-net"/></svg></a>
+        <div class="grow"></div>
+        <a><svg class="i l"><use href="#i-gear"/></svg></a>
+        <div class="avatar">K</div>
+      </nav>
+      <main class="center v2">
+        <div class="ctb">
+          <span class="seg"><span><svg class="i s"><use href="#i-land"/></svg>16:9</span><span><svg class="i s"><use href="#i-portrait"/></svg>9:16</span><span class="on"><svg class="i s"><use href="#i-both"/></svg>Ambos</span></span>
+          <div class="right"><span class="health"><span class="dot"></span>Twitch <span class="mono">6.0</span></span><span class="health"><span class="dot"></span>YouTube <span class="mono">6.0</span></span><span class="health warn"><span class="dot"></span>TikTok <span class="mono">2.4</span></span></div>
+        </div>
+        <div class="stagewrap" style="padding-top:30px">
+          <div class="canvas live" style="width:640px;height:360px">
+            <div class="cv-label"><span class="onair">NO AR</span><b>Horizontal</b><span class="mono">1920×1080</span></div>
+            <div class="art"><div class="sun"></div><div class="m1"></div><div class="m2"></div><div class="hud">NÍVEL 12<div class="hp"><i></i></div></div></div>
+            <div class="overlay-alert">★ marcos.gg acabou de se inscrever</div>
+            <div class="cam" style="left:3%;bottom:5%;width:22%;aspect-ratio:16/9"></div>
+          </div>
+          <div class="canvas live" style="width:202px;height:360px">
+            <div class="cv-label"><b>Vertical</b><span class="mono">1080×1920</span></div>
+            <div class="art"><div class="sun" style="left:30%;top:56%;width:40%"></div><div class="m1"></div><div class="m2"></div></div>
+            <div class="cam" style="left:8%;top:6%;width:84%;aspect-ratio:16/9"></div>
+          </div>
+        </div>
+        <div class="dock">
+          <div>
+            <div class="ph">Cenas<span class="act"><span><svg class="i s"><use href="#i-plus"/></svg></span><span><svg class="i s"><use href="#i-more"/></svg></span></span></div>
+            <div class="li on"><span class="thumb"><span class="art"></span></span>Cena principal<span class="tail"><span class="dot" style="background:var(--s-red);width:6px;height:6px"></span></span></div>
+            <div class="li"><span class="thumb" style="background:#111"></span>Começando em breve<span class="tail"><span class="num">2</span></span></div>
+            <div class="li"><span class="thumb" style="background:linear-gradient(135deg,#1b1b1f,#0a0a0b)"></span>Pausa<span class="tail"><span class="num">3</span></span></div>
+            <div class="li"><span class="thumb" style="background:#0d0d0f"></span>Encerramento<span class="tail"><span class="num">4</span></span></div>
+            <div class="foot"><svg class="i s"><use href="#i-trans"/></svg>Transição<b class="mono" style="white-space:nowrap">Esmaecer 300 ms</b></div>
+          </div>
+          <div>
+            <div class="ph">Fontes · Cena principal<span class="act"><span><svg class="i s"><use href="#i-plus"/></svg></span><span><svg class="i s"><use href="#i-more"/></svg></span></span></div>
+            <div class="li"><svg class="i"><use href="#i-camera"/></svg>Câmera</div>
+            <div class="li"><svg class="i"><use href="#i-widgets"/></svg>Alertas</div>
+            <div class="li"><svg class="i"><use href="#i-text"/></svg>Chat na tela</div>
+            <div class="li"><svg class="i"><use href="#i-monitor"/></svg>Jogo · Tela 1</div>
+            <div class="li off"><svg class="i"><use href="#i-eyeoff"/></svg>Fundo alternativo</div>
+          </div>
+          <div>
+            <div class="ph" style="padding-right:14px">Mixer<span class="act"><span title="Recolher mixer (M)"><svg class="i s"><use href="#i-chev"/></svg></span><span><svg class="i s"><use href="#i-plus"/></svg></span></span></div>
+            <div class="vmix">
+              <div class="vch"><div class="nm"><svg class="i s"><use href="#i-mic"/></svg>Microfone</div><div class="vbody"><div class="vm"><i style="height:71%"></i><s style="bottom:79%"></s></div><div class="vm"><i style="height:65%"></i><s style="bottom:75%"></s></div><div class="vf"><b style="bottom:74%"></b></div></div><span class="val">−9.8 dB</span><div class="ics"><span><svg class="i s"><use href="#i-speaker"/></svg></span><span><svg class="i s"><use href="#i-sliders"/></svg></span></div></div>
+              <div class="vch"><div class="nm"><svg class="i s"><use href="#i-speaker"/></svg>Áudio do PC</div><div class="vbody"><div class="vm"><i style="height:52%"></i><s style="bottom:60%"></s></div><div class="vm"><i style="height:46%"></i><s style="bottom:56%"></s></div><div class="vf"><b style="bottom:66%"></b></div></div><span class="val">−16.2 dB</span><div class="ics"><span><svg class="i s"><use href="#i-speaker"/></svg></span><span><svg class="i s"><use href="#i-sliders"/></svg></span></div></div>
+              <div class="vch"><div class="nm"><svg class="i s"><use href="#i-wave"/></svg>Música</div><div class="vbody"><div class="vm"><i style="height:36%"></i><s style="bottom:42%"></s></div><div class="vm"><i style="height:30%"></i><s style="bottom:38%"></s></div><div class="vf"><b style="bottom:48%"></b></div></div><span class="val">−24.0 dB</span><div class="ics"><span><svg class="i s"><use href="#i-speaker"/></svg></span><span><svg class="i s"><use href="#i-sliders"/></svg></span></div></div>
+              
+              <div class="vch master"><div class="nm"><svg class="i s"><use href="#i-dest"/></svg>Saída</div><div class="vbody"><div class="vm"><i style="height:64%"></i><s style="bottom:71%"></s></div><div class="vm"><i style="height:58%"></i><s style="bottom:67%"></s></div><div class="vf"><b style="bottom:80%"></b></div><div class="vscale"><span>0</span><span>−12</span><span>−24</span><span>−48</span></div></div><span class="val">−1.2 dB</span><span class="lufs">−14.1 LUFS</span></div>
+            </div>
+          </div>
+        </div>
+      </main>
+      <aside class="insp">
+        <div class="ih">
+          <div style="display:flex;gap:8px;align-items:center"><div class="seg" style="flex:1"><span>Ajustes</span><span>Filtros</span><span class="on">Chat</span></div><span class="btn icon sm" title="Abrir em janela própria"><svg class="i s"><use href="#i-share"/></svg></span></div>
+          <div class="chips"><span class="chip" style="color:var(--fg);border-color:var(--fg-3)">Todos</span><span class="chip">Twitch</span><span class="chip">YouTube</span><span class="chip">TikTok</span></div>
+        </div>
+        <div class="chat">
+          <div class="msg"><span class="pf" style="background:#B794F6">T</span><div><b>luna_dev</b><span>esse pôr do sol tá absurdo</span></div></div>
+          <div class="msg"><span class="pf" style="background:#F28B82">Y</span><div><b>Ana P.</b><span>de onde é esse jogo?</span></div></div>
+          <div class="msg"><span class="pf" style="background:#7FE0D8">♪</span><div><b>vic.soares</b><span>cheguei agora 👋</span></div></div>
+          <div class="msg hl"><span class="pf" style="background:#B794F6">T</span><div><b>marcos.gg</b><span>se inscreveu por 3 meses · "bora pro chefe final"</span></div></div>
+          <div class="msg"><span class="pf" style="background:#F28B82">Y</span><div><b>torres</b><span>a câmera tá ótima hoje</span></div></div>
+          <div class="msg"><span class="pf" style="background:#B794F6">T</span><div><b>luna_dev</b><span>gg</span></div></div>
+        </div>
+        <div class="composer">
+          <div class="ph2">Responder em todos os chats…</div>
+          <div class="row"><span class="chip" style="height:22px">Todos<svg class="i s"><use href="#i-chev"/></svg></span><span class="send"><svg class="i s"><use href="#i-send"/></svg></span></div>
+        </div>
+      </aside>
+    </div>
+    <div class="sb"><span class="okdot"></span><span><b>60</b> fps</span><span>render <b>4.1 ms</b></span><span>perdidos <b>0</b> (0,0%)</span><span>saída <b>14.4 Mbps</b></span><span>ABR <b>estável</b></span><div class="r"><span>gravando <b>MKV · 2,1 GB</b></span><span>v5.0</span></div></div>
+  </div>
+  </div></div>
+  <div class="notes">
+    <div><h4>Vermelho para o estado</h4><p>Qualquer pessoa reconhece um ponto vermelho como “no ar”. Ele aparece na pílula do topo, no trilho, na cena ativa e no contorno das duas saídas.</p></div>
+    <div><h4>Espectro como assinatura</h4><p>A linha de luz e a borda de Encerrar continuam espectrais. O vermelho diz o estado; o espectro diz que é o PrismCast.</p></div>
+    <div><h4>Duas saídas lado a lado</h4><p>No modo Ambos, horizontal e vertical ficam juntas e maiores que na v1, cada uma com sua etiqueta e resolução.</p></div>
+    <div><h4>Saúde dos destinos</h4><p>Chips com Mbps no topo do palco. TikTok ficou amarelo porque o bitrate caiu e o ajuste automático está compensando.</p></div>
+    <div><h4>Mixer ao vivo</h4><p>Os medidores verticais sobem instantâneos e descem devagar. O pico em branco fica parado 1,5 s para você conseguir ler.</p></div>
+    <div><h4>Chat unificado</h4><p>Mensagens de todas as plataformas num fluxo só, com caixa de resposta no estilo das caixas de prompt do ChatGPT e do Grok.</p></div>
+  </div>
+</section>
+
+<!-- ========================== DESTINOS -->
+<section class="sec" id="destinos">
+  <div class="sec-head">
+    <div class="eyebrow">09 · Página</div>
+    <div>
+      <h2>Destinos</h2>
+      <p>Listas agrupadas no estilo dos Ajustes do macOS. Cada destino é uma linha com conta, formato e um interruptor. As cores das marcas aparecem só num ponto de 9 px; o resto da linha é neutro.</p>
+    </div>
+  </div>
+  <div class="fit" data-w="1280" data-h="800" style="--w:1280;--h:800"><div class="inner">
+  <div class="app">
+    <div class="tb">
+      <div class="mark"><svg width="18" height="18"><use href="#mark"/></svg></div>
+      <div class="sep"></div>
+      <div class="scene-sw" style="color:var(--fg-2)">Destinos</div>
+      <div class="search"><svg class="i s"><use href="#i-search"/></svg>Buscar ou executar um comando<span class="kbd">Ctrl K</span></div>
+      <div class="tb-right"><div class="status"><span class="dot"></span>Fora do ar</div><span class="btn"><span class="recdot"></span>Gravar</span><span class="btn pri">Transmitir</span><div class="win"><span><svg class="i s"><use href="#i-min"/></svg></span><span><svg class="i s"><use href="#i-max"/></svg></span><span><svg class="i s"><use href="#i-x"/></svg></span></div></div>
+    </div>
+    <div class="body page">
+      <nav class="rail"><a><svg class="i l"><use href="#i-studio"/></svg></a><a class="on"><svg class="i l"><use href="#i-dest"/></svg></a><a><svg class="i l"><use href="#i-widgets"/></svg></a><a><svg class="i l"><use href="#i-net"/></svg></a><div class="grow"></div><a><svg class="i l"><use href="#i-gear"/></svg></a><div class="avatar">K</div></nav>
+      <div class="pg">
+        <div class="pg-col">
+          <div class="pg-title"><div><h1>Destinos</h1><p>3 de 5 ligados · transmissão simultânea em 16:9 e 9:16</p></div><span class="btn"><svg class="i s"><use href="#i-plus"/></svg>Adicionar destino</span></div>
+          <div>
+            <div class="grp-h">Plataformas</div>
+            <div class="grp">
+              <div class="row"><span class="mono-badge">T<i style="background:#A970FF"></i></span><div class="tx"><b>Twitch</b><small>twitch.tv/seucanal · conectado</small></div><div class="end"><span class="seg"><span class="on">16:9</span><span>9:16</span></span><span class="tog on"></span></div></div>
+              <div class="row"><span class="mono-badge">Y<i style="background:#FF4E45"></i></span><div class="tx"><b>YouTube</b><small>Seu canal · visibilidade pública</small></div><div class="end"><span class="seg"><span class="on">16:9</span><span>9:16</span></span><span class="tog on"></span></div></div>
+              <div class="row"><span class="mono-badge">♪<i style="background:#25F4EE"></i></span><div class="tx"><b>TikTok</b><small>Chave de transmissão salva</small></div><div class="end"><span class="seg"><span>16:9</span><span class="on">9:16</span></span><span class="tog on"></span></div></div>
+              <div class="row"><span class="mono-badge" style="color:var(--fg-3)">K</span><div class="tx"><b style="color:var(--fg-2)">Kick</b><small>Não conectado</small></div><div class="end"><span class="btn sm">Conectar</span></div></div>
+              <div class="row"><span class="mono-badge" style="color:var(--fg-3)"><svg class="i s"><use href="#i-dest"/></svg></span><div class="tx"><b style="color:var(--fg-2)">RTMP personalizado</b><small class="mono">rtmps://ingest.exemplo.com/live</small></div><div class="end"><span class="seg"><span class="on">16:9</span><span>9:16</span></span><span class="tog"></span></div></div>
+            </div>
+          </div>
+          <div>
+            <div class="grp-h">Qualidade</div>
+            <div class="grp">
+              <div class="row"><div class="tx"><b>Encoder</b><small>Escolhido pelo teste automático</small></div><div class="end"><div class="fld sel" style="width:170px">NVENC H.264 · GPU<svg class="i s"><use href="#i-chev"/></svg></div></div></div>
+              <div class="row"><div class="tx"><b>Bitrate</b><small>Por destino em 16:9</small></div><div class="end"><span class="mono">6.000 kbps</span><svg class="i s"><use href="#i-chevr"/></svg></div></div>
+              <div class="row"><div class="tx"><b>Bitrate adaptativo</b><small>Reduz sozinho quando a rede oscila</small></div><div class="end"><span class="tog on"></span></div></div>
+              <div class="row"><div class="tx"><b>Testar conexão</b><small>Última vez: ontem, 48 Mbps de upload</small></div><div class="end"><span class="btn sm">Testar</span></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="sb"><span class="okdot"></span><span><b>60</b> fps</span><span>render <b>4.2 ms</b></span><span>encoder <b>NVENC</b></span><div class="r"><span>v5.0</span></div></div>
+  </div>
+  </div></div>
+</section>
+
+<!-- ========================== WIDGETS -->
+<section class="sec" id="widgets">
+  <div class="sec-head">
+    <div class="eyebrow">10 · Página</div>
+    <div>
+      <h2>Widgets</h2>
+      <p>Uma galeria. Cada widget do seu kit aparece com prévia ao vivo em fundo preto, e um clique adiciona à cena atual. A pasta do kit fica numa barra discreta no topo.</p>
+    </div>
+  </div>
+  <div class="fit" data-w="1280" data-h="800" style="--w:1280;--h:800"><div class="inner">
+  <div class="app">
+    <div class="tb">
+      <div class="mark"><svg width="18" height="18"><use href="#mark"/></svg></div><div class="sep"></div>
+      <div class="scene-sw" style="color:var(--fg-2)">Widgets</div>
+      <div class="search"><svg class="i s"><use href="#i-search"/></svg>Buscar ou executar um comando<span class="kbd">Ctrl K</span></div>
+      <div class="tb-right"><div class="status"><span class="dot"></span>Fora do ar</div><span class="btn"><span class="recdot"></span>Gravar</span><span class="btn pri">Transmitir</span><div class="win"><span><svg class="i s"><use href="#i-min"/></svg></span><span><svg class="i s"><use href="#i-max"/></svg></span><span><svg class="i s"><use href="#i-x"/></svg></span></div></div>
+    </div>
+    <div class="body page">
+      <nav class="rail"><a><svg class="i l"><use href="#i-studio"/></svg></a><a><svg class="i l"><use href="#i-dest"/></svg></a><a class="on"><svg class="i l"><use href="#i-widgets"/></svg></a><a><svg class="i l"><use href="#i-net"/></svg></a><div class="grow"></div><a><svg class="i l"><use href="#i-gear"/></svg></a><div class="avatar">K</div></nav>
+      <div class="pg">
+        <div class="pg-col wide">
+          <div class="pg-title"><div><h1>Widgets</h1><p>6 widgets encontrados no seu kit</p></div><span class="seg"><span class="on">Todos</span><span>Na cena</span><span>Alertas</span><span>Texto</span></span></div>
+          <div class="pathbar"><svg class="i s"><use href="#i-folder"/></svg>Pasta do kit<span class="mono">D:\Streams\meu-kit</span><span class="btn sm">Trocar</span></div>
+          <div class="wgrid">
+            <div class="wcard"><div class="pv"><div style="position:absolute;right:10%;bottom:12%;width:46%;display:flex;flex-direction:column;gap:5px"><div style="background:#151517;border-radius:6px;height:14px;width:90%"></div><div style="background:#151517;border-radius:6px;height:14px;width:70%"></div><div style="background:#1f1f22;border-radius:6px;height:14px"></div></div></div><div class="meta"><div><b>Chat na tela</b><small>Na cena atual</small></div><span class="pill-ok"><span class="dot"></span></span></div></div>
+            <div class="wcard hover"><div class="pv"><div style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border:1px solid rgba(255,255,255,.25);border-radius:10px;padding:10px 16px;font-size:11px;color:#fff;background:#0c0c0e;white-space:nowrap">★ novo inscrito</div><span class="btn sm pri" style="position:absolute;right:10px;bottom:10px">Adicionar à cena</span></div><div class="meta"><div><b>Alertas</b><small>Inscrições, doações, raids</small></div><svg class="i s" style="color:var(--fg-3)"><use href="#i-more"/></svg></div></div>
+            <div class="wcard"><div class="pv"><div style="position:absolute;left:12%;right:12%;top:46%;height:8px;border-radius:4px;background:#1a1a1d;overflow:hidden"><div style="width:64%;height:100%;background:var(--spectrum)"></div></div><div class="mono" style="position:absolute;left:12%;top:30%;font-size:10px;color:#aaa">Meta · 640 / 1.000</div></div><div class="meta"><div><b>Meta de inscritos</b><small>Barra de progresso</small></div><svg class="i s" style="color:var(--fg-3)"><use href="#i-more"/></svg></div></div>
+            <div class="wcard"><div class="pv"><div class="mono" style="position:absolute;inset:0;display:grid;place-items:center;font-size:26px;color:#fff;letter-spacing:.06em">04:59</div></div><div class="meta"><div><b>Contagem regressiva</b><small>Para “Começando em breve”</small></div><svg class="i s" style="color:var(--fg-3)"><use href="#i-more"/></svg></div></div>
+            <div class="wcard"><div class="pv"><div style="position:absolute;left:30%;top:18%;width:40%;aspect-ratio:16/9;border-radius:8px;border:1.5px solid #fff"></div></div><div class="meta"><div><b>Moldura de câmera</b><small>Bordas e nome</small></div><svg class="i s" style="color:var(--fg-3)"><use href="#i-more"/></svg></div></div>
+            <div class="wcard"><div class="pv"><div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:#fff;font-size:12px"><svg width="22" height="22"><use href="#mark"/></svg>Já volto</div></div><div class="meta"><div><b>Tela de pausa</b><small>Com música de fundo</small></div><svg class="i s" style="color:var(--fg-3)"><use href="#i-more"/></svg></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="sb"><span class="okdot"></span><span><b>60</b> fps</span><span>render <b>4.2 ms</b></span><div class="r"><span>v5.0</span></div></div>
+  </div>
+  </div></div>
+</section>
+
+<!-- ========================== REDE LOCAL -->
+<section class="sec" id="rede">
+  <div class="sec-head">
+    <div class="eyebrow">11 · Página</div>
+    <div>
+      <h2>Rede local</h2>
+      <p>Compartilhar a tela com outro computador da casa vira um gesto parecido com o AirDrop: um código grande para parear e uma lista de aparelhos próximos com a latência de cada um.</p>
+    </div>
+  </div>
+  <div class="fit" data-w="1280" data-h="800" style="--w:1280;--h:800"><div class="inner">
+  <div class="app">
+    <div class="tb">
+      <div class="mark"><svg width="18" height="18"><use href="#mark"/></svg></div><div class="sep"></div>
+      <div class="scene-sw" style="color:var(--fg-2)">Rede local</div>
+      <div class="search"><svg class="i s"><use href="#i-search"/></svg>Buscar ou executar um comando<span class="kbd">Ctrl K</span></div>
+      <div class="tb-right"><div class="status"><span class="dot"></span>Fora do ar</div><span class="btn"><span class="recdot"></span>Gravar</span><span class="btn pri">Transmitir</span><div class="win"><span><svg class="i s"><use href="#i-min"/></svg></span><span><svg class="i s"><use href="#i-max"/></svg></span><span><svg class="i s"><use href="#i-x"/></svg></span></div></div>
+    </div>
+    <div class="body page">
+      <nav class="rail"><a><svg class="i l"><use href="#i-studio"/></svg></a><a><svg class="i l"><use href="#i-dest"/></svg></a><a><svg class="i l"><use href="#i-widgets"/></svg></a><a class="on"><svg class="i l"><use href="#i-net"/></svg></a><div class="grow"></div><a><svg class="i l"><use href="#i-gear"/></svg></a><div class="avatar">K</div></nav>
+      <div class="pg">
+        <div class="pg-col">
+          <div class="pg-title"><div><h1>Rede local</h1><p>Envie ou receba tela entre computadores da mesma rede, sem passar pela internet</p></div></div>
+          <div class="net-grid">
+            <div class="card">
+              <div style="display:flex;justify-content:space-between;align-items:center"><h3>Este computador</h3><span class="tog on"></span></div>
+              <small>Visível como <b style="color:var(--fg-2);font-weight:500">PC-Estúdio</b>. Digite o código no outro aparelho.</small>
+              <div class="code">482 913</div>
+              <div style="display:flex;gap:8px"><span class="btn sm"><svg class="i s"><use href="#i-copy"/></svg>Copiar</span><span class="btn sm ghost">Gerar novo</span></div>
+            </div>
+            <div class="card">
+              <h3>Recebendo agora</h3>
+              <div style="aspect-ratio:16/9;border-radius:8px;border:1px solid var(--line-2);position:relative;overflow:hidden;background:#0d0d10"><div style="position:absolute;inset:10%;border-radius:4px;background:linear-gradient(180deg,#1b1b20,#0f0f12)"></div><div style="position:absolute;left:14%;top:18%;width:40%;height:6px;border-radius:3px;background:#2a2a2f"></div><div style="position:absolute;left:14%;top:28%;width:60%;height:6px;border-radius:3px;background:#222226"></div></div>
+              <div class="kv">Notebook-Sala<span class="mono">2 ms · 1080p60</span></div>
+            </div>
+          </div>
+          <div>
+            <div class="grp-h">Aparelhos encontrados</div>
+            <div class="grp">
+              <div class="row"><span class="mono-badge"><svg class="i s"><use href="#i-laptop"/></svg></span><div class="tx"><b>Notebook-Sala</b><small>Conectado · enviando para o estúdio</small></div><div class="end"><span class="mono">2 ms</span><span class="btn sm">Desconectar</span></div></div>
+              <div class="row"><span class="mono-badge"><svg class="i s"><use href="#i-monitor"/></svg></span><div class="tx"><b>PC-Edição</b><small>Disponível</small></div><div class="end"><span class="mono">3 ms</span><span class="btn sm">Conectar</span></div></div>
+              <div class="row"><span class="mono-badge" style="color:var(--fg-3)"><svg class="i s"><use href="#i-search"/></svg></span><div class="tx"><b style="color:var(--fg-3)">Procurando outros aparelhos…</b></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="sb"><span class="okdot"></span><span><b>60</b> fps</span><span>LAN <b>P2P · 2 ms</b></span><div class="r"><span>v5.0</span></div></div>
+  </div>
+  </div></div>
+</section>
+
+<!-- ========================== AJUSTES -->
+<section class="sec" id="ajustes">
+  <div class="sec-head">
+    <div class="eyebrow">12 · Página</div>
+    <div>
+      <h2>Ajustes · Aparência</h2>
+      <p>Uma coluna de categorias com busca e uma área de conteúdo em grupos. Os 10 temas e 9 destaques de antes viram três escolhas: Escuro, Claro ou Sistema, e quanto do espectro você quer ver.</p>
+    </div>
+  </div>
+  <div class="fit" data-w="1280" data-h="800" style="--w:1280;--h:800"><div class="inner">
+  <div class="app">
+    <div class="tb">
+      <div class="mark"><svg width="18" height="18"><use href="#mark"/></svg></div><div class="sep"></div>
+      <div class="scene-sw" style="color:var(--fg-2)">Ajustes</div>
+      <div class="search"><svg class="i s"><use href="#i-search"/></svg>Buscar ou executar um comando<span class="kbd">Ctrl K</span></div>
+      <div class="tb-right"><div class="status"><span class="dot"></span>Fora do ar</div><span class="btn"><span class="recdot"></span>Gravar</span><span class="btn pri">Transmitir</span><div class="win"><span><svg class="i s"><use href="#i-min"/></svg></span><span><svg class="i s"><use href="#i-max"/></svg></span><span><svg class="i s"><use href="#i-x"/></svg></span></div></div>
+    </div>
+    <div class="body page2">
+      <nav class="rail"><a><svg class="i l"><use href="#i-studio"/></svg></a><a><svg class="i l"><use href="#i-dest"/></svg></a><a><svg class="i l"><use href="#i-widgets"/></svg></a><a><svg class="i l"><use href="#i-net"/></svg></a><div class="grow"></div><a class="on"><svg class="i l"><use href="#i-gear"/></svg></a><div class="avatar">K</div></nav>
+      <div class="setnav">
+        <div class="search"><svg class="i s"><use href="#i-search"/></svg>Buscar ajuste</div>
+        <div class="li"><svg class="i"><use href="#i-sliders"/></svg>Geral</div>
+        <div class="li on"><svg class="i"><use href="#i-palette"/></svg>Aparência</div>
+        <div class="li"><svg class="i"><use href="#i-monitor"/></svg>Vídeo</div>
+        <div class="li"><svg class="i"><use href="#i-wave"/></svg>Áudio</div>
+        <div class="li"><svg class="i"><use href="#i-disk"/></svg>Saída e gravação</div>
+        <div class="li"><svg class="i"><use href="#i-kb"/></svg>Atalhos</div>
+        <div class="divider" style="height:1px;background:var(--line);margin:6px 8px"></div>
+        <div class="li"><svg class="i"><use href="#i-plug"/></svg>Plugins</div>
+        <div class="li"><svg class="i"><use href="#i-code"/></svg>Scripts</div>
+        <div class="li"><svg class="i"><use href="#i-share"/></svg>NDI e câmera virtual</div>
+        <div class="li"><svg class="i"><use href="#i-bolt"/></svg>Stream Deck</div>
+        <div class="li"><svg class="i"><use href="#i-info"/></svg>Sobre</div>
+      </div>
+      <div class="pg" style="padding-top:32px">
+        <div class="pg-col">
+          <div class="pg-title"><div><h1>Aparência</h1></div></div>
+          <div>
+            <div class="grp-h">Tema</div>
+            <div class="grp">
+              <div class="theme-cards">
+                <div class="tcard on"><div class="tp" style="background:#000"><div class="mini"><div style="border-color:#1a1a1a"></div><div style="border-color:#1a1a1a;background:#0a0a0b"></div><div class="st"><i style="background:linear-gradient(180deg,#22214a,#e08a4a)"></i></div></div></div>Escuro</div>
+                <div class="tcard"><div class="tp" style="background:#F5F5F7"><div class="mini"><div style="border-color:#ddd"></div><div style="border-color:#ddd;background:#fff"></div><div class="st"><i style="background:linear-gradient(180deg,#22214a,#e08a4a)"></i></div></div></div>Claro</div>
+                <div class="tcard"><div class="tp" style="background:linear-gradient(110deg,#000 50%,#F5F5F7 50%)"></div>Sistema</div>
+              </div>
+            </div>
+          </div>
+          <div>
+            <div class="grp-h">Espectro</div>
+            <div class="grp">
+              <div class="row"><div class="tx"><b>Intensidade</b><small>Onde as cores do prisma aparecem</small></div><div class="end"><span class="seg"><span>Desligado</span><span class="on">Sutil</span><span>Pleno</span></span></div></div>
+              <div class="row"><div class="tx"><b>Linha de luz ao vivo</b><small>Feixe colorido sob a barra superior</small></div><div class="end"><div style="width:90px;height:2px;background:var(--spectrum);border-radius:2px"></div><span class="tog on"></span></div></div>
+              <div class="row"><div class="tx"><b>Medidores espectrais</b><small>Verde, amarelo e vermelho nos níveis de áudio</small></div><div class="end"><span class="tog on"></span></div></div>
+            </div>
+          </div>
+          <div>
+            <div class="grp-h">Interface</div>
+            <div class="grp">
+              <div class="row"><div class="tx"><b>Escala</b></div><div class="end" style="width:260px"><div class="slider"><i style="width:40%"></i><b style="left:40%"></b></div><span class="mono">100%</span></div></div>
+              <div class="row"><div class="tx"><b>Densidade</b></div><div class="end"><span class="seg"><span class="on">Confortável</span><span>Compacta</span></span></div></div>
+              <div class="row"><div class="tx"><b>Reduzir movimento</b><small>Desliga feixes e pulsos animados</small></div><div class="end"><span class="tog"></span></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="sb"><span class="okdot"></span><span><b>60</b> fps</span><span>render <b>4.2 ms</b></span><div class="r"><span>v5.0</span></div></div>
+  </div>
+  </div></div>
+</section>
+
+
+<!-- ========================== CHAT DESTACADO -->
+<section class="sec" id="chat">
+  <div class="sec-head">
+    <div class="eyebrow">08 · Ao vivo</div>
+    <div>
+      <h2>Chat em janela própria</h2>
+      <p>O chat nasce na coluna da direita. O botão ao lado das abas abre o chat numa janela própria, que pode ir para outro monitor e ficar sempre visível. Fechar a janela devolve o chat para a coluna.</p>
+    </div>
+  </div>
+  <div class="stage-desk" style="display:grid;grid-template-columns:minmax(0,420px) 1fr;gap:28px;align-items:center">
+    <div class="fit" data-w="420" data-h="640" style="--w:420;--h:640"><div class="inner"><div class="oswin">
+          <div class="wt"><svg width="14" height="14"><use href="#mark"/></svg>Chat · PrismCast<div class="win"><span><svg class="i s"><use href="#i-share"/></svg></span><span><svg class="i s"><use href="#i-min"/></svg></span><span><svg class="i s"><use href="#i-x"/></svg></span></div></div>
+          <div class="ih" style="padding:12px 14px">
+            <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--fg-2)"><span class="dot" style="background:var(--s-red);width:7px;height:7px"></span>Ao vivo <span class="mono" style="color:var(--fg-3)">01:24:07</span><span style="margin-left:auto" class="mono">1.284</span></div>
+            <div class="chips"><span class="chip" style="color:var(--fg);border-color:var(--fg-3)">Todos</span><span class="chip">Twitch</span><span class="chip">YouTube</span><span class="chip">TikTok</span><span class="chip">Só eventos</span></div>
+          </div>
+          <div class="chat">
+            <div class="msg"><span class="pf" style="background:#F28B82">Y</span><div><b>Ana P.</b><span>de onde é esse jogo?</span></div></div>
+            <div class="msg"><span class="pf" style="background:#7FE0D8">♪</span><div><b>vic.soares</b><span>cheguei agora 👋</span></div></div>
+            <div class="msg hl"><span class="pf" style="background:#B794F6">T</span><div><b>marcos.gg</b><span>se inscreveu por 3 meses · "bora pro chefe final"</span></div></div>
+            <div class="msg"><span class="pf" style="background:#F28B82">Y</span><div><b>torres</b><span>a câmera tá ótima hoje</span></div></div>
+            <div class="msg"><span class="pf" style="background:#B794F6">T</span><div><b>luna_dev</b><span>gg</span></div></div>
+            <div class="msg"><span class="pf" style="background:#7FE0D8">♪</span><div><b>bia.rocha</b><span>primeira vez aqui, que setup bonito</span></div></div>
+          </div>
+          <div class="composer"><div class="ph2">Responder em todos os chats…</div><div class="row"><span class="chip" style="height:22px">Todos<svg class="i s"><use href="#i-chev"/></svg></span><span class="send"><svg class="i s"><use href="#i-send"/></svg></span></div></div>
+        </div></div></div>
+    <div class="principles" style="grid-template-columns:1fr">
+      <div class="pr"><h3>Mesma linguagem, sem o estúdio em volta</h3><p>Barra de título fina com o prisma, estado ao vivo e contagem de espectadores no topo. Não há trilho nem barra de status.</p></div>
+      <div class="pr"><h3>Filtro “Só eventos”</h3><p>Mostra só inscrições, doações e raids, para quem joga e não pode ler tudo.</p></div>
+      <div class="pr"><h3>Sempre no topo</h3><p>O primeiro ícone da barra fixa a janela acima das outras. A posição e o tamanho ficam salvos para a próxima live.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- ========================== AJUSTES · VÍDEO -->
+<section class="sec" id="ajustes-video">
+  <div class="sec-head">
+    <div class="eyebrow">13 · Página</div>
+    <div>
+      <h2>Ajustes · Vídeo</h2>
+      <p>As duas saídas ficam separadas em grupos próprios. As opções técnicas vão para “Avançado”. O botão de configuração automática testa a máquina e a rede e preenche tudo.</p>
+    </div>
+  </div>
+  <div class="fit" data-w="1280" data-h="800" style="--w:1280;--h:800"><div class="inner">
+  <div class="app">
+    <div class="tb">
+      <div class="mark"><svg width="18" height="18"><use href="#mark"/></svg></div><div class="sep"></div>
+      <div class="scene-sw" style="color:var(--fg-2)">Ajustes</div>
+      <div class="search"><svg class="i s"><use href="#i-search"/></svg>Buscar ou executar um comando<span class="kbd">Ctrl K</span></div>
+      <div class="tb-right"><div class="status"><span class="dot"></span>Fora do ar</div><span class="btn"><span class="recdot"></span>Gravar</span><span class="btn pri">Transmitir</span><div class="win"><span><svg class="i s"><use href="#i-min"/></svg></span><span><svg class="i s"><use href="#i-max"/></svg></span><span><svg class="i s"><use href="#i-x"/></svg></span></div></div>
+    </div>
+    <div class="body page2">
+      <nav class="rail"><a><svg class="i l"><use href="#i-studio"/></svg></a><a><svg class="i l"><use href="#i-dest"/></svg></a><a><svg class="i l"><use href="#i-widgets"/></svg></a><a><svg class="i l"><use href="#i-net"/></svg></a><div class="grow"></div><a class="on"><svg class="i l"><use href="#i-gear"/></svg></a><div class="avatar">K</div></nav>
+      <div class="setnav">
+        <div class="search"><svg class="i s"><use href="#i-search"/></svg>Buscar ajuste</div>
+        <div class="li"><svg class="i"><use href="#i-sliders"/></svg>Geral</div>
+        <div class="li"><svg class="i"><use href="#i-palette"/></svg>Aparência</div>
+        <div class="li on"><svg class="i"><use href="#i-monitor"/></svg>Vídeo</div>
+        <div class="li"><svg class="i"><use href="#i-wave"/></svg>Áudio</div>
+        <div class="li"><svg class="i"><use href="#i-disk"/></svg>Saída e gravação</div>
+        <div class="li"><svg class="i"><use href="#i-kb"/></svg>Atalhos</div>
+        <div class="divider" style="height:1px;background:var(--line);margin:6px 8px"></div>
+        <div class="li"><svg class="i"><use href="#i-plug"/></svg>Plugins</div>
+        <div class="li"><svg class="i"><use href="#i-code"/></svg>Scripts</div>
+        <div class="li"><svg class="i"><use href="#i-share"/></svg>NDI e câmera virtual</div>
+        <div class="li"><svg class="i"><use href="#i-bolt"/></svg>Stream Deck</div>
+        <div class="li"><svg class="i"><use href="#i-info"/></svg>Sobre</div>
+      </div>
+      <div class="pg" style="padding-top:32px">
+        <div class="pg-col">
+          <div class="pg-title"><div><h1>Vídeo</h1><p>Resolução e taxa de quadros das duas saídas</p></div><span class="btn sm"><svg class="i s"><use href="#i-wand"/></svg>Configurar automaticamente</span></div>
+          <div>
+            <div class="grp-h">Horizontal · 16:9</div>
+            <div class="grp">
+              <div class="row"><div class="tx"><b>Resolução base</b><small>Tamanho do palco onde você monta a cena</small></div><div class="end"><div class="fld sel" style="width:150px">1920 × 1080<svg class="i s"><use href="#i-chev"/></svg></div></div></div>
+              <div class="row"><div class="tx"><b>Resolução de saída</b><small>O que chega às plataformas</small></div><div class="end"><div class="fld sel" style="width:150px">1920 × 1080<svg class="i s"><use href="#i-chev"/></svg></div></div></div>
+              <div class="row"><div class="tx"><b>Quadros por segundo</b></div><div class="end"><span class="seg"><span>30</span><span class="on">60</span><span>Outro</span></span></div></div>
+            </div>
+          </div>
+          <div>
+            <div class="grp-h">Vertical · 9:16</div>
+            <div class="grp">
+              <div class="row"><div class="tx"><b>Saída vertical</b><small>Gera uma segunda imagem para TikTok, Shorts e Reels</small></div><div class="end"><span class="tog on"></span></div></div>
+              <div class="row"><div class="tx"><b>Resolução</b></div><div class="end"><div class="fld sel" style="width:150px">1080 × 1920<svg class="i s"><use href="#i-chev"/></svg></div></div></div>
+              <div class="row"><div class="tx"><b>Enquadramento inicial</b><small>Como as fontes novas aparecem na vertical</small></div><div class="end"><span class="seg"><span class="on">Centro</span><span>Câmera no topo</span><span>Livre</span></span></div></div>
+            </div>
+          </div>
+          <div>
+            <div class="grp-h">Avançado</div>
+            <div class="grp">
+              <div class="row"><div class="tx"><b>Filtro de escala</b></div><div class="end"><div class="fld sel" style="width:150px">Lanczos<svg class="i s"><use href="#i-chev"/></svg></div></div></div>
+              <div class="row"><div class="tx"><b>Espaço de cor</b></div><div class="end"><span class="mono">Rec. 709 · faixa parcial</span><svg class="i s"><use href="#i-chevr"/></svg></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="sb"><span class="okdot"></span><span><b>60</b> fps</span><span>render <b>4.2 ms</b></span><div class="r"><span>v5.0</span></div></div>
+  </div>
+  </div></div>
+</section>
+
+<!-- ========================== AJUSTES · ATALHOS -->
+<section class="sec" id="atalhos">
+  <div class="sec-head">
+    <div class="eyebrow">14 · Página</div>
+    <div>
+      <h2>Ajustes · Atalhos</h2>
+      <p>Cada ação mostra as teclas como teclas de verdade. Clicar numa linha entra em modo de gravação, com um ponto vermelho pulsando, até você apertar a combinação. Conflitos aparecem na hora.</p>
+    </div>
+  </div>
+  <div class="fit" data-w="1280" data-h="800" style="--w:1280;--h:800"><div class="inner">
+  <div class="app">
+    <div class="tb">
+      <div class="mark"><svg width="18" height="18"><use href="#mark"/></svg></div><div class="sep"></div>
+      <div class="scene-sw" style="color:var(--fg-2)">Ajustes</div>
+      <div class="search"><svg class="i s"><use href="#i-search"/></svg>Buscar ou executar um comando<span class="kbd">Ctrl K</span></div>
+      <div class="tb-right"><div class="status"><span class="dot"></span>Fora do ar</div><span class="btn"><span class="recdot"></span>Gravar</span><span class="btn pri">Transmitir</span><div class="win"><span><svg class="i s"><use href="#i-min"/></svg></span><span><svg class="i s"><use href="#i-max"/></svg></span><span><svg class="i s"><use href="#i-x"/></svg></span></div></div>
+    </div>
+    <div class="body page2">
+      <nav class="rail"><a><svg class="i l"><use href="#i-studio"/></svg></a><a><svg class="i l"><use href="#i-dest"/></svg></a><a><svg class="i l"><use href="#i-widgets"/></svg></a><a><svg class="i l"><use href="#i-net"/></svg></a><div class="grow"></div><a class="on"><svg class="i l"><use href="#i-gear"/></svg></a><div class="avatar">K</div></nav>
+      <div class="setnav">
+        <div class="search"><svg class="i s"><use href="#i-search"/></svg>Buscar ajuste</div>
+        <div class="li"><svg class="i"><use href="#i-sliders"/></svg>Geral</div>
+        <div class="li"><svg class="i"><use href="#i-palette"/></svg>Aparência</div>
+        <div class="li"><svg class="i"><use href="#i-monitor"/></svg>Vídeo</div>
+        <div class="li"><svg class="i"><use href="#i-wave"/></svg>Áudio</div>
+        <div class="li"><svg class="i"><use href="#i-disk"/></svg>Saída e gravação</div>
+        <div class="li on"><svg class="i"><use href="#i-kb"/></svg>Atalhos</div>
+        <div class="divider" style="height:1px;background:var(--line);margin:6px 8px"></div>
+        <div class="li"><svg class="i"><use href="#i-plug"/></svg>Plugins</div>
+        <div class="li"><svg class="i"><use href="#i-code"/></svg>Scripts</div>
+        <div class="li"><svg class="i"><use href="#i-share"/></svg>NDI e câmera virtual</div>
+        <div class="li"><svg class="i"><use href="#i-bolt"/></svg>Stream Deck</div>
+        <div class="li"><svg class="i"><use href="#i-info"/></svg>Sobre</div>
+      </div>
+      <div class="pg" style="padding-top:32px">
+        <div class="pg-col">
+          <div class="pg-title"><div><h1>Atalhos</h1><p>Funcionam mesmo com o PrismCast minimizado</p></div><span class="btn sm">Restaurar padrões</span></div>
+          <div class="search" style="width:auto;margin:0"><svg class="i s"><use href="#i-search"/></svg>Buscar ação ou tecla</div>
+          <div>
+            <div class="grp-h">Transmissão</div>
+            <div class="grp">
+              <div class="kbrow"><span>Transmitir / encerrar</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">L</span></span><span class="x"><svg class="i s"><use href="#i-x"/></svg></span></div>
+              <div class="kbrow"><span>Gravar / parar</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">R</span></span><span class="x"><svg class="i s"><use href="#i-x"/></svg></span></div>
+              <div class="kbrow"><span>Salvar replay</span><span class="rec"><i></i>Pressione as teclas…</span><span class="x"><svg class="i s"><use href="#i-x"/></svg></span></div>
+              <div class="kbrow"><span>Marcador no vídeo<small>útil para cortes depois</small></span><span class="keys" style="color:var(--fg-4);font-size:12px">Sem atalho</span><span></span></div>
+            </div>
+          </div>
+          <div>
+            <div class="grp-h">Cenas e áudio</div>
+            <div class="grp">
+              <div class="kbrow"><span>Ir para cena 1 a 9</span><span class="keys"><span class="kbd">1</span><span class="kbd">…</span><span class="kbd">9</span></span><span class="x"><svg class="i s"><use href="#i-x"/></svg></span></div>
+              <div class="kbrow"><span>Silenciar microfone</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">M</span></span><span class="x"><svg class="i s"><use href="#i-x"/></svg></span></div>
+              <div class="kbrow"><span>Apertar para falar<small>segurar</small></span><span class="keys"><span class="kbd">F13</span></span><span class="x"><svg class="i s"><use href="#i-x"/></svg></span></div>
+              <div class="kbrow"><span>Mostrar só o palco</span><span class="keys"><span class="kbd">Tab</span></span><span class="x"><svg class="i s"><use href="#i-x"/></svg></span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="sb"><span class="okdot"></span><span><b>60</b> fps</span><span>render <b>4.2 ms</b></span><div class="r"><span>v5.0</span></div></div>
+  </div>
+  </div></div>
+</section>
+
+<!-- ========================== ESTADOS -->
+<section class="sec" id="estados">
+  <div class="sec-head">
+    <div class="eyebrow">15 · Estados</div>
+    <div>
+      <h2>Vazio, perdido e com erro</h2>
+      <p>Toda tela tem um estado para quando não há nada e um para quando algo quebra. O texto diz o que aconteceu e qual é o próximo passo, sem pedir desculpas.</p>
+    </div>
+  </div>
+  <div class="state-grid">
+    <div class="stage-desk" style="display:flex;flex-direction:column;gap:14px">
+      <h3 style="font-size:16px">Cena vazia</h3>
+      <div class="empty"><div class="glyph"><svg class="i"><use href="#i-plus"/></svg></div><b>Esta cena ainda está vazia</b><p>Adicione uma tela, janela ou câmera. Você também pode arrastar um arquivo para cá.</p><div class="acts"><span class="btn pri">Adicionar fonte</span><span class="btn ghost">Usar um modelo</span></div></div>
+    </div>
+    <div class="stage-desk" style="display:flex;flex-direction:column;gap:14px">
+      <h3 style="font-size:16px">Captura perdida</h3>
+      <div class="empty" style="overflow:hidden"><div class="art" style="opacity:.25"><div class="m1"></div><div class="m2"></div></div><div class="lost" style="left:8%;top:12%;right:52%;bottom:40%;inset:auto;position:absolute;width:40%;height:48%;left:8%;top:12%;border:1px dashed var(--fg-4);border-radius:6px"><svg class="i" style="color:var(--fg-3)"><use href="#i-window"/></svg><span style="font-size:11.5px;color:var(--fg-2)">Janela “Jogo” fechada</span><span class="btn sm">Escolher outra</span></div></div>
+      <p style="font-size:14px;color:var(--fg-2)">A fonte fica no lugar com listras discretas, para o layout não pular. O PrismCast volta a capturar sozinho quando a janela reabre.</p>
+    </div>
+    <div class="stage-desk span2" style="display:flex;flex-direction:column;gap:12px">
+      <h3 style="font-size:16px">Avisos fixos no topo do palco</h3>
+      <p style="font-size:14px;color:var(--fg-2)">Para problemas que continuam acontecendo. Diferente dos toasts, eles só somem quando o problema é resolvido.</p>
+      <div class="banner"><span class="ic"><svg class="i"><use href="#i-warn"/></svg></span><div><b>YouTube recusou a conexão.</b> <span class="d">A chave de transmissão expirou. As outras plataformas continuam no ar.</span></div><div class="r"><span class="btn sm">Atualizar chave</span><span class="btn sm ghost">Tentar de novo</span></div></div>
+      <div class="banner warn"><span class="ic"><svg class="i"><use href="#i-warn"/></svg></span><div><b>Upload instável.</b> <span class="d">Bitrate reduzido de 6.000 para 3.800 kbps. Ele volta sozinho quando a rede estabilizar.</span></div><div class="r"><span class="btn sm ghost">Detalhes</span></div></div>
+      <div class="banner warn"><span class="ic"><svg class="i"><use href="#i-mic"/></svg></span><div><b>Microfone sem sinal há 30 s.</b> <span class="d">Confira se ele está silenciado no Windows.</span></div><div class="r"><span class="btn sm ghost">Abrir áudio</span></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ========================== POPUPS -->
+<section class="sec" id="popups">
+  <div class="sec-head">
+    <div class="eyebrow">16 · Camada flutuante</div>
+    <div>
+      <h2>Popups, menus e avisos</h2>
+      <p>O vidro fosco fica só aqui, no que flutua sobre o palco: fundo quase preto com desfoque forte, borda de 1 px e uma sombra longa. Raio de 16 px, maior que o dos cards, para separar as camadas.</p>
+    </div>
+  </div>
+  <div class="pop-grid">
+    <div class="stage-desk span2">
+      <h3>Paleta de comandos · Ctrl K</h3>
+      <p>Spotlight dentro do estúdio. Ações, cenas, fontes e ajustes no mesmo índice, com busca sem acento e atalho à direita.</p>
+      <div class="fit" data-w="640" data-h="430" style="--w:640;--h:430"><div class="inner">
+        <div class="pop" style="width:640px">
+          <div class="pal-in"><svg class="i" style="color:var(--fg-3)"><use href="#i-search"/></svg><span class="qtext">trans<span class="caret"></span></span><span class="kbd" style="margin-left:auto">Esc</span></div>
+          <div class="pal-g">
+            <h6>Ações</h6>
+            <div class="pal-r on"><svg class="i"><use href="#i-dest"/></svg><span><mark>Trans</mark>mitir agora</span><span class="end"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">L</span></span></div>
+            <div class="pal-r"><svg class="i"><use href="#i-trans"/></svg><span><mark>Trans</mark>ição: trocar para Corte</span><span class="end">Esmaecer agora</span></div>
+            <h6>Cenas</h6>
+            <div class="pal-r"><svg class="i"><use href="#i-layers"/></svg><span>Ir para “<mark>Trans</mark>ição de jogo”</span><span class="end"><span class="kbd">5</span></span></div>
+            <h6>Ajustes</h6>
+            <div class="pal-r"><svg class="i"><use href="#i-sliders"/></svg><span>Saída › <mark>Trans</mark>missão › Bitrate</span><span class="end"><svg class="i s"><use href="#i-chevr"/></svg></span></div>
+            <div class="pal-r"><svg class="i"><use href="#i-palette"/></svg><span>Aparência › Linha de luz ao vivo</span><span class="end"><svg class="i s"><use href="#i-chevr"/></svg></span></div>
+          </div>
+          <div class="pal-f"><span><span class="kbd">↑</span><span class="kbd">↓</span>navegar</span><span><span class="kbd">↵</span>executar</span><span><span class="kbd">Tab</span>mais opções</span></div>
+        </div>
+      </div></div>
+    </div>
+
+    <div class="stage-desk span2">
+      <h3>Adicionar fonte</h3>
+      <p>Substitui o menu “Adicionar fonte” e o seletor separado. Categorias à esquerda, miniaturas reais à direita, e o item escolhido ganha contorno branco.</p>
+      <div class="fit" data-w="820" data-h="500" style="--w:820;--h:500"><div class="inner">
+        <div class="pop" style="width:820px;height:500px">
+          <div class="src">
+            <div class="src-nav">
+              <h6>Adicionar fonte</h6>
+              <div class="li on" style="color:var(--fg)"><svg class="i"><use href="#i-window"/></svg>Janela</div>
+              <div class="li"><svg class="i"><use href="#i-monitor"/></svg>Tela inteira</div>
+              <div class="li"><svg class="i"><use href="#i-camera"/></svg>Câmera</div>
+              <div class="li"><svg class="i"><use href="#i-film"/></svg>Vídeo e mídia</div>
+              <div class="li"><svg class="i"><use href="#i-image"/></svg>Imagem</div>
+              <div class="li"><svg class="i"><use href="#i-text"/></svg>Texto</div>
+              <div class="li"><svg class="i"><use href="#i-widgets"/></svg>Widget do kit</div>
+              <div class="li"><svg class="i"><use href="#i-layers"/></svg>Outra cena</div>
+              <div class="li"><svg class="i"><use href="#i-share"/></svg>NDI</div>
+            </div>
+            <div class="src-main">
+              <div style="padding:14px 16px 0"><div class="search" style="width:auto;margin:0"><svg class="i s"><use href="#i-search"/></svg>Filtrar janelas</div></div>
+              <div class="src-grid">
+                <div class="shot on"><div class="sp"><div class="art"><div class="sun"></div><div class="m1"></div><div class="m2"></div></div></div>Jogo<small>2560×1440 · 144 Hz</small></div>
+                <div class="shot"><div class="sp"><div style="position:absolute;inset:0;background:#f4f4f5"></div><div style="position:absolute;left:0;right:0;top:0;height:14%;background:#e4e4e7"></div><div style="position:absolute;left:10%;top:28%;width:50%;height:6%;background:#c4c4c8;border-radius:2px"></div><div style="position:absolute;left:10%;top:42%;width:70%;height:4%;background:#dadade;border-radius:2px"></div></div>Navegador<small>1920×1080</small></div>
+                <div class="shot"><div class="sp"><div style="position:absolute;inset:0;background:#111114"></div><div style="position:absolute;left:0;top:0;bottom:0;width:22%;background:#0b0b0d"></div><div style="position:absolute;left:28%;top:16%;width:40%;height:4%;background:#6a5acd;opacity:.7;border-radius:2px"></div><div style="position:absolute;left:28%;top:26%;width:55%;height:4%;background:#3b8a5a;opacity:.7;border-radius:2px"></div><div style="position:absolute;left:32%;top:36%;width:35%;height:4%;background:#888;opacity:.5;border-radius:2px"></div></div>Editor de código<small>1920×1080</small></div>
+                <div class="shot"><div class="sp"><div style="position:absolute;inset:0;background:#18181b"></div><div style="position:absolute;left:8%;top:12%;width:26%;height:76%;background:#202024;border-radius:3px"></div><div style="position:absolute;left:38%;top:12%;width:54%;height:76%;background:#0f0f11;border-radius:3px"></div></div>Discord<small>1600×900</small></div>
+                <div class="shot"><div class="sp"><div style="position:absolute;inset:0;background:linear-gradient(135deg,#1e293b,#0f172a)"></div><div style="position:absolute;left:34%;top:30%;width:32%;aspect-ratio:1;border-radius:50%;border:2px solid #475569"></div></div>Player de música<small>1280×720</small></div>
+                <div class="shot"><div class="sp"><div style="position:absolute;inset:0;background:#0b0b0d"></div><div style="position:absolute;inset:18% 20%;border:1px dashed var(--fg-4);border-radius:6px"></div></div>Bloco de notas<small>800×600</small></div>
+              </div>
+              <div class="src-foot"><span class="tog on"></span>Mostrar cursor<span class="tog" style="margin-left:12px"></span>Capturar áudio da janela<div class="r"><span class="btn ghost">Cancelar</span><span class="btn pri">Adicionar “Jogo”</span></div></div>
+            </div>
+          </div>
+        </div>
+      </div></div>
+    </div>
+
+    <div class="stage-desk">
+      <h3>Pré-voo antes de transmitir</h3>
+      <p>Abre ancorado no botão Transmitir. Mostra o que vai sair, avisa o que vai ficar de fora e conta 3 segundos. Esc cancela.</p>
+      <div class="fit" data-w="380" data-h="420" style="--w:380;--h:420"><div class="inner">
+        <div class="pop" style="width:380px">
+          <div class="pf-head"><b>Pronto para transmitir</b><small>Cena principal · 1920×1080 e 1080×1920 · 60 fps</small></div>
+          <div class="ck"><span class="c"><svg class="i s"><use href="#i-check"/></svg></span><b>Twitch</b><span class="end">16:9 · 6.000</span></div>
+          <div class="ck"><span class="c"><svg class="i s"><use href="#i-check"/></svg></span><b>YouTube</b><span class="end">16:9 · 6.000</span></div>
+          <div class="ck"><span class="c"><svg class="i s"><use href="#i-check"/></svg></span><b>TikTok</b><span class="end">9:16 · 3.000</span></div>
+          <div class="ck"><span class="c"><svg class="i s"><use href="#i-check"/></svg></span><b>Microfone</b>com sinal<span class="end">−12 dB</span></div>
+          <div class="ck"><span class="c w"><svg class="i s"><use href="#i-warn"/></svg></span><b>Kick</b>desconectado, fica de fora</div>
+          <div class="pf-go">
+            <div class="gobtn"><span class="fill"></span><span style="position:relative">Transmitindo em</span><span class="n">2</span></div>
+            <div class="sub"><span>Esc para cancelar</span><span>Não perguntar de novo</span></div>
+          </div>
+        </div>
+      </div></div>
+    </div>
+
+    <div class="stage-desk">
+      <h3>Confirmar encerramento</h3>
+      <p>Diálogo curto, com o tempo no ar e o que continua rodando. O botão seguro fica à esquerda.</p>
+      <div class="fit" data-w="420" data-h="230" style="--w:420;--h:230"><div class="inner">
+        <div class="pop dlg">
+          <b>Encerrar a transmissão?</b>
+          <p>Você está ao vivo há 1 h 24 min em 3 destinos. A gravação continua até você pará-la.</p>
+          <div class="acts"><span class="btn">Continuar ao vivo</span><span class="btn danger" style="background:rgba(229,68,59,.12)">Encerrar</span></div>
+        </div>
+      </div></div>
+      <h3 style="margin-top:12px">Menu de contexto</h3>
+      <p>Clique direito numa fonte. Atalhos alinhados à direita, ação destrutiva por último e em vermelho.</p>
+      <div class="fit" data-w="240" data-h="296" style="--w:240;--h:296"><div class="inner">
+        <div class="pop menu">
+          <div class="mi"><svg class="i s"><use href="#i-pen"/></svg>Renomear<span class="end">F2</span></div>
+          <div class="mi on"><svg class="i s"><use href="#i-dup"/></svg>Duplicar<span class="end">Ctrl D</span></div>
+          <div class="mi"><svg class="i s"><use href="#i-eyeoff"/></svg>Ocultar<span class="end">H</span></div>
+          <div class="mi"><svg class="i s"><use href="#i-lock"/></svg>Bloquear<span class="end">L</span></div>
+          <div class="msep"></div>
+          <div class="mi"><svg class="i s"><use href="#i-wand"/></svg>Filtros…</div>
+          <div class="mi"><svg class="i s"><use href="#i-max"/></svg>Ajustar à tela<span class="end">Ctrl F</span></div>
+          <div class="mi"><svg class="i s"><use href="#i-monitor"/></svg>Abrir projetor<svg class="i s" style="margin-left:auto;color:var(--fg-4)"><use href="#i-chevr"/></svg></div>
+          <div class="msep"></div>
+          <div class="mi red"><svg class="i s"><use href="#i-trash"/></svg>Remover<span class="end">Del</span></div>
+        </div>
+      </div></div>
+    </div>
+
+    <div class="stage-desk">
+      <h3>Avisos (toasts)</h3>
+      <p>Canto inferior direito, somem em 5 s, com uma ação no máximo. Ícone verde para concluído, amarelo para atenção.</p>
+      <div class="fit" data-w="380" data-h="132" style="--w:380;--h:132"><div class="inner" style="display:flex;flex-direction:column;gap:12px">
+        <div class="pop toast"><span class="ti"><svg class="i"><use href="#i-check"/></svg></span><div><b>Gravação salva</b><small>2,1 GB · MKV · 1 h 24 min</small></div><span class="btn sm">Mostrar</span></div>
+        <div class="pop toast"><span class="ti" style="color:var(--s-yellow)"><svg class="i"><use href="#i-warn"/></svg></span><div><b>TikTok instável</b><small>Bitrate reduzido para 2.400 kbps</small></div><span class="btn sm ghost">Detalhes</span></div>
+      </div></div>
+    </div>
+
+    <div class="stage-desk">
+      <h3>Abertura do app</h3>
+      <p>O feixe entra, atravessa o prisma e o espectro se abre enquanto a GPU inicia. A linha embaixo é o progresso real.</p>
+      <div class="fit" data-w="520" data-h="320" style="--w:520;--h:320"><div class="inner">
+        <div class="splash">
+          <svg width="150" height="100" viewBox="0 0 150 100" aria-hidden="true">
+            <path class="beam-in" d="M0 70 L56 52" stroke="#fff" stroke-width="1.5" stroke-linecap="round" fill="none"/>
+            <g class="fan">
+              <polygon points="88,44 89,46 150,60 150,56" fill="#E5443B"/><polygon points="89,46 90,48 150,64 150,60" fill="#F08A24"/><polygon points="90,48 91,50 150,68 150,64" fill="#F5CF3A"/><polygon points="91,50 92,52 150,72 150,68" fill="#39B86A"/><polygon points="92,52 93,54 150,76 150,72" fill="#2E8BDB"/><polygon points="93,54 94,56 150,80 150,76" fill="#7A4FD0"/>
+            </g>
+            <path d="M75 18 104 72H46Z" fill="none" stroke="#F5F5F7" stroke-width="1.5" stroke-linejoin="round"/>
+          </svg>
+          <div class="wm">PrismCast</div>
+          <small>Iniciando GPU · DirectX 12</small>
+          <div class="bar"></div>
+        </div>
+      </div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ========================== PRIMEIRO USO -->
+<section class="sec" id="primeiro-uso">
+  <div class="sec-head">
+    <div class="eyebrow">17 · Fluxo</div>
+    <div>
+      <h2>Primeiro uso</h2>
+      <p>Três passos em tela cheia: o que mostrar, qual microfone, para onde transmitir. A barra de progresso acende o espectro aos poucos. Ao terminar o terceiro passo, a luz fica completa e o estúdio aparece.</p>
+    </div>
+  </div>
+  <div class="fit" data-w="1280" data-h="800" style="--w:1280;--h:800"><div class="inner">
+  <div class="app" style="grid-template-rows:1fr">
+    <div class="ob">
+      <div class="top"><svg width="20" height="20"><use href="#mark"/></svg>PrismCast</div>
+      <div class="skip">Pular configuração</div>
+      <div class="steps"><i class="on"></i><i></i><i></i></div>
+      <div style="display:flex;flex-direction:column;gap:10px;align-items:center"><span class="mono" style="font-size:12px;color:var(--fg-3)">Passo 1 de 3</span><h2>O que você quer mostrar?</h2><p>Escolha uma tela ou janela. Dá para adicionar mais fontes depois, no estúdio.</p></div>
+      <div class="choices">
+        <div class="shot on"><div class="sp"><div class="art"><div class="sun"></div><div class="m1"></div><div class="m2"></div></div></div>Tela 1 · principal<small>2560×1440</small></div>
+        <div class="shot"><div class="sp"><div style="position:absolute;inset:0;background:#111114"></div><div style="position:absolute;left:0;top:0;bottom:0;width:22%;background:#0b0b0d"></div><div style="position:absolute;left:28%;top:16%;width:40%;height:4%;background:#6a5acd;opacity:.7;border-radius:2px"></div><div style="position:absolute;left:28%;top:26%;width:55%;height:4%;background:#3b8a5a;opacity:.7;border-radius:2px"></div></div>Tela 2<small>1920×1080</small></div>
+        <div class="shot"><div class="sp" style="display:grid;place-items:center;color:var(--fg-3)"><svg class="i l" style="width:22px;height:22px"><use href="#i-window"/></svg></div>Uma janela específica<small>12 abertas</small></div>
+      </div>
+      <div class="acts"><span class="btn lg">Voltar</span><span class="btn lg pri">Continuar</span></div>
+    </div>
+  </div>
+  </div></div>
+</section>
+
+<!-- ========================== MOVIMENTO -->
+<section class="sec" id="movimento">
+  <div class="sec-head">
+    <div class="eyebrow">18 · Movimento</div>
+    <div>
+      <h2>Movimento com propósito</h2>
+      <p>Quase nada se mexe. As poucas animações existem para mostrar estado e todas respeitam “Reduzir movimento”.</p>
+    </div>
+  </div>
+  <div class="principles">
+    <div class="pr"><h3>Feixe ao vivo</h3><p>O gradiente espectral desliza da esquerda para a direita a cada 6 s. Lento o bastante para não distrair, contínuo o bastante para você saber que está no ar.</p><div class="from">linear · 6 s · infinito</div></div>
+    <div class="pr"><h3>Painéis</h3><p>Abrem e fecham deslizando 12 px com fade. O palco se redimensiona junto, sem pulo.</p><div class="from">180 ms · ease-out</div></div>
+    <div class="pr"><h3>Popups</h3><p>Surgem com escala de 98% para 100% e opacidade. Fecham mais rápido do que abrem.</p><div class="from">abrir 160 ms · fechar 100 ms</div></div>
+    <div class="pr"><h3>Contagem do pré-voo</h3><p>O botão se preenche da esquerda para a direita durante 3 s. No zero, a linha de luz nasce a partir do botão.</p><div class="from">3 s · linear</div></div>
+    <div class="pr"><h3>Medidores</h3><p>Sobem instantâneos e descem devagar. O pico fica parado por 1,5 s.</p><div class="from">ataque 0 ms · queda 300 ms</div></div>
+    <div class="pr"><h3>Ponto ao vivo</h3><p>Um anel vermelho se expande e some, como um sonar. Só existe enquanto há transmissão.</p><div class="from">1,8 s · ease-out</div></div>
+  </div>
+</section>
+
+<!-- ========================== DECISÕES -->
+<section class="sec" id="decisoes">
+  <div class="sec-head">
+    <div class="eyebrow">19 · Decisões</div>
+    <div>
+      <h2>O que já foi decidido e o que vem agora</h2>
+      <p>Escolhas da primeira rodada aplicadas na v2, e as perguntas da próxima.</p>
+    </div>
+  </div>
+  <div class="sub-h">Decidido</div>
+  <div class="qs">
+    <div class="q"><div><b>Cor do ao vivo</b><p>Vermelho clássico. O espectro fica como assinatura na linha de luz e no botão Encerrar.</p></div><div class="opts"><span style="color:var(--fg);border-color:var(--fg-3)">Vermelho</span></div></div>
+    <div class="q"><div><b>Cenas e fontes</b><p>Duas colunas, numa doca embaixo do palco.</p></div><div class="opts"><span style="color:var(--fg);border-color:var(--fg-3)">Duas colunas</span></div></div>
+    <div class="q"><div><b>Mixer</b><p>Canais verticais com fader, na mesma doca.</p></div><div class="opts"><span style="color:var(--fg);border-color:var(--fg-3)">Vertical</span></div></div>
+    <div class="q"><div><b>Modo claro</b><p>Continua nos Ajustes, sem telas dedicadas por enquanto. O escuro é a identidade.</p></div><div class="opts"><span style="color:var(--fg);border-color:var(--fg-3)">Secundário</span></div></div>
+    <div class="q"><div><b>Popups</b><p>Vidro fosco, reservado ao que flutua sobre o palco.</p></div><div class="opts"><span style="color:var(--fg);border-color:var(--fg-3)">Vidro</span></div></div>
+    <div class="q"><div><b>Ícone</b><p>Com azulejo preto, para ter contraste em qualquer barra de tarefas.</p></div><div class="opts"><span style="color:var(--fg);border-color:var(--fg-3)">Com azulejo</span></div></div>
+    <div class="q"><div><b>Chat ao vivo</b><p>Na coluna por padrão, com opção de abrir em janela própria.</p></div><div class="opts"><span style="color:var(--fg);border-color:var(--fg-3)">Destacável</span></div></div>
+  </div>
+  <div class="sub-h">Próxima rodada</div>
+  <div class="qs">
+    <div class="q"><div><b>Telas que faltam</b><p>Áudio avançado (filtros e VST), Saída e gravação, Plugins e Scripts, Projetores e Multiview.</p></div><div class="opts"><span>Próxima rodada</span></div></div>
+    <div class="q"><div><b>Implementação</b><p>Quando o design fechar, aplicar no app Rust/egui: tema, ícone e layout, num branch com PR.</p></div><div class="opts"><span>Depois</span></div></div>
+  </div>
+</section>
+
+<footer><span>PrismCast Studio · proposta de redesign v3</span><span>30 nov 2026</span></footer>
+</div>
+
+<script>
+(function(){
+  function fit(f){
+    var inner=f.firstElementChild; if(!inner) return;
+    var w=+f.dataset.w,h=+f.dataset.h,cw=f.clientWidth;
+    var k=Math.min(1,cw/w);
+    inner.style.transform='scale('+k+')';
+    inner.style.left=Math.max(0,(cw-w*k)/2)+'px';
+    f.style.aspectRatio='auto';
+    f.style.height=(h*k)+'px';
+  }
+  var fits=[].slice.call(document.querySelectorAll('.fit'));
+  fits.forEach(fit);
+  if('ResizeObserver' in window){var ro=new ResizeObserver(function(es){es.forEach(function(e){fit(e.target)})});fits.forEach(function(f){ro.observe(f)})}
+  else window.addEventListener('resize',function(){fits.forEach(fit)});
+
+  var b=document.getElementById('golive'),t=document.getElementById('golive-t'),d=document.getElementById('golive-d'),timer=null;
+  var desc={off:'Fora do ar: branco sólido, a única ação primária da tela.',count:'Pré-voo: fundo escuro e contagem regressiva. Clique de novo para cancelar.',live:'Ao vivo: borda espectral em movimento e ponto vermelho pulsando.'};
+  function set(s,label){b.dataset.s=s;t.textContent=label;d.textContent=desc[s]}
+  b.addEventListener('click',function(){
+    if(b.dataset.s==='off'){var n=3;set('count','Transmitindo em '+n);timer=setInterval(function(){n--;if(n<=0){clearInterval(timer);set('live','Encerrar')}else t.textContent='Transmitindo em '+n},800)}
+    else{clearInterval(timer);set('off','Transmitir')}
+  });
+})();
+</script>

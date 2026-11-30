@@ -360,7 +360,11 @@ impl PrismCastNativeApp {
             prism_theme,
             applied_appearance,
             applied_ui_scale,
-            window_fit: WindowFit::Pending { frames_left: 60 },
+            window_fit: if forced_window_size().is_some() {
+                WindowFit::Done
+            } else {
+                WindowFit::Pending { frames_left: 60 }
+            },
             wgpu_blur_failed,
             blur_disabled_runtime,
             undo_history: Default::default(),
@@ -2867,6 +2871,15 @@ enum WindowFit {
     Done,
 }
 
+/// Tamanho fixo da janela (`PRISMCAST_WINDOW_SIZE=1366x768`), para capturas de tela
+/// automatizadas em várias resoluções. Desliga o ajuste automático ao monitor.
+fn forced_window_size() -> Option<Vec2> {
+    let raw = std::env::var("PRISMCAST_WINDOW_SIZE").ok()?;
+    let (w, h) = raw.trim().split_once(['x', 'X'])?;
+    let (w, h) = (w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?);
+    (w >= 320.0 && h >= 240.0).then(|| Vec2::new(w, h))
+}
+
 /// ~90% do monitor, entre o mínimo e o teto, sem passar do próprio monitor (pontos lógicos).
 fn initial_window_size(monitor: Vec2) -> Vec2 {
     let w = (monitor.x * 0.9)
@@ -2886,6 +2899,12 @@ fn build_main_viewport(lang: crate::protocol::UiLanguage) -> egui::ViewportBuild
         // Cabe em telas 1366×768; no primeiro frame `fit_initial_window` amplia para ~90% do monitor.
         .with_inner_size(Vec2::new(INITIAL_WINDOW_SIZE.0, INITIAL_WINDOW_SIZE.1))
         .with_min_inner_size(Vec2::new(MIN_WINDOW_SIZE.0, MIN_WINDOW_SIZE.1));
+    if let Some(size) = forced_window_size() {
+        viewport = viewport
+            .with_inner_size(size)
+            .with_min_inner_size(size.min(Vec2::new(MIN_WINDOW_SIZE.0, MIN_WINDOW_SIZE.1)))
+            .with_position(egui::pos2(0.0, 0.0));
+    }
 
     if let Some(icon) = load_app_icon() {
         viewport = viewport.with_icon(Arc::new(icon));
