@@ -308,9 +308,14 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             ui.add_space(12.0);
                         }
                         if live {
-                            // Saúde por destino, em ordem da esquerda para a direita.
+                            // Saúde por destino, em ordem da esquerda para a direita. Os chips usam no
+                            // máximo metade da barra: os que não cabem viram "+N" (não empurram o palco).
                             let dests: Vec<crate::protocol::DestinationStatus> =
                                 app.multistream.destinations.clone();
+                            let budget = (header_w * 0.5 - 24.0).max(0.0);
+                            let mut used = 0.0_f32;
+                            let mut chips: Vec<(String, String, Color32)> = Vec::new();
+                            let mut hidden = 0usize;
                             for d in dests.iter().rev() {
                                 let name = app
                                     .settings
@@ -334,7 +339,27 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     }
                                 };
                                 let mbps = format!("{:.1} Mbps", d.bitrate_kbps as f32 / 1000.0);
-                                theme::health_chip(ui, &name, &mbps, col);
+                                let w = theme::health_chip_width(ui, &name, &mbps) + 6.0;
+                                if used + w <= budget {
+                                    used += w;
+                                    chips.push((name, mbps, col));
+                                } else {
+                                    hidden += 1;
+                                }
+                            }
+                            // `chips` está da direita para a esquerda (layout right_to_left).
+                            if hidden > 0 {
+                                ui.label(theme::num_text(
+                                    ui,
+                                    format!("+{hidden}"),
+                                    11.0,
+                                    FontWeight::Regular,
+                                    prism.palette.text_muted,
+                                ));
+                                ui.add_space(6.0);
+                            }
+                            for (name, mbps, col) in &chips {
+                                theme::health_chip(ui, name, mbps, *col);
                                 ui.add_space(6.0);
                             }
                         }
@@ -379,6 +404,7 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             );
 
             ui.add_space(4.0);
+            show_stage_banners(app, ui);
 
             let stage_area_h = (ui.available_height() - 26.0).max(160.0);
             let mut stage_actions: Vec<StageAction> = Vec::new();
@@ -648,6 +674,136 @@ fn stage_view_id() -> Id {
 /// Segmentado 16:9 | 9:16 | Ambos da barra do palco (SPEC §3.3). Liga às ações existentes:
 /// saída dupla vertical (`dual_output_enabled`) e alvo de edição (`edit_vertical`). Em "Ambos",
 /// aparece o alternador "Editar 16:9 | 9:16", que escolhe a saída que recebe as edições.
+/// Tempo sem sinal de microfone, ao vivo, até o aviso aparecer (SPEC §3.6: "há 30 s").
+const MIC_SILENT_WARN_SECS: u64 = 30;
+/// Abaixo deste nível (dB) o microfone conta como sem sinal.
+const MIC_SILENT_DB: f32 = -66.0;
+
+/// Avisos fixos no topo do palco (SPEC §3.6): problemas contínuos que o app já detecta — destino
+/// que não conectou, bitrate reduzido pelo ABR e microfone sem sinal ao vivo. Somem quando a
+/// condição acaba. Usa só dados que o motor já envia (status de destinos, telemetria, níveis).
+fn show_stage_banners(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    let live = app.multistream.active;
+    let now = std::time::Instant::now();
+
+    // Microfone: quanto tempo ao vivo ele está abaixo do limiar de sinal.
+    let mic = app
+        .settings
+        .audio_mixer
+        .channels
+        .iter()
+        .find(|c| c.kind == AudioChannelKind::Mic && !c.muted)
+        .and_then(|c| app.audio_levels.get(&c.id).map(|l| l.peak_db));
+    let mic_silent = live && mic.is_some_and(|db| db < MIC_SILENT_DB);
+    if mic_silent {
+        app.mic_silent_since.get_or_insert(now);
+    } else {
+        app.mic_silent_since = None;
+    }
+    let mic_silent_long = app
+        .mic_silent_since
+        .is_some_and(|t| now.duration_since(t).as_secs() >= MIC_SILENT_WARN_SECS);
+
+    let mut banners: Vec<(theme::BannerTone, String, String, Vec<&'static str>, u8)> = Vec::new();
+
+    if live {
+        // Destinos que falharam ao conectar (um aviso por destino, no máximo dois).
+        for st in app
+            .multistream
+            .destinations
+            .iter()
+            .filter(|d| d.state == "error")
+            .take(2)
+        {
+            let name = app
+                .settings
+                .destinations
+                .iter()
+                .find(|d| d.id == st.id)
+                .map(|d| d.name.clone())
+                .unwrap_or_else(|| st.id.clone());
+            let raw = st.error.as_deref().unwrap_or("");
+            let friendly = crate::native_ui::errors::humanize(raw);
+            // Sem tradução conhecida, o detalhe bruto do motor diz mais do que o título genérico.
+            let reason = if friendly.detail.trim().is_empty() {
+                friendly.title.clone()
+            } else {
+                friendly.detail.clone()
+            };
+            let others_live = app
+                .multistream
+                .destinations
+                .iter()
+                .any(|d| d.state == "live");
+            let tail = if others_live {
+                tr("As outras plataformas continuam no ar.")
+            } else {
+                ""
+            };
+            let detail = format!("{reason} {tail}").trim().to_string();
+            banners.push((
+                theme::BannerTone::Error,
+                format!("{name} {}", tr("não conectou.")),
+                detail,
+                vec![tr("Abrir Destinos")],
+                1,
+            ));
+        }
+
+        // ABR: bitrate agregado reduzido em relação ao configurado.
+        let t = &app.telemetry;
+        let configured: u32 = app
+            .settings
+            .destinations
+            .iter()
+            .filter(|d| d.enabled && d.has_key)
+            .map(|d| d.bitrate_kbps)
+            .sum();
+        if t.abr_active && configured > 0 && t.abr_target_bitrate_kbps > 0 {
+            let target = t.abr_target_bitrate_kbps;
+            if f64::from(target) < f64::from(configured) * 0.9 {
+                banners.push((
+                    theme::BannerTone::Warn,
+                    tr("Upload instável.").to_string(),
+                    tr("Bitrate reduzido de {a} para {b} kbps. Ele volta sozinho quando a rede estabilizar.")
+                        .replace("{a}", &theme::format_thousands(configured))
+                        .replace("{b}", &theme::format_thousands(target)),
+                    vec![tr("Detalhes")],
+                    2,
+                ));
+            }
+        }
+    }
+
+    if mic_silent_long {
+        banners.push((
+            theme::BannerTone::Warn,
+            format!("{} {MIC_SILENT_WARN_SECS} s.", tr("Microfone sem sinal há")),
+            tr("Confira se ele está silenciado no sistema.").to_string(),
+            vec![tr("Abrir áudio")],
+            3,
+        ));
+    }
+
+    if banners.is_empty() {
+        return;
+    }
+    let mut clicked: Option<(u8, usize)> = None;
+    for (tone, title, detail, actions, id) in &banners {
+        let acts: Vec<&str> = actions.iter().map(|a| a.as_ref()).collect();
+        if let Some(i) = theme::banner(ui, *tone, title, detail, &acts) {
+            clicked = Some((*id, i));
+        }
+        ui.add_space(8.0);
+    }
+    match clicked {
+        Some((1, _)) => app.active_tab = NavTab::Destinations,
+        Some((2, _)) => app.active_tab = NavTab::Destinations,
+        Some((3, _)) => app.audio_advanced_open = true,
+        _ => {}
+    }
+}
+
 fn stage_mode_segmented(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let dual = app.settings.studio.dual_output_enabled;
     let view = stage_view(ui.ctx(), dual);

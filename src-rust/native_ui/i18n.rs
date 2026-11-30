@@ -1239,6 +1239,19 @@ pub const EN: &[(&str, &str)] = &[
     ("Você está ao vivo há {t} em 1 destino.", "You have been live for {t} on 1 destination."),
     ("Você está ao vivo há {t} em {n} destinos.", "You have been live for {t} on {n} destinations."),
     ("Continuar ao vivo", "Stay live"),
+    ("não conectou.", "did not connect."),
+    ("As outras plataformas continuam no ar.", "The other platforms stay on air."),
+    ("Upload instável.", "Unstable upload."),
+    ("Bitrate reduzido de {a} para {b} kbps. Ele volta sozinho quando a rede estabilizar.", "Bitrate reduced from {a} to {b} kbps. It goes back up on its own when the network settles."),
+    ("Detalhes", "Details"),
+    ("Microfone sem sinal há", "Microphone without signal for"),
+    ("Confira se ele está silenciado no sistema.", "Check whether it is muted in the system."),
+    ("Abrir áudio", "Open audio"),
+    ("Esta cena ainda está vazia", "This scene is still empty"),
+    ("Adicione uma tela, janela ou câmera.", "Add a screen, window or camera."),
+    ("O chat está em outra janela", "The chat is in another window"),
+    ("Trazer de volta", "Bring back"),
+    ("Chat · PrismCast", "Chat · PrismCast"),
 ];
 
 #[cfg(test)]

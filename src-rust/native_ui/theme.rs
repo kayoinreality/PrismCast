@@ -2686,6 +2686,30 @@ pub fn segmented(
 }
 
 /// Chip de saúde de um destino (SPEC §2): pílula com borda `LINE`, ponto de 6 px, nome e valor mono.
+/// Fundo das capturas perdidas: listras de `#0a0a0b` e `#0d0d0f` (SPEC §3.6).
+pub const LOST_BASE: Color32 = Color32::from_rgb(0x0A, 0x0A, 0x0B);
+pub const LOST_STRIPE: Color32 = Color32::from_rgb(0x0D, 0x0D, 0x0F);
+
+/// Largura de um chip de saúde (nome + valor mono), para decidir quantos cabem na barra.
+pub fn health_chip_width(ui: &Ui, name: &str, value: &str) -> f32 {
+    let p = palette(ui.ctx());
+    let nw = ui
+        .painter()
+        .layout_no_wrap(name.to_owned(), font(ui, 11.5, FontWeight::Medium), p.fg_2)
+        .size()
+        .x;
+    let vw = ui
+        .painter()
+        .layout_no_wrap(
+            value.to_owned(),
+            num_font(ui, 11.0, FontWeight::Regular),
+            p.fg_2,
+        )
+        .size()
+        .x;
+    10.0 + 6.0 + 6.0 + nw + 6.0 + vw + 10.0
+}
+
 pub fn health_chip(ui: &mut Ui, name: &str, value: &str, dot: Color32) {
     let p = palette(ui.ctx());
     let ng =
@@ -2967,6 +2991,103 @@ fn fit_galley(
         }
     }
     best
+}
+
+// ---- Fase 3
+
+/// Número com separador de milhar (6.000 em pt-BR, 6,000 em inglês), para valores de bitrate.
+pub fn format_thousands(n: u32) -> String {
+    let sep = if crate::native_ui::i18n::is_en() {
+        ','
+    } else {
+        '.'
+    };
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(sep);
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Tom de um aviso fixo: erro (vermelho) ou atenção (amarelo).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BannerTone {
+    Error,
+    Warn,
+}
+
+/// Aviso fixo no topo do palco (SPEC §3.6): raio 12, borda 35% (erro) ou 30% (atenção) sobre um
+/// fundo 8% ou 6% da mesma cor; ícone, "**Título.** detalhe" e até duas ações à direita. Devolve o
+/// índice da ação clicada.
+pub fn banner(
+    ui: &mut Ui,
+    tone: BannerTone,
+    title: &str,
+    detail: &str,
+    actions: &[&str],
+) -> Option<usize> {
+    let p = pal(ui);
+    let (color, border_a, fill_a, icon) = match tone {
+        BannerTone::Error => (SPEC_RED, 89, 20, Icon::Warn),
+        BannerTone::Warn => (SPEC_YELLOW, 77, 15, Icon::Warn),
+    };
+    let mut clicked = None;
+    egui::Frame::NONE
+        .fill(with_alpha(color, fill_a))
+        .stroke(Stroke::new(1.0, with_alpha(color, border_a)))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin {
+            left: 14,
+            right: 12,
+            top: 10,
+            bottom: 10,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                // Texto até ~70% da largura; as ações quebram para a linha de baixo se faltar espaço.
+                let text_w = (ui.available_width() * 0.7 - 26.0).max(120.0);
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                paint_icon(ui.painter(), r, icon, color);
+                ui.add_space(10.0);
+                ui.scope(|ui| {
+                    ui.set_max_width(text_w);
+                    let mut job = LayoutJob::default();
+                    job.append(
+                        title,
+                        0.0,
+                        TextFormat {
+                            font_id: font(ui, 13.0, FontWeight::Semibold),
+                            color: p.fg,
+                            ..Default::default()
+                        },
+                    );
+                    if !detail.is_empty() {
+                        job.append(
+                            &format!(" {detail}"),
+                            0.0,
+                            TextFormat {
+                                font_id: font(ui, 13.0, FontWeight::Regular),
+                                color: p.fg_2,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    job.wrap.max_width = text_w;
+                    ui.label(job);
+                });
+                for (i, label) in actions.iter().enumerate() {
+                    if button(ui, label, BtnOpts::new(Btn::Secondary).small()).clicked() {
+                        clicked = Some(i);
+                    }
+                }
+            });
+        });
+    clicked
 }
 
 // ---- Fase 2c

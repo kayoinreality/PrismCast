@@ -3,6 +3,9 @@
 # Requer: Xvfb, ImageMagick (import), libxkbcommon-x11-0, mesa-vulkan-drivers.
 # Ex.: scripts/ui-shot.sh 1366x768 studio /tmp/studio.png
 # uso: runshot.sh LxA tab saida.png [segundos] [binario] [onboarding=0|1]
+# Depuração de popups: PRISMCAST_DEBUG_OPEN=palette | addsource[:categoria[:sel]] | preflight |
+#   endconfirm | banners | toast | emptyscene | chatwindow. Abre o popup logo após 2 s (estado falso
+#   só em memória, nada é salvo). Ex.: PRISMCAST_DEBUG_OPEN=addsource:image:sel scripts/ui-shot.sh 960x600 studio /tmp/x.png 15
 size=$1; tab=$2; out=$3; wait=${4:-15}; bin=${5:-/home/user/PrismCast/target/debug/prismcast}; ob=${6:-0}
 W=${size%x*}; H=${size#*x}
 export HOME=/tmp/pchome_$$; mkdir -p $HOME/.config/PrismCast

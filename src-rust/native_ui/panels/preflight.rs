@@ -7,7 +7,6 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::native_ui::i18n::is_en;
 use crate::protocol::{AudioChannelKind, CanvasOrientation};
 use egui::{pos2, vec2, Key, Margin, Rect, Sense};
 use egui_prismglass::FontWeight;
@@ -56,20 +55,6 @@ impl PreflightState {
 /// Destino que entra na transmissão (ligado e com chave).
 fn included(d: &crate::protocol::Destination) -> bool {
     d.enabled && d.has_key
-}
-
-/// Número com separador de milhar (6.000 em pt-BR, 6,000 em inglês).
-fn thousands(n: u32) -> String {
-    let sep = if is_en() { ',' } else { '.' };
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push(sep);
-        }
-        out.push(ch);
-    }
-    out
 }
 
 /// Resumo do cabeçalho: cena · resoluções · fps.
@@ -248,7 +233,7 @@ pub(crate) fn show_preflight(app: &mut PrismCastNativeApp, ctx: &Context) {
                         true,
                         &d.name,
                         "",
-                        &format!("{res} · {}", thousands(d.bitrate_kbps)),
+                        &format!("{res} · {}", theme::format_thousands(d.bitrate_kbps)),
                     );
                 }
                 if let Some((ok, text)) = mic_line(app) {

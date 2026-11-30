@@ -968,95 +968,111 @@ pub(crate) fn show_confirm_quit_modal(app: &mut PrismCastNativeApp, ctx: &Contex
         });
 }
 
-/// Desenha o toast flutuante. Devolve a ação escolhida pelo usuário, se o botão foi clicado.
+/// Largura de um toast (SPEC §3.6).
+const TOAST_W: f32 = 380.0;
+
+/// Pilha de toasts no canto inferior direito, acima da barra de status, com 12 px entre eles.
+/// Cada um: 380 px, raio 14, ícone em quadrado 30 px `ink_3` (verde sucesso, vermelho erro),
+/// título 600 13 e detalhe `fg_3` 12, e no máximo uma ação à direita. Devolve o índice e a ação do
+/// botão clicado, se houver.
 pub(crate) fn show_toast_overlay(
     ctx: &Context,
-    toast: &ToastNotice,
-) -> Option<crate::native_ui::errors::FriendlyAction> {
-    let prism = ctx.prism_theme();
+    toasts: &[ToastNotice],
+) -> Option<(usize, crate::native_ui::errors::FriendlyAction)> {
+    if toasts.is_empty() {
+        return None;
+    }
+    let p = theme::palette(ctx);
     let mut clicked = None;
-
-    egui::Area::new(egui::Id::unique("prismcast_toast"))
-        .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -48.0))
+    egui::Area::new(egui::Id::NULL.with("prismcast_toasts"))
+        .anchor(
+            Align2::RIGHT_BOTTOM,
+            Vec2::new(-16.0, -(STATUS_BAR_H + 12.0)),
+        )
         .order(egui::Order::Tooltip)
         .show(ctx, |ui| {
-            let tokens = prism
-                .surface(GlassElevation::Floating)
-                .with_corner_radius(12.0);
-            let accent = if toast.is_error {
-                prism.palette.danger
-            } else {
-                theme::METER_OK
-            };
-
-            let bg_idx = ui.painter().add(egui::Shape::Noop);
-            let resp = Frame::NONE
-                .inner_margin(Margin {
-                    left: 14,
-                    right: 18,
-                    top: 10,
-                    bottom: 10,
-                })
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (r, _) =
-                            ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
-                        ui.painter()
-                            .circle_filled(r.center(), 11.0, accent.gamma_multiply(0.18));
-                        crate::native_ui::icons::paint_icon(
-                            ui.painter(),
-                            egui::Rect::from_center_size(r.center(), Vec2::splat(11.0)),
-                            if toast.is_error {
-                                Icon::Close
-                            } else {
-                                Icon::Check
-                            },
-                            accent,
-                        );
-                        ui.add_space(2.0);
-                        ui.vertical(|ui| {
-                            ui.label(theme::text(
-                                ui,
-                                &toast.message,
-                                13.0,
-                                FontWeight::Medium,
-                                prism.palette.text_primary,
-                            ));
-                            if let Some(detail) = toast.detail.as_deref().filter(|d| !d.is_empty())
-                            {
-                                ui.label(theme::text(
-                                    ui,
-                                    detail,
-                                    12.0,
-                                    FontWeight::Regular,
-                                    prism.palette.text_secondary,
-                                ));
-                            }
-                            if let (Some(label), Some(action)) =
-                                (toast.action_label.as_deref(), toast.action.as_ref())
-                            {
-                                ui.add_space(4.0);
-                                if theme::tally_button_compact(ui, label).clicked() {
-                                    clicked = Some(action.clone());
-                                }
-                            }
-                        });
-                    });
-                });
-
-            let mut shapes = egui_prismglass::glass_surface_shapes(resp.response.rect, &tokens);
-            let r = resp.response.rect;
-            shapes.push(egui::Shape::rect_filled(
-                egui::Rect::from_min_size(
-                    r.min + Vec2::new(0.0, 10.0),
-                    Vec2::new(3.0, r.height() - 20.0),
-                ),
-                2.0,
-                accent,
-            ));
-            ui.painter().set(bg_idx, egui::Shape::Vec(shapes));
+            ui.set_width(TOAST_W);
+            ui.spacing_mut().item_spacing.y = 12.0;
+            for (i, toast) in toasts.iter().enumerate() {
+                if let Some(action) = toast_card(ui, toast, &p) {
+                    clicked = Some((i, action));
+                }
+            }
         });
+    clicked
+}
 
+/// Um toast: fundo de vidro com raio 14, conteúdo e a ação opcional.
+fn toast_card(
+    ui: &mut egui::Ui,
+    toast: &ToastNotice,
+    p: &theme::Palette,
+) -> Option<crate::native_ui::errors::FriendlyAction> {
+    let prism = ui.ctx().prism_theme();
+    let tokens = prism
+        .surface(GlassElevation::Floating)
+        .with_corner_radius(14.0);
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let mut clicked = None;
+    let resp = Frame::NONE
+        .inner_margin(Margin {
+            left: 14,
+            right: 12,
+            top: 12,
+            bottom: 12,
+        })
+        .show(ui, |ui| {
+            ui.set_width(TOAST_W - 26.0);
+            ui.horizontal(|ui| {
+                let (sq, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(sq, egui::CornerRadius::same(9), p.ink_3);
+                let (icon, tone) = if toast.is_error {
+                    (Icon::Warn, theme::SPEC_RED)
+                } else {
+                    (Icon::Check, theme::SPEC_GREEN)
+                };
+                paint_icon(
+                    ui.painter(),
+                    Rect::from_center_size(sq.center(), Vec2::splat(16.0)),
+                    icon,
+                    tone,
+                );
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.label(theme::text(
+                        ui,
+                        &toast.message,
+                        13.0,
+                        FontWeight::Semibold,
+                        p.fg,
+                    ));
+                    if let Some(detail) = toast.detail.as_deref().filter(|d| !d.is_empty()) {
+                        ui.label(theme::text(ui, detail, 12.0, FontWeight::Regular, p.fg_3));
+                    }
+                });
+                if let (Some(label), Some(action)) =
+                    (toast.action_label.as_deref(), toast.action.as_ref())
+                {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::button(
+                            ui,
+                            label,
+                            theme::BtnOpts::new(theme::Btn::Secondary).small(),
+                        )
+                        .clicked()
+                        {
+                            clicked = Some(action.clone());
+                        }
+                    });
+                }
+            });
+        })
+        .response;
+    ui.painter().set(
+        bg,
+        egui::Shape::Vec(theme::glass_shapes_ui(ui, resp.rect, &tokens, true, 1.0)),
+    );
     clicked
 }
 

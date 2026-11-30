@@ -1794,7 +1794,7 @@ pub(crate) fn show_chat_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let prism = ui.ctx().prism_theme();
     let p = theme::palette(ui.ctx());
     let filter_id = chat_filter_id();
-    let mut filter: usize = ui
+    let filter: usize = ui
         .ctx()
         .data(|d| d.get_temp::<usize>(filter_id))
         .unwrap_or(0);
@@ -1810,10 +1810,46 @@ pub(crate) fn show_chat_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             });
         }
         if theme::icon_button(ui, Icon::Window, tr("Abrir em janela própria")).clicked() {
-            // A janela própria chega na fase 3; por ora só marca a preferência.
             app.chat_detached = true;
         }
     });
+
+    if app.chat_detached {
+        // Chat destacado: a aba mostra o aviso e devolve o chat ao painel quando pedido.
+        ui.add_space(28.0);
+        ui.vertical_centered(|ui| {
+            ui.label(theme::text(
+                ui,
+                tr("O chat está em outra janela"),
+                14.0,
+                FontWeight::Semibold,
+                p.fg,
+            ));
+            ui.add_space(10.0);
+            if theme::button(
+                ui,
+                tr("Trazer de volta"),
+                BtnOpts::new(Btn::Secondary).small(),
+            )
+            .clicked()
+            {
+                app.chat_detached = false;
+            }
+        });
+        return;
+    }
+    chat_body(app, ui, filter_id, filter);
+}
+
+/// Corpo do chat: chips de plataforma, mensagens e caixa de resposta. Usado pela aba do painel e
+/// pela janela própria; o filtro selecionado fica guardado na memória do egui.
+pub(crate) fn chat_body(
+    app: &mut PrismCastNativeApp,
+    ui: &mut Ui,
+    filter_id: egui::Id,
+    mut filter: usize,
+) {
+    let p = theme::palette(ui.ctx());
 
     // Chips de filtro por plataforma (SPEC §3.3).
     ui.horizontal(|ui| {
@@ -1964,6 +2000,77 @@ pub(crate) fn show_chat_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             }
         });
     }
+}
+
+/// Janela própria do chat (SPEC §3.6): viewport separada de 420×640 com título "Chat · PrismCast",
+/// cabeçalho "● Ao vivo · cronômetro" (ou "Fora do ar") e o mesmo corpo do painel. Fechar a janela
+/// devolve o chat ao painel. Sem viewports múltiplos, o egui a mostra como janela flutuante.
+pub(crate) fn show_chat_window(app: &mut PrismCastNativeApp, ctx: &Context) {
+    if !app.chat_detached {
+        return;
+    }
+    let mut builder = egui::ViewportBuilder::default()
+        .with_title(tr("Chat · PrismCast"))
+        .with_inner_size([420.0, 640.0])
+        .with_min_inner_size([320.0, 360.0]);
+    if let Some(icon) = crate::native_ui::load_app_icon() {
+        builder = builder.with_icon(std::sync::Arc::new(icon));
+    }
+    ctx.show_viewport_immediate(
+        egui::ViewportId::from_hash_of("prismcast-chat-window"),
+        builder,
+        |ui, _class| {
+            if ui.ctx().input(|i| i.viewport().close_requested()) {
+                app.chat_detached = false;
+                return;
+            }
+            let p = theme::palette(ui.ctx());
+            egui::CentralPanel::default()
+                .frame(Frame::NONE.fill(p.black).inner_margin(Margin::same(12)))
+                .show(ui, |ui| {
+                    chat_window_header(app, ui, &p);
+                    ui.add_space(8.0);
+                    let filter_id = chat_filter_id();
+                    let filter = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<usize>(filter_id))
+                        .unwrap_or(0);
+                    chat_body(app, ui, filter_id, filter);
+                });
+        },
+    );
+}
+
+/// Cabeçalho da janela do chat: ponto vermelho, "Ao vivo" e o cronômetro mono; ou "Fora do ar".
+fn chat_window_header(app: &PrismCastNativeApp, ui: &mut Ui, p: &theme::Palette) {
+    ui.horizontal(|ui| {
+        if let Some(secs) = live_uptime(app).filter(|_| app.multistream.active) {
+            theme::status_dot(ui, theme::SPEC_RED, false);
+            ui.label(theme::text(
+                ui,
+                tr("Ao vivo"),
+                12.0,
+                FontWeight::Medium,
+                p.fg_2,
+            ));
+            ui.label(theme::num_text(
+                ui,
+                theme::format_hms(secs),
+                12.0,
+                FontWeight::Regular,
+                p.fg_3,
+            ));
+        } else {
+            theme::status_dot(ui, p.fg_4, false);
+            ui.label(theme::text(
+                ui,
+                tr("Fora do ar"),
+                12.0,
+                FontWeight::Regular,
+                p.fg_3,
+            ));
+        }
+    });
 }
 
 // ------------------------------------------------------------------ Filtros de vídeo (FILTROS)

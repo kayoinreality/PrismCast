@@ -18,7 +18,7 @@ use egui::{
     Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle,
     Ui, Vec2,
 };
-use egui_prismglass::{GlassButton, GlassCard, GlassElevation, PrismContextExt};
+use egui_prismglass::{GlassButton, PrismContextExt};
 use std::collections::HashMap;
 
 const SNAP_THRESHOLD: f32 = 0.012;
@@ -113,6 +113,8 @@ pub enum StageAction {
     RemoveItem(String),
     OpenPickerForNewScreen,
     OpenPickerForNewWindow,
+    /// Abre o modal "Adicionar fonte" (estado vazio do palco).
+    OpenAddSource,
     OpenPickerForItem(String),
 }
 
@@ -285,6 +287,44 @@ fn paint_safe_area_grid(painter: &egui::Painter, stage: Rect) {
     }
 }
 
+/// Contorno tracejado de um retângulo (glifo do estado vazio).
+fn paint_dashed_box(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let pts = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+        rect.left_top(),
+    ];
+    painter.extend(egui::Shape::dashed_line(
+        &pts,
+        Stroke::new(1.0, color),
+        4.0,
+        3.0,
+    ));
+}
+
+/// Listras diagonais (45°) de 10 px sobre `#0a0a0b`/`#0d0d0f`, recortadas ao retângulo.
+fn paint_lost_stripes(painter: &egui::Painter, rect: Rect) {
+    let base = theme::LOST_BASE;
+    let stripe = theme::LOST_STRIPE;
+    painter.rect_filled(rect, 0.0, base);
+    let painter = painter.with_clip_rect(rect);
+    let h = rect.height();
+    let step = 20.0;
+    let mut x = rect.left() - h;
+    while x < rect.right() {
+        let pts = vec![
+            Pos2::new(x, rect.top()),
+            Pos2::new(x + 10.0, rect.top()),
+            Pos2::new(x + 10.0 - h, rect.bottom()),
+            Pos2::new(x - h, rect.bottom()),
+        ];
+        painter.add(egui::Shape::convex_polygon(pts, stripe, Stroke::NONE));
+        x += step;
+    }
+}
+
 /// Placeholder de uma captura sem imagem: spinner + texto; com falha (ou sem frames há mais de
 /// `CAPTURE_STALL_SECS`) mostra a orientação e, em tela/janela, a ação de escolher outra fonte.
 #[allow(clippy::too_many_arguments)]
@@ -326,11 +366,24 @@ fn show_capture_placeholder(
     let show_title = wide && rect.height() >= 56.0;
     let show_btn =
         editable && failed && can_pick && rect.width() >= 150.0 && rect.height() >= 110.0;
-    let font = theme::font(ui, 12.5, egui_prismglass::FontWeight::Medium);
+    if failed {
+        // Listras diagonais discretas (SPEC §3.6): a fonte fica no lugar para o layout não pular.
+        paint_lost_stripes(painter, rect);
+    }
+    let font = if failed {
+        theme::font(ui, 11.5, egui_prismglass::FontWeight::Medium)
+    } else {
+        theme::font(ui, 12.5, egui_prismglass::FontWeight::Medium)
+    };
+    let title_color = if failed {
+        theme::palette(ui.ctx()).fg_2
+    } else {
+        Color32::from_white_alpha(205)
+    };
     let galley = painter.layout(
         title.to_owned(),
         font,
-        Color32::from_white_alpha(205),
+        title_color,
         (rect.width() - 16.0).max(40.0),
     );
     let hint_galley = hint.filter(|_| show_title).map(|h| {
@@ -669,54 +722,53 @@ pub fn show_stage_viewport(
         }
     }
 
-    // Só exibe prompt vazio se a CENA INTEIRA não tiver nenhuma fonte visual ativa
+    // Só exibe prompt vazio se a CENA INTEIRA não tiver nenhuma fonte visual ativa (SPEC §3.6):
+    // glifo "+" de 44 px com borda tracejada, título 15/600 e o botão primário "Adicionar fonte".
     if editable && !has_any_visual_source && visible_items.is_empty() {
-        let card_w = (stage_rect.width() - 32.0).clamp(240.0, 350.0);
-        let card_rect = Rect::from_center_size(stage_rect.center(), Vec2::new(card_w, 134.0));
+        let card_w = (stage_rect.width() - 32.0).clamp(240.0, 360.0);
+        let card_rect = Rect::from_center_size(stage_rect.center(), Vec2::new(card_w, 176.0));
         let mut child_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(card_rect)
                 .id_salt((id_salt, "empty_stage")),
         );
-        GlassCard::new()
-            .elevation(GlassElevation::Floating)
-            .padding(egui::Margin::symmetric(18, 14))
-            .fill_width(true)
-            .show(&mut child_ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new(tr("Cena vazia"))
-                            .size(15.5)
-                            .semibold()
-                            .color(prism.palette.text_primary),
-                    );
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(tr("Adicione uma tela ou janela nativa para começar"))
-                            .size(11.8)
-                            .color(prism.palette.text_secondary),
-                    );
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        let btn_group_w = 248.0;
-                        let pad = ((ui.available_width() - btn_group_w) * 0.5).max(0.0);
-                        ui.add_space(pad);
-                        if theme::tally_button(ui, tr("+ Captura de tela")).clicked() {
-                            actions.push(StageAction::OpenPickerForNewScreen);
-                        }
-                        if ui
-                            .add(
-                                GlassButton::secondary(tr("+ Janela"))
-                                    .pill(true)
-                                    .min_size(Vec2::new(88.0, 32.0)),
-                            )
-                            .clicked()
-                        {
-                            actions.push(StageAction::OpenPickerForNewWindow);
-                        }
-                    });
-                });
-            });
+        let p = theme::palette(child_ui.ctx());
+        child_ui.vertical_centered(|ui| {
+            let (glyph, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+            paint_dashed_box(ui.painter(), glyph, p.fg_4);
+            crate::native_ui::icons::paint_icon(
+                ui.painter(),
+                glyph.shrink(14.0),
+                crate::native_ui::icons::Icon::Plus,
+                p.fg_3,
+            );
+            ui.add_space(12.0);
+            ui.label(theme::text(
+                ui,
+                tr("Esta cena ainda está vazia"),
+                15.0,
+                egui_prismglass::FontWeight::Semibold,
+                p.fg,
+            ));
+            ui.add_space(4.0);
+            ui.label(theme::text(
+                ui,
+                tr("Adicione uma tela, janela ou câmera."),
+                12.5,
+                egui_prismglass::FontWeight::Regular,
+                p.fg_3,
+            ));
+            ui.add_space(14.0);
+            if theme::button(
+                ui,
+                tr("Adicionar fonte"),
+                theme::BtnOpts::new(theme::Btn::Accent).icon(crate::native_ui::icons::Icon::Plus),
+            )
+            .clicked()
+            {
+                actions.push(StageAction::OpenAddSource);
+            }
+        });
     }
 
     // Rótulo do viewport acima do canvas, à esquerda (SPEC §3.3). No ar, "NO AR" em vermelho.

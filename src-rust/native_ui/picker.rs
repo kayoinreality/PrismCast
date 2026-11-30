@@ -280,6 +280,14 @@ impl SourcePickerModal {
         );
     }
 
+    /// Depuração de capturas: seleciona o primeiro cartão da categoria atual.
+    pub fn debug_select_first(&mut self) {
+        self.selected_simple = simple_cards(self.category, &self.plugins)
+            .into_iter()
+            .next()
+            .map(|c| c.choice);
+    }
+
     /// Abre o modal "Adicionar fonte" na categoria indicada, com as fontes de plugin disponíveis.
     pub fn open_add(&mut self, category: AddCategory, plugins: Vec<PluginChoice>) {
         self.open_with(PickerPurpose::AddNewSource, category, plugins, None);

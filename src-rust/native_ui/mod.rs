@@ -197,6 +197,8 @@ pub struct PrismCastNativeApp {
     pub go_live_anchor: Option<egui::Rect>,
     /// Diálogo "Encerrar a transmissão?" aberto.
     pub end_live_confirm_open: bool,
+    /// Desde quando o microfone está sem sinal ao vivo (aviso fixo após 30 s).
+    pub mic_silent_since: Option<Instant>,
     /// `PRISMCAST_DEBUG_OPEN` já aplicado (abre um popup no primeiro quadro, para capturas).
     debug_open_applied: bool,
     pub twitch_caps: TwitchCapabilities,
@@ -235,7 +237,8 @@ pub struct PrismCastNativeApp {
     pub(crate) obs_import: panels::ObsImportState,
     pub force_close: bool,
 
-    pub toast: Option<ToastNotice>,
+    /// Avisos flutuantes empilhados (canto inferior direito), do mais antigo ao mais novo.
+    pub toasts: Vec<ToastNotice>,
     /// Janelas de projetor abertas (somente nesta sessão).
     pub projectors: Vec<panels::projectors::ProjectorState>,
     /// Janela de estatísticas visível.
@@ -414,6 +417,7 @@ impl PrismCastNativeApp {
             preflight: panels::PreflightState::default(),
             go_live_anchor: None,
             end_live_confirm_open: false,
+            mic_silent_since: None,
             debug_open_applied: false,
             twitch_caps: TwitchCapabilities::default(),
             twitch_login: TwitchLoginState::Idle,
@@ -438,7 +442,7 @@ impl PrismCastNativeApp {
             new_dest_server: "rtmp://".to_string(),
             confirm_quit_open: false,
             force_close: false,
-            toast: None,
+            toasts: Vec::new(),
             projectors: Vec::new(),
             stats_open: false,
             autoconfig_ui: panels::AutoconfigUi::default(),
@@ -471,7 +475,7 @@ impl PrismCastNativeApp {
     }
 
     pub fn notify(&mut self, msg: impl Into<String>, is_error: bool) {
-        self.toast = Some(ToastNotice {
+        self.push_toast(ToastNotice {
             message: msg.into(),
             detail: None,
             is_error,
@@ -481,10 +485,20 @@ impl PrismCastNativeApp {
         });
     }
 
+    /// Empilha um toast; com mais de três, o mais antigo sai.
+    fn push_toast(&mut self, toast: ToastNotice) {
+        self.toasts.push(toast);
+        const MAX_TOASTS: usize = 3;
+        if self.toasts.len() > MAX_TOASTS {
+            let excess = self.toasts.len() - MAX_TOASTS;
+            self.toasts.drain(..excess);
+        }
+    }
+
     /// Mostra um erro traduzido, com detalhe e ação quando houver.
     pub fn notify_friendly(&mut self, err: errors::FriendlyError) {
         let has_action = err.action.is_some();
-        self.toast = Some(ToastNotice {
+        self.push_toast(ToastNotice {
             message: err.title,
             detail: (!err.detail.is_empty()).then_some(err.detail),
             is_error: true,
@@ -1439,17 +1453,39 @@ impl PrismCastNativeApp {
         }
     }
 
-    /// Depuração de capturas: finge uma transmissão ativa com três destinos (só em memória).
-    fn debug_force_live(&mut self) {
+    /// Depuração de capturas: finge uma transmissão ativa (só em memória). Com `banners`, um
+    /// destino falha ao conectar e o ABR mostra o bitrate reduzido.
+    fn debug_force_live(&mut self, banners: bool) {
         self.multistream.active = true;
-        self.multistream.destinations = (0..3)
-            .map(|i| crate::protocol::DestinationStatus {
-                id: format!("debug-{i}"),
-                state: "live".into(),
-                uptime_sec: 5_047,
-                ..Default::default()
-            })
-            .collect();
+        let live = |i: usize| crate::protocol::DestinationStatus {
+            id: format!("debug-{i}"),
+            state: "live".into(),
+            uptime_sec: 5_047,
+            ..Default::default()
+        };
+        self.multistream.destinations = if banners {
+            vec![
+                live(0),
+                crate::protocol::DestinationStatus {
+                    id: self
+                        .settings
+                        .destinations
+                        .get(1)
+                        .map(|d| d.id.clone())
+                        .unwrap_or_default(),
+                    state: "error".into(),
+                    error: Some("A chave de transmissão expirou.".into()),
+                    ..Default::default()
+                },
+                live(2),
+            ]
+        } else {
+            (0..3).map(live).collect()
+        };
+        if banners {
+            self.telemetry.abr_active = true;
+            self.telemetry.abr_target_bitrate_kbps = 3_800;
+        }
     }
 
     /// Depuração de capturas (`PRISMCAST_DEBUG_OPEN`): abre um popup logo no primeiro quadro.
@@ -1465,13 +1501,25 @@ impl PrismCastNativeApp {
                 self.palette.open_with(cmds);
             }
             "addsource" => {
+                // `addsource:<categoria>[:sel]`: com `sel`, já seleciona o primeiro item.
+                let (cat_key, select) = arg.split_once(':').unwrap_or((arg, ""));
                 let cat = picker::AddCategory::ALL
                     .into_iter()
-                    .find(|c| c.debug_key() == arg)
+                    .find(|c| c.debug_key() == cat_key)
                     .unwrap_or(picker::AddCategory::Window);
                 self.open_add_source(cat);
+                if select == "sel" {
+                    self.picker.debug_select_first();
+                }
             }
             "toast" => self.notify(tr("Gravação salva."), false),
+            "chatwindow" => self.chat_detached = true,
+            "emptyscene" => {
+                // Só em memória: esvazia a cena em edição para ver o estado vazio do palco.
+                if let Some(sc) = self.editing_scene_mut() {
+                    sc.items.clear();
+                }
+            }
             "preflight" => {
                 // Só em memória (não persiste): liga os dois primeiros destinos com chave.
                 for d in self.settings.destinations.iter_mut().take(2) {
@@ -1482,8 +1530,16 @@ impl PrismCastNativeApp {
                 self.preflight.hold_for_capture();
             }
             "endconfirm" => {
-                self.debug_force_live();
+                self.debug_force_live(false);
                 self.end_live_confirm_open = true;
+            }
+            "banners" => {
+                // Só em memória: liga os três primeiros destinos com chave para o ABR ter base.
+                for d in self.settings.destinations.iter_mut().take(3) {
+                    d.enabled = true;
+                    d.has_key = true;
+                }
+                self.debug_force_live(true);
             }
             _ => {}
         }
@@ -1941,6 +1997,9 @@ impl PrismCastNativeApp {
                 StageAction::OpenPickerForNewWindow => {
                     self.picker
                         .open(PickerPurpose::AddNewSource, SourceKind::Window, None);
+                }
+                StageAction::OpenAddSource => {
+                    self.open_add_source(picker::AddCategory::Window);
                 }
                 StageAction::OpenPickerForItem(item_id) => {
                     let (tab, cur_id) = self
@@ -2715,10 +2774,10 @@ impl eframe::App for PrismCastNativeApp {
             self.debug_open_applied = true;
             self.apply_debug_open();
         }
-        if self.debug_open_applied
-            && std::env::var("PRISMCAST_DEBUG_OPEN").as_deref() == Ok("endconfirm")
-        {
-            self.debug_force_live();
+        match std::env::var("PRISMCAST_DEBUG_OPEN").as_deref() {
+            Ok("endconfirm") if self.debug_open_applied => self.debug_force_live(false),
+            Ok("banners") if self.debug_open_applied => self.debug_force_live(true),
+            _ => {}
         }
 
         // Os status chegam por eventos do AppEngine (multistream/recorder/vcam/controle externo/GPU);
@@ -2728,11 +2787,8 @@ impl eframe::App for PrismCastNativeApp {
             self.refresh_async_statuses();
         }
 
-        if let Some(ref t) = self.toast {
-            if Instant::now() >= t.expires_at {
-                self.toast = None;
-            }
-        }
+        let now = Instant::now();
+        self.toasts.retain(|t| now < t.expires_at);
 
         // Fundo volumétrico 3D (`egui-prismglass`) + espectro óptico do PrismCast
         let screen_rect = ctx.content_rect();
@@ -2780,6 +2836,9 @@ impl eframe::App for PrismCastNativeApp {
             }
         }
 
+        // Chat em janela própria (viewport separada; o egui a embute se não houver suporte)
+        panels::show_chat_window(self, &ctx);
+
         // Pré-voo (popover ancorado em Transmitir) e confirmação de encerramento
         panels::show_preflight(self, &ctx);
         panels::show_end_live_confirm(self, &ctx);
@@ -2797,12 +2856,12 @@ impl eframe::App for PrismCastNativeApp {
         panels::show_projectors(self, &ctx);
         panels::show_profile_windows(self, &ctx);
 
-        // Toast flutuante glassmorphism
-        if let Some(toast) = self.toast.clone() {
-            if let Some(action) = panels::show_toast_overlay(&ctx, &toast) {
-                self.toast = None;
-                self.perform_friendly_action(action);
+        // Toasts flutuantes empilhados (canto inferior direito, acima da barra de status)
+        if let Some((idx, action)) = panels::show_toast_overlay(&ctx, &self.toasts) {
+            if idx < self.toasts.len() {
+                self.toasts.remove(idx);
             }
+            self.perform_friendly_action(action);
         }
 
         // Mantém 60fps fluídos no palco e medidores VU vivos
@@ -2961,7 +3020,7 @@ pub fn sync_compositor_with_settings(engine: &AppEngine, settings: &AppSettings)
     }
 }
 
-fn load_app_icon() -> Option<egui::IconData> {
+pub(crate) fn load_app_icon() -> Option<egui::IconData> {
     let png_bytes = include_bytes!("../../build/128x128@2x.png");
     let img = image::load_from_memory(png_bytes).ok()?.to_rgba8();
     let (width, height) = img.dimensions();

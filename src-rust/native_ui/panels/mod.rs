@@ -42,6 +42,7 @@ pub(crate) use chrome::{
 };
 #[allow(unused_imports)]
 use docks::*;
+pub(crate) use inspector::show_chat_window;
 #[allow(unused_imports)]
 use inspector::*;
 pub(crate) use log_viewer::{show_log_viewer, LogViewerState};
