@@ -1814,24 +1814,31 @@ pub fn paint_theme_preview(painter: &Painter, rect: Rect, theme: &PrismTheme) {
 /// Tipo de superfície flutuante em vidro.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlassKind {
-    /// Menus, combos e popups sobre conteúdo vivo (raio menor, fade de entrada).
+    /// Popovers, combos e paleta sobre conteúdo vivo (raio 16, fade de entrada).
     Popup,
-    /// Janelas modais (raio maior, sem fade: o scrim já anima).
+    /// Menus e menus de contexto (raio 12, fade de entrada).
+    Menu,
+    /// Janelas modais (raio 16, sem fade: o scrim já anima).
     Modal,
 }
+
+/// Raio das camadas flutuantes (SPEC §1.4): popups, modais e toasts.
+pub const GLASS_RADIUS: f32 = 16.0;
+/// Raio dos menus e menus de contexto (SPEC §3.6).
+pub const MENU_RADIUS: f32 = 12.0;
 
 fn corner_u8(radius: f32) -> CornerRadius {
     CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8)
 }
 
-/// Tokens do vidro flutuante para um tipo de superfície.
+/// Tokens do vidro flutuante para um tipo de superfície: tinta `rgba(14,14,16,.92)`, borda 1 px
+/// `LINE_2`, sombra longa e sem especular (vêm de `floating_surface`).
 fn glass_tokens(theme: &PrismTheme, kind: GlassKind) -> GlassSurfaceTokens {
     let tokens = theme.surface(GlassElevation::Floating);
     match kind {
-        GlassKind::Popup => {
-            tokens.with_corner_radius(theme.radius.xl * theme.radius_scale.clamp(0.5, 1.4))
-        }
-        GlassKind::Modal => tokens,
+        GlassKind::Popup => tokens.with_corner_radius(GLASS_RADIUS),
+        GlassKind::Menu => tokens.with_corner_radius(MENU_RADIUS),
+        GlassKind::Modal => tokens.with_corner_radius(GLASS_RADIUS),
     }
 }
 
@@ -1839,6 +1846,9 @@ fn glass_tokens(theme: &PrismTheme, kind: GlassKind) -> GlassSurfaceTokens {
 /// na primeira aparição, então o início é marcado aqui: se o `id` não foi visto no quadro
 /// anterior, a animação recomeça. Pede repaint enquanto anima.
 fn glass_open_progress(ctx: &Context, id: egui::Id, secs: f32) -> f32 {
+    if crate::native_ui::motion::reduce_motion(ctx) {
+        return 1.0;
+    }
     let now = ctx.input(|i| i.time);
     let frame = ctx.cumulative_frame_nr();
     let (start, last) = ctx
@@ -1885,6 +1895,8 @@ pub fn glass_shapes_ui(
 }
 
 /// Desenha `add` dentro de uma moldura de vidro flutuante (fundo pintado atrás do conteúdo).
+/// Popups e menus abrem com escala 98→100% e opacidade (SPEC §3.6): a camada inteira é escalada
+/// em torno do centro do quadro, e o movimento some com "Reduzir movimento".
 pub fn glass_frame_show<R>(
     ui: &mut Ui,
     kind: GlassKind,
@@ -1894,7 +1906,7 @@ pub fn glass_frame_show<R>(
     let theme = ui.ctx().prism_theme();
     let tokens = glass_tokens(&theme, kind);
     let fade = match kind {
-        GlassKind::Popup => glass_open_progress(
+        GlassKind::Popup | GlassKind::Menu => glass_open_progress(
             ui.ctx(),
             ui.scope_id().with("prismcast_glass_fade"),
             crate::native_ui::motion::POPUP_FADE_SECS,
@@ -1904,46 +1916,40 @@ pub fn glass_frame_show<R>(
     if fade < 1.0 {
         ui.set_opacity(fade);
     }
+    let layer = ui.layer_id();
     let bg = ui.painter().add(Shape::Noop);
     let inner = egui::Frame::NONE.inner_margin(margin).show(ui, add);
-    let shapes = glass_shapes_ui(
-        ui,
-        inner.response.rect,
-        &tokens,
-        kind == GlassKind::Popup,
-        fade,
-    );
+    let rect = inner.response.rect;
+    let shapes = glass_shapes_ui(ui, rect, &tokens, kind != GlassKind::Modal, fade);
     ui.painter().set(bg, Shape::Vec(shapes));
+    if kind != GlassKind::Modal {
+        // Escala em torno do centro: p' = s·p + c·(1 − s). A transformação vale para a camada
+        // inteira no momento de pintar, então pode ser definida depois de desenhar o conteúdo.
+        let s = 0.98 + 0.02 * fade;
+        let c = rect.center().to_vec2();
+        let t = egui::emath::TSTransform::new(c * (1.0 - s), s);
+        ui.ctx().set_transform_layer(layer, t);
+    }
     inner
 }
 
-/// Estilo dos itens dentro de um popup de vidro: padding 8×6, hover/pressão na cor de destaque.
-fn glass_menu_item_style(ui: &mut Ui, theme: &PrismTheme) {
-    let accent = theme.palette.accent;
-    let radius = corner_u8(theme.radius.sm * theme.radius_scale.clamp(0.5, 1.4));
+/// Estilo dos itens dentro de um menu de vidro: padding 8×6 e espaçamento; os estados de hover
+/// usam `ink_3` (ver `menu_item`), então aqui só zera o contorno padrão do egui.
+fn glass_menu_item_style(ui: &mut Ui) {
     let spacing = ui.spacing_mut();
     spacing.button_padding = vec2(8.0, 6.0);
     spacing.item_spacing = vec2(8.0, 2.0);
     let w = &mut ui.visuals_mut().widgets;
-    for (state, alpha) in [
-        (&mut w.hovered, 40u8),
-        (&mut w.active, 70u8),
-        (&mut w.open, 40u8),
-    ] {
-        state.weak_bg_fill = with_alpha(accent, alpha);
-        state.bg_fill = with_alpha(accent, alpha);
+    for state in [&mut w.hovered, &mut w.active, &mut w.open] {
         state.bg_stroke = Stroke::NONE;
-        state.corner_radius = radius;
     }
-    w.inactive.corner_radius = radius;
 }
 
-/// Conteúdo de um popup de vidro: estilo dos itens + moldura de vidro.
-fn glass_popup_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let theme = ui.ctx().prism_theme();
-    glass_menu_item_style(ui, &theme);
+/// Conteúdo de um popup de vidro: estilo dos itens + moldura de vidro do tipo `kind`.
+fn glass_popup_body<R>(ui: &mut Ui, kind: GlassKind, add: impl FnOnce(&mut Ui) -> R) -> R {
+    glass_menu_item_style(ui);
     let margin = ui.style().spacing.menu_margin;
-    glass_frame_show(ui, GlassKind::Popup, margin, add).inner
+    glass_frame_show(ui, kind, margin, add).inner
 }
 
 /// Mostra um `egui::Popup` já configurado (âncora, alinhamento, `close_behavior`…) em vidro.
@@ -1953,7 +1959,17 @@ pub fn glass_popup_show<R>(
 ) -> Option<egui::InnerResponse<R>> {
     popup
         .frame(egui::Frame::NONE)
-        .show(|ui| glass_popup_body(ui, add))
+        .show(|ui| glass_popup_body(ui, GlassKind::Popup, add))
+}
+
+/// Mostra um menu (raio 12) de `egui::Popup` já configurado, em vidro.
+pub fn glass_menu_popup_show<R>(
+    popup: egui::Popup<'_>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    popup
+        .frame(egui::Frame::NONE)
+        .show(|ui| glass_popup_body(ui, GlassKind::Menu, add))
 }
 
 /// Equivalente em vidro de `egui::Popup::menu(&anchor).show(..)`: abre ao clicar em `anchor`.
@@ -1961,15 +1977,15 @@ pub fn show_glass_popup<R>(
     anchor: &Response,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> Option<egui::InnerResponse<R>> {
-    glass_popup_show(egui::Popup::menu(anchor), add)
+    glass_menu_popup_show(egui::Popup::menu(anchor), add)
 }
 
-/// Equivalente em vidro de `Response::context_menu`: abre no clique secundário.
+/// Equivalente em vidro de `Response::context_menu`: abre no clique secundário (raio 12).
 pub fn glass_context_menu<R>(
     anchor: &Response,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> Option<egui::InnerResponse<R>> {
-    glass_popup_show(egui::Popup::context_menu(anchor), add)
+    glass_menu_popup_show(egui::Popup::context_menu(anchor), add)
 }
 
 /// Equivalente em vidro de `ui.menu_button(label, ..)`, com ícone opcional no gatilho. Dentro de
@@ -2000,7 +2016,7 @@ pub fn glass_menu_button<R>(
             egui::UiStackInfo::new(egui::UiKind::Menu)
                 .with_tag_value(MenuConfig::MENU_CONFIG_TAG, config),
         );
-    let inner = glass_popup_show(popup, add_contents).map(|r| r.inner);
+    let inner = glass_menu_popup_show(popup, add_contents).map(|r| r.inner);
     egui::InnerResponse::new(inner, response)
 }
 
@@ -2060,31 +2076,28 @@ impl<'a> MenuItem<'a> {
     }
 }
 
-/// Desenha um item de menu com hover visível, padding 8×6 e anel de foco do teclado na cor de
-/// destaque. Devolve a `Response` (use `.clicked()`).
+/// Altura de um item de menu (SPEC §3.6).
+pub const MENU_ITEM_H: f32 = 30.0;
+
+/// Desenha um item de menu: altura 30, raio 7, ícone 14, atalho em mono `fg_4` à direita. Hover e
+/// foco usam `ink_3`; o item destrutivo fica em `SPEC_RED`. Devolve a `Response` (`.clicked()`).
 pub fn menu_item(ui: &mut Ui, item: MenuItem<'_>) -> Response {
-    let theme = ui.ctx().prism_theme();
+    let p = pal(ui);
     let enabled = item.enabled && ui.is_enabled();
-    let ink = if item.danger {
-        theme.palette.danger
-    } else {
-        theme.palette.text_primary
-    };
-    let label_g = ui.painter().layout_no_wrap(
-        item.label.to_owned(),
-        font(ui, 13.0, FontWeight::Regular),
-        ink,
-    );
+    let label_f = font(ui, 13.0, FontWeight::Regular);
+    let label_g = ui
+        .painter()
+        .layout_no_wrap(item.label.to_owned(), label_f, p.fg);
     let shortcut_g = item.shortcut.map(|s| {
         ui.painter().layout_no_wrap(
             s.to_owned(),
-            font(ui, 11.0, FontWeight::Regular),
-            theme.palette.text_muted,
+            num_font(ui, 11.0, FontWeight::Regular),
+            p.fg_4,
         )
     });
-    let pad = vec2(8.0, 6.0);
-    let icon_sz = 15.0;
-    let gap = 8.0;
+    let pad = vec2(10.0, 0.0);
+    let icon_sz = 14.0;
+    let gap = 10.0;
     let switch_size = vec2(26.0, 14.0);
     let trailing_w = match (item.switch, item.check) {
         (Some(_), _) => switch_size.x,
@@ -2101,13 +2114,12 @@ pub fn menu_item(ui: &mut Ui, item: MenuItem<'_>) -> Response {
     if trailing_w > 0.0 {
         w += gap + trailing_w;
     }
-    let h = (label_g.size().y + pad.y * 2.0).max(28.0);
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), sense);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w.max(120.0), MENU_ITEM_H), sense);
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, enabled, item.label.to_owned())
     });
@@ -2117,38 +2129,35 @@ pub fn menu_item(ui: &mut Ui, item: MenuItem<'_>) -> Response {
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let pressed = enabled && resp.is_pointer_button_down_on();
     let focused = enabled && resp.has_focus() && !resp.hovered();
-    let accent = theme.palette.accent;
-    let radius = corner_u8(theme.radius.sm * theme.radius_scale.clamp(0.5, 1.4));
+    let lit = enabled && (resp.hovered() || resp.is_pointer_button_down_on() || focused);
+    let radius = CornerRadius::same(7);
     let alpha_mul = if enabled { 1.0 } else { 0.4 };
     let cy = rect.center().y;
     let switch_t = item.switch.map(|on| {
         ui.ctx()
             .animate_bool_with_time(resp.id.with("menu_switch"), on, 0.12)
     });
+    let (ink, ic_color) = if item.danger {
+        (SPEC_RED, SPEC_RED)
+    } else if lit {
+        (p.fg, p.fg)
+    } else {
+        (p.fg_2, p.fg_3)
+    };
     let painter = ui.painter();
-    if pressed {
-        painter.rect_filled(rect, radius, with_alpha(accent, 70));
-    } else if enabled && (resp.hovered() || focused) {
-        painter.rect_filled(rect, radius, with_alpha(accent, 40));
-    }
-    if focused {
-        painter.rect_stroke(rect, radius, Stroke::new(1.5, accent), StrokeKind::Inside);
+    if lit {
+        painter.rect_filled(rect, radius, p.ink_3);
     }
     let mut x = rect.left() + pad.x;
     if let Some(ic) = item.icon {
         let ir = Rect::from_center_size(pos2(x + icon_sz * 0.5, cy), Vec2::splat(icon_sz));
-        let ic_color = if item.danger {
-            theme.palette.danger
-        } else {
-            theme.palette.text_secondary
-        };
         paint_icon(painter, ir, ic, ic_color.gamma_multiply(alpha_mul));
         x += icon_sz + gap;
     }
+    let label_h = label_g.size().y;
     painter.galley_with_override_text_color(
-        pos2(x, cy - label_g.size().y * 0.5),
+        pos2(x, cy - label_h * 0.5),
         label_g,
         ink.gamma_multiply(alpha_mul),
     );
@@ -2158,20 +2167,16 @@ pub fn menu_item(ui: &mut Ui, item: MenuItem<'_>) -> Response {
             pos2(right - switch_size.x, cy - switch_size.y * 0.5),
             switch_size,
         );
-        let col = mix(theme.neutrals.border_strong, accent, t).gamma_multiply(alpha_mul);
+        let col = mix(p.ink_4, p.fg, t).gamma_multiply(alpha_mul);
         painter.rect_filled(track, switch_size.y * 0.5, col);
         let knob_r = switch_size.y * 0.5 - 2.0;
         let kx = track.left() + switch_size.y * 0.5 + t * (switch_size.x - switch_size.y);
-        painter.circle_filled(
-            pos2(kx, cy),
-            knob_r,
-            Color32::WHITE.gamma_multiply(alpha_mul),
-        );
+        painter.circle_filled(pos2(kx, cy), knob_r, p.black.gamma_multiply(alpha_mul));
         right = track.left() - gap;
     } else if let Some(on) = item.check {
         if on {
             let cr = Rect::from_center_size(pos2(right - icon_sz * 0.5, cy), Vec2::splat(icon_sz));
-            paint_icon(painter, cr, Icon::Check, accent.gamma_multiply(alpha_mul));
+            paint_icon(painter, cr, Icon::Check, p.fg.gamma_multiply(alpha_mul));
         }
         right -= icon_sz + gap;
     }
@@ -2179,13 +2184,13 @@ pub fn menu_item(ui: &mut Ui, item: MenuItem<'_>) -> Response {
         painter.galley_with_override_text_color(
             pos2(right - g.size().x, cy - g.size().y * 0.5),
             g,
-            theme.palette.text_muted.gamma_multiply(alpha_mul),
+            p.fg_4.gamma_multiply(alpha_mul),
         );
     }
     resp
 }
 
-/// Divisor entre grupos de itens de um menu.
+/// Divisor entre grupos de itens de um menu: hairline com margem 5 px acima e 4 px abaixo.
 pub fn menu_separator(ui: &mut Ui) {
     let theme = ui.ctx().prism_theme();
     let w = if ui.is_sizing_pass() {
@@ -2193,10 +2198,10 @@ pub fn menu_separator(ui: &mut Ui) {
     } else {
         ui.available_width()
     };
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 9.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 10.0), Sense::hover());
     ui.painter().hline(
         rect.x_range(),
-        rect.center().y,
+        rect.top() + 5.0,
         Stroke::new(1.0, hairline_color(&theme)),
     );
 }

@@ -2599,6 +2599,7 @@ impl eframe::App for PrismCastNativeApp {
             Instant::now(),
         );
         self.sync_theme(&ctx);
+        motion::set_reduce_motion(&ctx, self.settings.ui_appearance.reduce_motion);
         self.fit_initial_window(&ctx);
         self.upload_live_previews(&ctx);
         self.tick_hotkey_holds(&ctx);

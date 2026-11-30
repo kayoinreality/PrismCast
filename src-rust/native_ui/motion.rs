@@ -6,8 +6,10 @@ use egui::{Context, Id, Pos2, Rect};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-/// Duração do fade de entrada dos popups (paleta, seletor de fontes).
-pub const POPUP_FADE_SECS: f32 = 0.18;
+/// Duração da abertura de popups e menus (escala 98→100% + opacidade).
+pub const POPUP_FADE_SECS: f32 = 0.16;
+/// Duração do fechamento de popups e menus (SPEC §3.6: fechar mais rápido que abrir).
+pub const POPUP_CLOSE_SECS: f32 = 0.10;
 /// Duração da transição de início/fim de live ou gravação.
 pub const TRANSITION_SECS: f32 = 0.6;
 /// Quantidade de amostras de bitrate guardadas por destino (sparkline).
@@ -21,10 +23,34 @@ pub fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// Id da memória de "Reduzir movimento", publicada a cada quadro por `set_reduce_motion`.
+fn reduce_motion_id() -> Id {
+    Id::NULL.with("prismcast_reduce_motion")
+}
+
+/// Publica a preferência "Reduzir movimento" para os componentes que animam sem receber `app`.
+pub fn set_reduce_motion(ctx: &Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(reduce_motion_id(), on));
+}
+
+/// `true` quando a animação deve ficar parada (preferência "Reduzir movimento").
+pub fn reduce_motion(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(reduce_motion_id()).unwrap_or(false))
+}
+
 /// Progresso 0..1 (com ease-out) de um popup que abre/fecha. Usa a memória de animação
-/// do egui, então precisa ser chamada todo frame, mesmo com o popup fechado.
+/// do egui, então precisa ser chamada todo frame, mesmo com o popup fechado. Abrir leva
+/// `POPUP_FADE_SECS`, fechar `POPUP_CLOSE_SECS`; com "Reduzir movimento" não há transição.
 pub fn fade_scale_in(ctx: &Context, id: Id, open: bool) -> f32 {
-    ease_out_cubic(ctx.animate_bool_with_time(id, open, POPUP_FADE_SECS))
+    if reduce_motion(ctx) {
+        return if open { 1.0 } else { 0.0 };
+    }
+    let secs = if open {
+        POPUP_FADE_SECS
+    } else {
+        POPUP_CLOSE_SECS
+    };
+    ease_out_cubic(ctx.animate_bool_with_time(id, open, secs))
 }
 
 /// Transição disparada por um evento (live iniciou/terminou, gravação iniciou/parou).
