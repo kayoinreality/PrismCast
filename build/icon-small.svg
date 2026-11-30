@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <clipPath id="sq"><rect x="2" y="2" width="96" height="96" rx="22"/></clipPath>
+  </defs>
+  <rect x="2" y="2" width="96" height="96" rx="22" fill="#0b0b0c"/>
+  <g clip-path="url(#sq)">
+  <path d="M0 60 36 46" stroke="#fff" stroke-width="6" stroke-linecap="round"/>
+  <polygon points="58,38 60,42 100,58 100,48" fill="#E5443B"/><polygon points="60,42 62,46 100,68 100,58" fill="#F5CF3A"/><polygon points="62,46 64,50 100,78 100,68" fill="#2E8BDB"/>
+  <path d="M50 20 76 66H24Z" fill="none" stroke="#fff" stroke-width="6.5" stroke-linejoin="round"/>
+  </g>
+</svg>
