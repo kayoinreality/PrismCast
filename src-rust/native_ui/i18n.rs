@@ -868,6 +868,12 @@ pub const EN: &[(&str, &str)] = &[
     ("Nenhum plugin com filtros de áudio ativo.", "No active plugin with audio filters."),
     ("Filtro indisponível (plugin desativado ou removido)", "Filter unavailable (plugin disabled or removed)"),
     ("Parâmetros", "Parameters"),
+    // Palco como protagonista (placeholder de captura)
+    ("Aguardando janela…", "Waiting for window…"),
+    ("Sem imagem da captura", "No image from capture"),
+    ("Verifique a conexão da fonte", "Check the source connection"),
+    ("Escolher outra janela", "Choose another window"),
+    ("Escolher outra tela", "Choose another screen"),
 ];
 
 #[cfg(test)]
