@@ -1055,6 +1055,13 @@ pub const EN: &[(&str, &str)] = &[
     ("Momentâneo", "Momentary"),
     ("Mom.", "Mom."),
     ("LUFS: unidade de loudness percebida (ITU-R BS.1770)", "LUFS: perceived loudness unit (ITU-R BS.1770)"),
+    // Barra superior responsiva (A5 + D1 + B2 + B6)
+    ("Menu", "Menu"),
+    (
+        "Editar, projetores, perfil, coleção de cenas e painéis",
+        "Edit, projectors, profile, scene collection and panels",
+    ),
+    ("Mais opções", "More options"),
 ];
 
 #[cfg(test)]
