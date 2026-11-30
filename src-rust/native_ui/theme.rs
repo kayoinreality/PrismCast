@@ -2964,6 +2964,396 @@ fn fit_galley(
     best
 }
 
+// ---- Fase 2c
+
+use egui::{Align, Align2, CursorIcon, Frame, Layout, Margin};
+
+/// Cabeçalho de página (SPEC §3.5): título 26/600, subtítulo `fg_3` 13 e ações à direita.
+pub fn page_title(ui: &mut Ui, title: &str, subtitle: &str, actions: impl FnOnce(&mut Ui)) {
+    let p = pal(ui);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.set_max_width(ui.available_width() * 0.66);
+            ui.label(text(ui, title, 26.0, FontWeight::Semibold, p.fg));
+            ui.label(text(ui, subtitle, 13.0, FontWeight::Regular, p.fg_3));
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            actions(ui);
+        });
+    });
+    ui.add_space(26.0);
+}
+
+/// Rótulo de grupo de lista (`fg_3` 11.5/500), acima do grupo.
+pub fn group_label(ui: &mut Ui, label: &str) {
+    let p = pal(ui);
+    ui.label(text(ui, label, 11.5, FontWeight::Medium, p.fg_3));
+    ui.add_space(8.0);
+}
+
+/// Construtor de linhas de um grupo de lista (ver [`list_group`]).
+pub struct ListGroup {
+    count: usize,
+    p: Palette,
+}
+
+/// Grupo de lista no estilo Ajustes do macOS: fundo `ink_1`, borda `line`, raio 12, rótulo acima.
+pub fn list_group(ui: &mut Ui, label: Option<&str>, add: impl FnOnce(&mut ListGroup, &mut Ui)) {
+    let p = pal(ui);
+    if let Some(label) = label {
+        group_label(ui, label);
+    }
+    Frame::NONE
+        .fill(p.ink_1)
+        .stroke(Stroke::new(1.0, p.line))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(16, 0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let mut group = ListGroup { count: 0, p };
+            add(&mut group, ui);
+        });
+    ui.add_space(22.0);
+}
+
+impl ListGroup {
+    fn separator(&mut self, ui: &mut Ui) {
+        if self.count > 0 {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter()
+                .hline(rect.x_range(), rect.top(), Stroke::new(1.0, self.p.line));
+        }
+        self.count += 1;
+    }
+
+    /// Linha de altura mínima 52: título 13.5/500 + descrição `fg_3` 12 à esquerda, controles à direita.
+    pub fn row(
+        &mut self,
+        ui: &mut Ui,
+        title: &str,
+        desc: Option<&str>,
+        controls: impl FnOnce(&mut Ui),
+    ) {
+        self.row_inner(ui, 0.0, |_ui| {}, title, desc, controls);
+    }
+
+    /// Como `row`, com um selo de 32 px à esquerda (`lead`).
+    pub fn row_lead(
+        &mut self,
+        ui: &mut Ui,
+        lead: impl FnOnce(&mut Ui),
+        title: &str,
+        desc: Option<&str>,
+        controls: impl FnOnce(&mut Ui),
+    ) {
+        self.row_inner(ui, 32.0, lead, title, desc, controls);
+    }
+
+    /// Divide a linha em duas áreas fixas: os controles ocupam a faixa da direita (260 px), e o
+    /// selo e o texto ocupam o resto, com altura cheia para centralizar na vertical.
+    fn row_inner(
+        &mut self,
+        ui: &mut Ui,
+        lead_w: f32,
+        lead: impl FnOnce(&mut Ui),
+        title: &str,
+        desc: Option<&str>,
+        controls: impl FnOnce(&mut Ui),
+    ) {
+        const CONTROLS_W: f32 = 260.0;
+        self.separator(ui);
+        let p = self.p;
+        let width = ui.available_width();
+        let (row, _) = ui.allocate_exact_size(vec2(width, 52.0), Sense::hover());
+        let split = (row.right() - CONTROLS_W).max(row.left() + 160.0);
+        let left_rect = Rect::from_min_max(row.min, pos2(split, row.bottom()));
+        let right_rect = Rect::from_min_max(pos2(split, row.top()), row.max);
+
+        let mut right = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(right_rect)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        right.spacing_mut().item_spacing.x = 10.0;
+        controls(&mut right);
+
+        let mut left = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(left_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        left.spacing_mut().item_spacing.x = 12.0;
+        if lead_w > 0.0 {
+            left.allocate_ui_with_layout(
+                vec2(lead_w, 52.0),
+                Layout::left_to_right(Align::Center),
+                lead,
+            );
+        }
+        left.with_layout(Layout::top_down(Align::LEFT), |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.set_max_width(ui.available_width());
+            // Centraliza o bloco de texto na altura da linha (52 px).
+            let block_h: f32 = if desc.is_some() { 34.0 } else { 18.0 };
+            ui.add_space(((52.0 - block_h) * 0.5).max(0.0));
+            ui.add(egui::Label::new(text(ui, title, 13.5, FontWeight::Medium, p.fg)).truncate());
+            if let Some(desc) = desc {
+                ui.add(
+                    egui::Label::new(text(ui, desc, 12.0, FontWeight::Regular, p.fg_3)).truncate(),
+                );
+            }
+        });
+    }
+
+    /// Bloco de largura total dentro do grupo (sliders, cartões, listas aninhadas).
+    pub fn block(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+        self.separator(ui);
+        ui.add_space(12.0);
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.0;
+            add(ui);
+        });
+        ui.add_space(12.0);
+    }
+}
+
+/// Toggle no estilo novo (SPEC §2): 30×18, desligado `ink_4` com bola `fg_2`, ligado `fg` com bola preta.
+pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
+    let p = pal(ui);
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(30.0, 18.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.15);
+        let track = if *on { p.fg } else { p.ink_4 };
+        ui.painter().rect_filled(rect, CornerRadius::same(9), track);
+        let knob = if *on { p.black } else { p.fg_2 };
+        ui.painter().circle_filled(
+            pos2(rect.left() + 9.0 + 12.0 * t, rect.center().y),
+            7.0,
+            knob,
+        );
+    }
+    resp
+}
+
+/// Segmentado (SPEC §2): fundo `ink_1`, borda `line`, altura 26; ativo `ink_4` + `fg`, inativo `fg_3`.
+/// A resposta tem `changed()` quando a seleção muda.
+pub fn segmented_choice(ui: &mut Ui, selected: &mut usize, labels: &[&str]) -> Response {
+    let p = pal(ui);
+    let font = font(ui, 12.0, FontWeight::Medium);
+    let widths: Vec<f32> = labels
+        .iter()
+        .map(|l| {
+            ui.painter()
+                .layout_no_wrap((*l).to_owned(), font.clone(), p.fg)
+                .size()
+                .x
+                + 24.0
+        })
+        .collect();
+    let total: f32 = widths.iter().sum::<f32>() + 4.0;
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(total, 26.0), Sense::hover());
+    let base = ui.next_auto_id();
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(8), p.ink_1);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0, p.line),
+            StrokeKind::Inside,
+        );
+    }
+    let mut x = rect.left() + 2.0;
+    for (i, label) in labels.iter().enumerate() {
+        let w = widths[i];
+        let seg = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(w, rect.height() - 4.0));
+        let r = ui.interact(seg, base.with(i), Sense::click());
+        if r.clicked() && *selected != i {
+            *selected = i;
+            resp.mark_changed();
+        }
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let on = *selected == i;
+        if ui.is_rect_visible(seg) {
+            if on {
+                ui.painter()
+                    .rect_filled(seg, CornerRadius::same(6), p.ink_4);
+            }
+            let col = if on {
+                p.fg
+            } else if r.hovered() {
+                p.fg_2
+            } else {
+                p.fg_3
+            };
+            ui.painter().text(
+                seg.center(),
+                Align2::CENTER_CENTER,
+                *label,
+                font.clone(),
+                col,
+            );
+        }
+        x += w;
+    }
+    resp
+}
+
+/// Cartão de escolha com miniatura 16:10 (tema, primeiro uso). Selecionado: contorno 2 px `fg`.
+pub fn choice_card(
+    ui: &mut Ui,
+    label: &str,
+    selected: bool,
+    width: f32,
+    paint: impl FnOnce(&Painter, Rect),
+) -> Response {
+    let p = pal(ui);
+    let h = width * 10.0 / 16.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, h + 30.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        let thumb = Rect::from_min_size(rect.min, vec2(width, h));
+        paint(ui.painter(), thumb);
+        let stroke = if selected {
+            Stroke::new(2.0, p.fg)
+        } else {
+            Stroke::new(1.0, p.line_2)
+        };
+        ui.painter()
+            .rect_stroke(thumb, CornerRadius::same(9), stroke, StrokeKind::Inside);
+        let label_font = font(ui, 12.5, FontWeight::Medium);
+        ui.painter().text(
+            pos2(rect.left() + 2.0, thumb.bottom() + 14.0),
+            Align2::LEFT_CENTER,
+            label,
+            label_font,
+            if selected { p.fg } else { p.fg_2 },
+        );
+    }
+    resp
+}
+
+/// Selo de plataforma (SPEC §3.5): quadrado 32 px `ink_3`, letra e ponto de 9 px da cor da marca.
+pub fn platform_badge(ui: &mut Ui, letter: &str, dot: Option<Color32>, muted: bool) {
+    let p = pal(ui);
+    let letter_font = font(ui, 12.0, FontWeight::Semibold);
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(9), p.ink_3);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(9),
+        Stroke::new(1.0, p.line),
+        StrokeKind::Inside,
+    );
+    let col = if muted { p.fg_3 } else { p.fg };
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        letter,
+        letter_font,
+        col,
+    );
+    if let Some(c) = dot {
+        let center = pos2(rect.right() - 1.0, rect.bottom() - 1.0);
+        painter.circle_filled(center, 4.5, c);
+        painter.circle_stroke(center, 4.5, Stroke::new(1.5, p.ink_1));
+    }
+}
+
+/// Pinta só os primeiros `stops` tons do espectro (2..=6), da esquerda para a direita, em `rect`.
+/// Usado no progresso do primeiro uso: o trecho aceso cresce passo a passo.
+pub fn paint_spectrum_span(painter: &Painter, rect: Rect, stops: usize) {
+    let n = stops.clamp(2, SPECTRUM.len());
+    let mut mesh = Mesh::default();
+    for (i, col) in SPECTRUM.iter().enumerate().take(n) {
+        let f = i as f32 / (n - 1) as f32;
+        let x = rect.left() + rect.width() * f;
+        mesh.colored_vertex(pos2(x, rect.top()), *col);
+        mesh.colored_vertex(pos2(x, rect.bottom()), *col);
+        if i > 0 {
+            let b = mesh.vertices.len() as u32;
+            mesh.add_triangle(b - 4, b - 3, b - 2);
+            mesh.add_triangle(b - 3, b - 1, b - 2);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Item de navegação de Ajustes (coluna de categorias): 30 px, ícone 15 e rótulo 13.
+/// Ativo: fundo `ink_3`, texto e ícone `fg`.
+pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
+    let p = pal(ui);
+    let label_font = font(ui, 13.0, FontWeight::Medium);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        if active {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(8), p.ink_3);
+        } else if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(8), p.ink_1);
+        }
+        let icon_col = if active { p.fg } else { p.fg_3 };
+        paint_icon(
+            ui.painter(),
+            Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), Vec2::splat(15.0)),
+            icon,
+            icon_col,
+        );
+        ui.painter().text(
+            pos2(rect.left() + 34.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            label_font,
+            if active { p.fg } else { p.fg_2 },
+        );
+    }
+    resp
+}
+
+/// Campo de busca de altura 28 (fundo `ink_1`, borda `line`, lupa à esquerda).
+pub fn search_field(ui: &mut Ui, value: &mut String, hint: &str) {
+    let p = pal(ui);
+    Frame::NONE
+        .fill(p.ink_1)
+        .stroke(Stroke::new(1.0, p.line))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 0))
+        .show(ui, |ui| {
+            ui.set_height(28.0);
+            ui.set_width(ui.available_width());
+            ui.horizontal_centered(|ui| {
+                icon(ui, Icon::Search, 13.0, p.fg_3);
+                ui.add(
+                    egui::TextEdit::singleline(value)
+                        .frame(Frame::NONE)
+                        .hint_text(hint)
+                        .desired_width(f32::INFINITY)
+                        .text_color(p.fg),
+                );
+            });
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
