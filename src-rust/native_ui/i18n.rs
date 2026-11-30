@@ -1206,6 +1206,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Atraso", "Delay"),
     ("Replay instantâneo", "Instant replay"),
     ("Formato", "Format"),
+    // Fase 3
+    ("mais opções", "more options"),
 ];
 
 #[cfg(test)]
