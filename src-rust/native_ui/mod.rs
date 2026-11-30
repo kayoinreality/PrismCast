@@ -189,6 +189,8 @@ pub struct PrismCastNativeApp {
     pub capture_statuses: HashMap<String, CaptureStatus>,
     pub chat_messages: Vec<MultiChatMessage>,
     pub chat_input: String,
+    /// Chat em janela própria pedido pelo usuário (a janela em si chega na fase 3).
+    pub chat_detached: bool,
     pub twitch_caps: TwitchCapabilities,
     pub twitch_login: TwitchLoginState,
     pub loaded_kit: Option<KitInfo>,
@@ -400,6 +402,7 @@ impl PrismCastNativeApp {
             capture_statuses: HashMap::new(),
             chat_messages: Vec::new(),
             chat_input: String::new(),
+            chat_detached: false,
             twitch_caps: TwitchCapabilities::default(),
             twitch_login: TwitchLoginState::Idle,
             loaded_kit: None,
