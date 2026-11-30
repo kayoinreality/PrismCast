@@ -1064,6 +1064,12 @@ pub const EN: &[(&str, &str)] = &[
     ("Mais opções", "More options"),
     // Resoluções: janela inicial, barra lateral automática e escala da interface
     ("Escala da interface", "Interface scale"),
+    // Palco como protagonista (placeholder de captura)
+    ("Aguardando janela…", "Waiting for window…"),
+    ("Sem imagem da captura", "No image from capture"),
+    ("Verifique a conexão da fonte", "Check the source connection"),
+    ("Escolher outra janela", "Choose another window"),
+    ("Escolher outra tela", "Choose another screen"),
 ];
 
 #[cfg(test)]

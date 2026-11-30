@@ -37,6 +37,11 @@ pub enum CornerHandle {
 const ROTATE_HANDLE_OFFSET: f32 = 26.0;
 /// Passo de snap da rotação com Shift (graus).
 const ROTATE_SNAP_DEG: f32 = 15.0;
+/// Respiro extra (px) acima do palco: a alça de rotação (offset 26 + raio 6) e o selo
+/// do nome do item cabem dentro do viewport sem encostar no cabeçalho.
+const STAGE_TOP_RESERVE: f32 = 22.0;
+/// Segundos sem frames até a captura em "conectando" ser tratada como falha.
+const CAPTURE_STALL_SECS: f64 = 8.0;
 
 #[derive(Debug, Clone)]
 enum DragOp {
@@ -248,6 +253,179 @@ fn fit_aspect_rect(container: Rect, aspect: f32) -> Rect {
     Rect::from_center_size(container.center(), Vec2::new(w, h))
 }
 
+/// Grade de safe-area no palco vazio: linhas de terços e margens de título (90%) e ação (93%).
+fn paint_safe_area_grid(painter: &egui::Painter, stage: Rect) {
+    let thirds = Stroke::new(1.0, Color32::from_white_alpha(12));
+    for k in [1.0_f32 / 3.0, 2.0 / 3.0] {
+        let x = stage.left() + stage.width() * k;
+        let y = stage.top() + stage.height() * k;
+        painter.line_segment(
+            [Pos2::new(x, stage.top()), Pos2::new(x, stage.bottom())],
+            thirds,
+        );
+        painter.line_segment(
+            [Pos2::new(stage.left(), y), Pos2::new(stage.right(), y)],
+            thirds,
+        );
+    }
+    // (inset da margem, traço, vão, opacidade): título mais visível que ação.
+    for (inset, dash, gap, alpha) in [(0.05_f32, 5.0_f32, 4.0_f32, 26_u8), (0.035, 2.0, 4.0, 16)] {
+        let r = stage.shrink2(Vec2::new(stage.width() * inset, stage.height() * inset));
+        let pts = [
+            r.left_top(),
+            r.right_top(),
+            r.right_bottom(),
+            r.left_bottom(),
+            r.left_top(),
+        ];
+        painter.extend(egui::Shape::dashed_line(
+            &pts,
+            Stroke::new(1.0, Color32::from_white_alpha(alpha)),
+            dash,
+            gap,
+        ));
+    }
+}
+
+/// Placeholder de uma captura sem imagem: spinner + texto; com falha (ou sem frames há mais de
+/// `CAPTURE_STALL_SECS`) mostra a orientação e, em tela/janela, a ação de escolher outra fonte.
+#[allow(clippy::too_many_arguments)]
+fn show_capture_placeholder(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    rect: Rect,
+    item: &SceneItem,
+    failed: bool,
+    editable: bool,
+    actions: &mut Vec<StageAction>,
+) {
+    use crate::native_ui::i18n::tr;
+    let can_pick = matches!(
+        item.source_type,
+        SourceType::ScreenCapture | SourceType::WindowCapture
+    );
+    let title = if failed {
+        tr("Sem imagem da captura")
+    } else if item.source_type == SourceType::WindowCapture {
+        tr("Aguardando janela…")
+    } else {
+        tr("Conectando captura…")
+    };
+    let hint = if failed && !can_pick {
+        Some(tr("Verifique a conexão da fonte"))
+    } else {
+        None
+    };
+    let btn_label = if item.source_type == SourceType::ScreenCapture {
+        tr("Escolher outra tela")
+    } else {
+        tr("Escolher outra janela")
+    };
+
+    let wide = rect.width() >= 120.0;
+    let spinner_d = 18.0;
+    let show_title = wide && rect.height() >= 56.0;
+    let show_btn =
+        editable && failed && can_pick && rect.width() >= 150.0 && rect.height() >= 110.0;
+    let font = theme::font(ui, 12.5, egui_prismglass::FontWeight::Medium);
+    let galley = painter.layout(
+        title.to_owned(),
+        font,
+        Color32::from_white_alpha(205),
+        (rect.width() - 16.0).max(40.0),
+    );
+    let hint_galley = hint.filter(|_| show_title).map(|h| {
+        painter.layout(
+            h.to_owned(),
+            theme::font(ui, 11.0, egui_prismglass::FontWeight::Regular),
+            Color32::from_white_alpha(125),
+            (rect.width() - 16.0).max(40.0),
+        )
+    });
+
+    let btn_size = Vec2::new(168.0_f32.min(rect.width() - 16.0), 28.0);
+    let mut total = spinner_d;
+    if show_title {
+        total += 8.0 + galley.size().y;
+    }
+    if let Some(h) = &hint_galley {
+        total += 3.0 + h.size().y;
+    }
+    if show_btn {
+        total += 12.0 + btn_size.y;
+    }
+    let mut y = rect.center().y - total * 0.5;
+    let cx = rect.center().x;
+
+    // Spinner no carregamento; marca "!" quando falhou.
+    let icon_rect =
+        Rect::from_center_size(Pos2::new(cx, y + spinner_d * 0.5), Vec2::splat(spinner_d));
+    if failed {
+        painter.circle_stroke(
+            icon_rect.center(),
+            spinner_d * 0.5 - 1.0,
+            Stroke::new(1.4, Color32::from_white_alpha(120)),
+        );
+        painter.text(
+            icon_rect.center(),
+            Align2::CENTER_CENTER,
+            "!",
+            theme::font(ui, 12.0, egui_prismglass::FontWeight::Semibold),
+            Color32::from_white_alpha(160),
+        );
+    } else {
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(icon_rect)
+                .id_salt((&salt, "spinner")),
+        );
+        child.put(
+            icon_rect,
+            egui::Spinner::new()
+                .size(spinner_d)
+                .color(Color32::from_white_alpha(170)),
+        );
+    }
+    y += spinner_d;
+    if show_title {
+        y += 8.0;
+        let h = galley.size().y;
+        painter.galley(
+            Pos2::new(cx - galley.size().x * 0.5, y),
+            galley,
+            Color32::WHITE,
+        );
+        y += h;
+    }
+    if let Some(hg) = hint_galley {
+        y += 3.0;
+        let h = hg.size().y;
+        painter.galley(Pos2::new(cx - hg.size().x * 0.5, y), hg, Color32::WHITE);
+        y += h;
+    }
+    if show_btn {
+        y += 12.0;
+        let btn_rect = Rect::from_min_size(Pos2::new(cx - btn_size.x * 0.5, y), btn_size);
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(btn_rect)
+                .id_salt((&salt, "pick")),
+        );
+        if child
+            .put(
+                btn_rect,
+                GlassButton::secondary(btn_label)
+                    .pill(true)
+                    .min_size(btn_size),
+            )
+            .clicked()
+        {
+            actions.push(StageAction::OpenPickerForItem(item.id.clone()));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_stage_viewport(
     ui: &mut Ui,
@@ -274,7 +452,12 @@ pub fn show_stage_viewport(
     } else {
         horizontal_aspect.max(0.1)
     };
-    let stage_rect = fit_aspect_rect(avail.shrink2(Vec2::new(10.0, 10.0)), aspect);
+    // Reserva `STAGE_TOP_RESERVE` acima do palco (alça de rotação e selo do item).
+    let content_area = Rect::from_min_max(
+        Pos2::new(avail.left() + 10.0, avail.top() + 10.0 + STAGE_TOP_RESERVE),
+        Pos2::new(avail.right() - 10.0, avail.bottom() - 10.0),
+    );
+    let stage_rect = fit_aspect_rect(content_area, aspect);
 
     let resp = ui.allocate_rect(
         avail,
@@ -378,6 +561,118 @@ pub fn show_stage_viewport(
         }
     });
 
+    // Fontes de captura ainda sem imagem: placeholder em vez de preto puro.
+    let now = ui.input(|i| i.time);
+    let mut pending: Vec<(&SceneItem, bool)> = Vec::new();
+    for it in &visible_items {
+        if !matches!(
+            it.source_type,
+            SourceType::ScreenCapture
+                | SourceType::WindowCapture
+                | SourceType::CameraInput
+                | SourceType::NdiSource
+        ) {
+            continue;
+        }
+        let Some(key) = capture_key_for_item(it) else {
+            continue;
+        };
+        let since_id = egui::Id::NULL.with(("stage_capture_since", &it.id, &key));
+        // Só o palco editável vê a cena de edição, cujos status o app mantém; nos demais
+        // a ausência de status é desconhecida e não vira placeholder.
+        let status = match capture_statuses.get(&key).copied() {
+            Some(st) => Some(st),
+            None if editable => Some(CaptureStatus::Loading),
+            None => None,
+        };
+        let failed = match status {
+            Some(CaptureStatus::Ok) | None => {
+                ui.ctx().data_mut(|d| d.remove::<f64>(since_id));
+                continue;
+            }
+            Some(CaptureStatus::Missing) | Some(CaptureStatus::Error) => true,
+            Some(CaptureStatus::Loading) => {
+                let since = ui
+                    .ctx()
+                    .data_mut(|d| *d.get_temp_mut_or_insert_with::<f64>(since_id, || now));
+                now - since > CAPTURE_STALL_SECS
+            }
+        };
+        pending.push((it, failed));
+    }
+    // Sem conteúdo "de verdade": cena vazia ou só capturas ainda sem imagem.
+    let no_content = visible_items.iter().all(|it| {
+        matches!(
+            it.source_type,
+            SourceType::ScreenCapture
+                | SourceType::WindowCapture
+                | SourceType::CameraInput
+                | SourceType::NdiSource
+        ) && capture_key_for_item(it)
+            .and_then(|k| capture_statuses.get(&k))
+            .copied()
+            != Some(CaptureStatus::Ok)
+    });
+    // Todas as fontes sem imagem: um único placeholder cobre o palco; senão, um por fonte.
+    let aggregate = !pending.is_empty() && pending.len() == visible_items.len();
+    let ph_fill = Color32::from_rgb(0x1b, 0x1d, 0x23);
+    let ph_clip = painter.with_clip_rect(stage_rect);
+    if aggregate {
+        ph_clip.rect_filled(stage_rect, well_cr, ph_fill);
+    }
+
+    // Grade sutil de safe-area (só edição e só sem conteúdo): terços + margens 90% / 93%.
+    if editable && no_content {
+        paint_safe_area_grid(&ph_clip, stage_rect);
+    }
+
+    if aggregate {
+        let failed = pending.iter().any(|(_, f)| *f);
+        let first = pending
+            .iter()
+            .find(|(_, f)| *f)
+            .map_or(pending[0].0, |(it, _)| *it);
+        show_capture_placeholder(
+            ui,
+            &ph_clip,
+            (id_salt, "ph_stage"),
+            stage_rect,
+            first,
+            failed,
+            editable,
+            actions,
+        );
+    } else {
+        for (idx, (it, failed)) in pending.iter().enumerate() {
+            let tf = tf_of(it, vertical);
+            let r = item_rect_in_stage(stage_rect, tf);
+            let deg = rotation_of(tf);
+            let pts: Vec<Pos2> = [
+                r.left_top(),
+                r.right_top(),
+                r.right_bottom(),
+                r.left_bottom(),
+            ]
+            .into_iter()
+            .map(|p| rotate_about(r.center(), p, deg))
+            .collect();
+            ph_clip.add(egui::Shape::convex_polygon(pts, ph_fill, Stroke::NONE));
+            let vis = r.intersect(stage_rect);
+            if vis.is_positive() {
+                show_capture_placeholder(
+                    ui,
+                    &ph_clip,
+                    (id_salt, "ph_item", idx),
+                    vis,
+                    it,
+                    *failed,
+                    editable,
+                    actions,
+                );
+            }
+        }
+    }
+
     // Só exibe prompt vazio se a CENA INTEIRA não tiver nenhuma fonte visual ativa
     if editable && !has_any_visual_source && visible_items.is_empty() {
         let card_w = (stage_rect.width() - 32.0).clamp(240.0, 350.0);
@@ -445,7 +740,19 @@ pub fn show_stage_viewport(
         } else {
             badge_accent
         };
-        theme::paint_viewport_tag(&painter, ui, anchor, label_badge, badge_dot);
+        // Selo discreto: some um pouco quando o mouse está sobre o palco.
+        let over_stage = resp.hovered()
+            && ui
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|p| stage_rect.contains(p));
+        let opacity = ui.ctx().animate_value_with_time(
+            egui::Id::NULL.with((id_salt, "badge_opacity")),
+            if over_stage { 0.3 } else { 1.0 },
+            0.12,
+        );
+        let mut badge_painter = painter.clone();
+        badge_painter.multiply_opacity(opacity);
+        theme::paint_viewport_tag(&badge_painter, ui, anchor, label_badge, badge_dot);
     }
 
     if !editable {
@@ -1199,20 +1506,51 @@ pub fn show_stage_viewport(
             let tag_font = theme::font(ui, 11.0, egui_prismglass::FontWeight::Medium);
             let tag_galley = painter.layout_no_wrap(tag.clone(), tag_font.clone(), Color32::WHITE);
             let tag_w = (tag_galley.size().x + 16.0).clamp(56.0, 260.0);
-            let tag_y = if r.top() - 24.0 > stage_rect.top() {
-                r.top() - 24.0
+            let handle_visible = !is_locked(sel_item) && !multi;
+            // Fora do retângulo, acima e ancorado à borda, quando há espaço no viewport e o selo
+            // não bate na haste de rotação; senão dentro, com fundo translúcido.
+            let tilted = deg > 1.0 && deg < 359.0;
+            let tag_x = (r.left() + 3.0)
+                .min(stage_rect.right() - tag_w - 2.0)
+                .max(stage_rect.left() + 2.0);
+            let outside = !tilted
+                && r.top() - 24.0 >= avail.top() + 2.0
+                && !(handle_visible && tag_x + tag_w > r.center().x - 10.0);
+            let (tag_rect, tag_fill, tag_stroke, tag_text) = if outside {
+                (
+                    Rect::from_min_size(Pos2::new(tag_x, r.top() - 24.0), Vec2::new(tag_w, 20.0)),
+                    border_col,
+                    Stroke::NONE,
+                    on_border,
+                )
             } else {
-                r.top() + 5.0
+                let pos = if tilted {
+                    r.center() - Vec2::new(tag_w * 0.5, 10.0)
+                } else {
+                    Pos2::new(tag_x, r.top() + 5.0)
+                };
+                (
+                    Rect::from_min_size(pos, Vec2::new(tag_w, 20.0)),
+                    Color32::from_black_alpha(165),
+                    Stroke::new(1.0, border_col),
+                    Color32::WHITE,
+                )
             };
-            let tag_rect =
-                Rect::from_min_size(Pos2::new(r.left() + 3.0, tag_y), Vec2::new(tag_w, 20.0));
-            painter.rect_filled(tag_rect, CornerRadius::same(6), border_col);
+            painter.rect_filled(tag_rect, CornerRadius::same(6), tag_fill);
+            if tag_stroke != Stroke::NONE {
+                painter.rect_stroke(
+                    tag_rect,
+                    CornerRadius::same(6),
+                    tag_stroke,
+                    StrokeKind::Inside,
+                );
+            }
             painter.text(
                 tag_rect.center(),
                 Align2::CENTER_CENTER,
                 tag,
                 tag_font,
-                on_border,
+                tag_text,
             );
 
             if !is_locked(sel_item) && !multi {

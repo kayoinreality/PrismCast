@@ -500,28 +500,44 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 app.apply_stage_actions(stage_actions);
             }
 
-            // Dicas de atalho em capas de tecla
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let muted = prism.palette.text_muted;
-                let hint = |ui: &mut Ui, s: &str| {
-                    ui.label(theme::text(ui, s, 11.0, FontWeight::Regular, muted));
-                };
-                let avail = ui.available_width();
-                let start = ((avail - 600.0) * 0.5).max(0.0);
-                ui.add_space(start);
-                hint(ui, tr("Arraste para mover ·"));
-                theme::kbd(ui, "Shift");
-                hint(ui, tr("solta proporção ·"));
-                theme::kbd(ui, "Alt");
-                hint(ui, tr("recorta ·"));
-                theme::kbd(ui, "←↑↓→");
-                hint(ui, tr("ajuste fino ·"));
-                theme::kbd(ui, "Del");
-                hint(ui, tr("remove ·"));
-                theme::kbd(ui, "Ctrl Z");
-                hint(ui, tr("desfaz"));
+            // Dicas de atalho em capas de tecla: só com item selecionado e nas 3 primeiras
+            // sessões de uso (contador persistido na memória do egui, contado uma vez por execução).
+            let hint_sessions = ctx.data_mut(|d| {
+                let counted_id = Id::NULL.with("studio_hint_counted");
+                if d.get_temp::<bool>(counted_id).unwrap_or(false) {
+                    *d.get_persisted_mut_or_default::<u32>(Id::NULL.with("studio_hint_sessions"))
+                } else {
+                    d.insert_temp(counted_id, true);
+                    let n = d
+                        .get_persisted_mut_or_default::<u32>(Id::NULL.with("studio_hint_sessions"));
+                    *n = n.saturating_add(1);
+                    *n
+                }
             });
+            if selected_id.is_some() && hint_sessions <= 3 {
+                ui.horizontal_centered(|ui| {
+                    ui.set_opacity(0.6);
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let muted = prism.palette.text_muted;
+                    let hint = |ui: &mut Ui, s: &str| {
+                        ui.label(theme::text(ui, s, 11.0, FontWeight::Regular, muted));
+                    };
+                    let avail = ui.available_width();
+                    let start = ((avail - 600.0) * 0.5).max(0.0);
+                    ui.add_space(start);
+                    hint(ui, tr("Arraste para mover ·"));
+                    theme::kbd(ui, "Shift");
+                    hint(ui, tr("solta proporção ·"));
+                    theme::kbd(ui, "Alt");
+                    hint(ui, tr("recorta ·"));
+                    theme::kbd(ui, "←↑↓→");
+                    hint(ui, tr("ajuste fino ·"));
+                    theme::kbd(ui, "Del");
+                    hint(ui, tr("remove ·"));
+                    theme::kbd(ui, "Ctrl Z");
+                    hint(ui, tr("desfaz"));
+                });
+            }
         });
 
     // Arraste de dock: destaca as áreas válidas e encaixa o dock ao soltar a alça.
