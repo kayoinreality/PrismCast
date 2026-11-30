@@ -1046,6 +1046,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Mídia", "Media"),
     ("Tela principal", "Main screen"),
     ("arraste para mudar a camada", "drag to change the layer"),
+    // D3 — linhas de Fontes e Cenas
+    ("Status da captura", "Capture status"),
 ];
 
 #[cfg(test)]
