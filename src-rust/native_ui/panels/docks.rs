@@ -355,21 +355,23 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 }
                 // O nome completo vai no tooltip (a linha trunca com reticências).
                 resp.on_hover_text(
-                    format!("{}\n", scene.name) + (if idx < 9 {
-                        crate::native_ui::i18n::pick(
-                            format!(
+                    format!("{}\n", scene.name)
+                        + (if idx < 9 {
+                            crate::native_ui::i18n::pick(
+                                format!(
                                 "Clique ou tecle {} para selecionar · duplo clique para renomear",
                                 idx + 1
                             ),
-                            format!(
-                                "Click or press {} to select · double-click to rename",
-                                idx + 1
-                            ),
-                        )
-                    } else {
-                        tr("Clique para selecionar · duplo clique para renomear").to_string()
-                    })
-                    .as_str() + tr(" · arraste para reordenar"),
+                                format!(
+                                    "Click or press {} to select · double-click to rename",
+                                    idx + 1
+                                ),
+                            )
+                        } else {
+                            tr("Clique para selecionar · duplo clique para renomear").to_string()
+                        })
+                        .as_str()
+                        + tr(" · arraste para reordenar"),
                 );
             }
             scene_move = reorder.finish(ui, &mut app.reorder_drag, "scenes");

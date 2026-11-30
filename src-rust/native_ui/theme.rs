@@ -191,7 +191,7 @@ pub fn accent_swatch(accent: UiAccent) -> Color32 {
 
 /// Distância angular máxima (em graus de matiz) entre o destaque e o vermelho TALLY para que o
 /// destaque seja considerado "parecido com o tally".
-const TALLY_HUE_WINDOW_DEG: f32 = 12.0;
+const TALLY_HUE_WINDOW_DEG: f32 = 25.0;
 /// Saturação HSV mínima para o destaque contar como "vivo" (cinzas/grafites nunca são tally-like).
 const TALLY_MIN_SATURATION: f32 = 0.5;
 
@@ -201,8 +201,9 @@ fn hue_sat(c: Color32) -> (f32, f32) {
     (hsva.h * 360.0, hsva.s)
 }
 
-/// `true` quando o destaque do tema é um vermelho vivo, a menos de ~12° de matiz do vermelho
-/// TALLY (`#D63626`) — caso do Ruby. Laranjas (Amber) ficam fora: não se confundem com "no ar".
+/// `true` quando o destaque do tema é um vermelho vivo, a menos de ~25° de matiz do vermelho
+/// TALLY (`#D63626`) — caso do Ruby e do Amber dos presets Prism (`#C2410C`, laranja-avermelhado
+/// a ~12° do tally, que no palco também se confunde com "no ar").
 ///
 /// Nesses casos o destaque não pode colorir seleções: o operador leria "no ar".
 pub fn accent_is_tally_like(accent: Color32) -> bool {
@@ -2309,13 +2310,8 @@ mod tests {
             let (c, accent) = sel(preset, UiAccent::Ruby);
             assert_ne!(c, accent, "{preset:?}");
             assert!(!accent_is_tally_like(c), "{preset:?}");
-            // Magenta (~322°), Amber (laranja), Signal (teal) e Cobalt (azul) mantêm o destaque.
-            for a in [
-                UiAccent::Magenta,
-                UiAccent::Amber,
-                UiAccent::Signal,
-                UiAccent::Cobalt,
-            ] {
+            // Magenta (~322°), Signal (teal) e Cobalt (azul) mantêm o destaque.
+            for a in [UiAccent::Magenta, UiAccent::Signal, UiAccent::Cobalt] {
                 let (c, accent) = sel(preset, a);
                 assert_eq!(c, accent, "{preset:?} {a:?}");
             }
