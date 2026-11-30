@@ -390,3 +390,113 @@ mod tests {
         assert_eq!(l.column_widths.len(), 3);
     }
 }
+
+// ------------------------------------------------------------------ Faixas de resolução
+
+/// Faixa de largura **lógica** da janela (pixels físicos ÷ `pixels_per_point`).
+///
+/// 1920×1080 a 150% no Windows = 1280×720 lógicos: sempre decida o layout por estas faixas,
+/// nunca por pixels físicos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WidthClass {
+    /// < 1280: trilho lateral, Mixer vai para as abas da direita, barra superior compacta.
+    S,
+    /// 1280–1439: trilho lateral, menus agrupados em "☰ Menu".
+    M,
+    /// 1440–1919.
+    L,
+    /// ≥ 1920.
+    Xl,
+}
+
+/// Faixa de altura lógica da janela.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HeightClass {
+    /// ≤ 700: docks inferiores viram uma única coluna com abas.
+    Short,
+    /// 701–800: linhas mais compactas (28 px).
+    Compact,
+    /// > 800.
+    Regular,
+}
+
+/// Métricas de layout calculadas uma vez por frame e consultadas por chrome, estúdio e docks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayoutMetrics {
+    pub width: f32,
+    pub height: f32,
+    pub wclass: WidthClass,
+    pub hclass: HeightClass,
+}
+
+impl LayoutMetrics {
+    pub fn from_size(width: f32, height: f32) -> Self {
+        let wclass = if width >= 1920.0 {
+            WidthClass::Xl
+        } else if width >= 1440.0 {
+            WidthClass::L
+        } else if width >= 1280.0 {
+            WidthClass::M
+        } else {
+            WidthClass::S
+        };
+        let hclass = if height <= 700.0 {
+            HeightClass::Short
+        } else if height <= 800.0 {
+            HeightClass::Compact
+        } else {
+            HeightClass::Regular
+        };
+        Self {
+            width,
+            height,
+            wclass,
+            hclass,
+        }
+    }
+
+    /// Métricas da janela atual (área de conteúdo em pontos lógicos).
+    pub fn from_ctx(ctx: &Context) -> Self {
+        let r = ctx.content_rect();
+        Self::from_size(r.width(), r.height())
+    }
+
+    /// Barra lateral esquerda deve ser recolhida em trilho de ícones automaticamente.
+    pub fn sidebar_rail(&self) -> bool {
+        self.wclass <= WidthClass::M
+    }
+
+    /// Largura padrão (máxima sugerida) do painel direito.
+    pub fn right_panel_width(&self) -> f32 {
+        match self.wclass {
+            WidthClass::Xl => 360.0,
+            WidthClass::L => 320.0,
+            WidthClass::M => 300.0,
+            WidthClass::S => 280.0,
+        }
+    }
+
+    /// Altura padrão das linhas de lista/controles.
+    pub fn row_height(&self) -> f32 {
+        if self.hclass == HeightClass::Regular {
+            32.0
+        } else {
+            28.0
+        }
+    }
+}
+
+#[cfg(test)]
+mod metrics_tests {
+    use super::*;
+
+    #[test]
+    fn classes() {
+        let m = LayoutMetrics::from_size(1280.0, 720.0);
+        assert_eq!(m.wclass, WidthClass::M);
+        assert_eq!(m.hclass, HeightClass::Compact);
+        assert_eq!(LayoutMetrics::from_size(1279.0, 700.0).wclass, WidthClass::S);
+        assert_eq!(LayoutMetrics::from_size(1279.0, 700.0).hclass, HeightClass::Short);
+        assert_eq!(LayoutMetrics::from_size(2560.0, 1440.0).wclass, WidthClass::Xl);
+    }
+}
