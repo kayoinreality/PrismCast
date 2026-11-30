@@ -189,6 +189,52 @@ pub fn accent_swatch(accent: UiAccent) -> Color32 {
     }
 }
 
+/// Distância angular máxima (em graus de matiz) entre o destaque e o vermelho TALLY para que o
+/// destaque seja considerado "parecido com o tally".
+const TALLY_HUE_WINDOW_DEG: f32 = 25.0;
+/// Saturação HSV mínima para o destaque contar como "vivo" (cinzas/grafites nunca são tally-like).
+const TALLY_MIN_SATURATION: f32 = 0.5;
+
+/// Matiz (0..360) e saturação HSV (0..1) de uma cor.
+fn hue_sat(c: Color32) -> (f32, f32) {
+    let hsva = egui::ecolor::Hsva::from(c);
+    (hsva.h * 360.0, hsva.s)
+}
+
+/// `true` quando o destaque do tema é um vermelho vivo, a menos de ~25° de matiz do vermelho
+/// TALLY (`#D63626`) — caso do Ruby (e de tons alaranjados próximos, como o Amber).
+///
+/// Nesses casos o destaque não pode colorir seleções: o operador leria "no ar".
+pub fn accent_is_tally_like(accent: Color32) -> bool {
+    let (h, s) = hue_sat(accent);
+    if s < TALLY_MIN_SATURATION {
+        return false;
+    }
+    let (th, _) = hue_sat(TALLY);
+    let diff = (h - th).abs();
+    let dist = diff.min(360.0 - diff);
+    dist < TALLY_HUE_WINDOW_DEG
+}
+
+/// Cor para marcar **seleção** (contorno, alças e selo do item no palco, ponto do selo de
+/// proporção fora do ar).
+///
+/// Regra: devolve o destaque do tema; só quando ele é um vermelho vivo parecido com o TALLY
+/// (`accent_is_tally_like`: matiz a menos de ~25° do `TALLY` com saturação ≥ 0.5) troca por um
+/// neutro de alto contraste — branco quente no escuro, grafite no claro. Assim o vermelho
+/// fica reservado ao estado "NO AR"/gravação e a seleção nunca é lida como transmissão ao vivo.
+pub fn selection_color(theme: &PrismTheme) -> Color32 {
+    let accent = theme.palette.accent;
+    if !accent_is_tally_like(accent) {
+        return accent;
+    }
+    if theme.mode == ThemeMode::Dark {
+        Color32::from_rgb(0xF2, 0xEE, 0xE6)
+    } else {
+        Color32::from_rgb(0x26, 0x28, 0x2E)
+    }
+}
+
 /// Instancia o tema base de um preset (sem ajustes do usuário).
 pub fn base_theme(preset: UiThemePreset) -> PrismTheme {
     match preset {
@@ -1548,6 +1594,38 @@ mod tests {
         assert_eq!(t.surface(GlassElevation::Elevated).blur_radius, 0.0);
         assert!(t.sidebar_surface().blur_radius > 0.0);
         assert_eq!(t.neutrals, CARBON_NEUTRALS);
+    }
+
+    #[test]
+    fn selection_color_avoids_tally_red() {
+        let sel = |preset, accent| {
+            let t = build_prism_theme(&UiAppearanceSettings {
+                preset,
+                accent,
+                ..Default::default()
+            });
+            (selection_color(&t), t.palette.accent)
+        };
+        for preset in [
+            UiThemePreset::PrismGlassDark,
+            UiThemePreset::PrismGlassLight,
+        ] {
+            // Ruby é quase o vermelho tally: troca por neutro.
+            let (c, accent) = sel(preset, UiAccent::Ruby);
+            assert_ne!(c, accent, "{preset:?}");
+            assert!(!accent_is_tally_like(c), "{preset:?}");
+            // Magenta (~322°), Signal (teal) e Cobalt (azul) mantêm o destaque.
+            for a in [UiAccent::Magenta, UiAccent::Signal, UiAccent::Cobalt] {
+                let (c, accent) = sel(preset, a);
+                assert_eq!(c, accent, "{preset:?} {a:?}");
+            }
+        }
+        let (dark, _) = sel(UiThemePreset::PrismGlassDark, UiAccent::Ruby);
+        let (light, _) = sel(UiThemePreset::PrismGlassLight, UiAccent::Ruby);
+        assert!(dark.r() > 200, "no escuro o neutro é claro");
+        assert!(light.r() < 80, "no claro o neutro é grafite");
+        assert!(accent_is_tally_like(TALLY));
+        assert!(!accent_is_tally_like(Color32::from_rgb(76, 82, 98)));
     }
 
     #[test]

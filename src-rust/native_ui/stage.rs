@@ -265,6 +265,8 @@ pub fn show_stage_viewport(
     actions: &mut Vec<StageAction>,
 ) {
     let prism = ui.ctx().prism_theme();
+    // Cor de seleção: o destaque do tema, ou um neutro quando ele se confundiria com o TALLY.
+    let sel_col = theme::selection_color(&prism);
     let avail = ui.available_rect_before_wrap();
     let aspect = if vertical {
         9.0 / 16.0
@@ -435,7 +437,14 @@ pub fn show_stage_viewport(
             .x
             + 24.0;
         let anchor = Pos2::new(stage_rect.right() - w - 8.0, stage_rect.top() + 8.0);
-        theme::paint_viewport_tag(&painter, ui, anchor, label_badge, badge_accent);
+        // Fora do ar o chamador passa o destaque do tema; ele vira a cor de seleção segura.
+        // O vermelho TALLY (ao vivo) passa intacto.
+        let badge_dot = if badge_accent == prism.palette.accent {
+            sel_col
+        } else {
+            badge_accent
+        };
+        theme::paint_viewport_tag(&painter, ui, anchor, label_badge, badge_dot);
     }
 
     if !editable {
@@ -1096,7 +1105,7 @@ pub fn show_stage_viewport(
                 painter.add(rotated_outline(
                     r,
                     rotation_of(tf),
-                    Stroke::new(1.2_f32, prism.palette.accent.gamma_multiply(0.7)),
+                    Stroke::new(1.2_f32, sel_col.gamma_multiply(0.7)),
                 ));
             }
         }
@@ -1113,7 +1122,7 @@ pub fn show_stage_viewport(
             painter.add(rotated_outline(
                 r,
                 rotation_of(tf),
-                Stroke::new(1.2_f32, prism.palette.accent.gamma_multiply(0.7)),
+                Stroke::new(1.2_f32, sel_col.gamma_multiply(0.7)),
             ));
         }
     }
@@ -1121,7 +1130,7 @@ pub fn show_stage_viewport(
     // Caixa do grupo (seleção múltipla) com alças de redimensionamento e rotação
     if let Some(gsel) = &group_sel {
         let gr = bounds_rect_in_stage(stage_rect, gsel.bounds);
-        let accent = prism.palette.accent;
+        let accent = sel_col;
         painter.add(rotated_outline(gr, 0.0, Stroke::new(1.6_f32, accent)));
         let rot_handle = rotate_handle_pos(gr, 0.0);
         painter.line_segment(
@@ -1166,7 +1175,7 @@ pub fn show_stage_viewport(
             } else if is_missing {
                 theme::SPEC_RED
             } else {
-                prism.palette.accent
+                sel_col
             };
             let on_border = {
                 let [r8, g8, b8, _] = border_col.to_srgba_unmultiplied();

@@ -868,6 +868,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Nenhum plugin com filtros de áudio ativo.", "No active plugin with audio filters."),
     ("Filtro indisponível (plugin desativado ou removido)", "Filter unavailable (plugin disabled or removed)"),
     ("Parâmetros", "Parameters"),
+    // B4 — seleção neutra com destaque vermelho
+    ("Com destaques vermelhos, a seleção usa um tom neutro para não ser confundida com \"no ar\".", "With red accents, selection uses a neutral tone so it is not mistaken for \"on air\"."),
 ];
 
 #[cfg(test)]

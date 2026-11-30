@@ -815,6 +815,14 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 }
                             }
                         });
+                        if theme::accent_is_tally_like(prism.palette.accent) {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(tr("Com destaques vermelhos, a seleção usa um tom neutro para não ser confundida com \"no ar\"."))
+                                    .size(11.0)
+                                    .color(prism.palette.text_muted),
+                            );
+                        }
                         ui.add_space(14.0);
 
                         theme::section_heading(ui, tr("Material & fundo"), &prism);
