@@ -24,7 +24,7 @@ pub(crate) fn dock_actions(app: &mut PrismCastNativeApp, ui: &mut Ui, id: DockId
     let menu = menu.on_hover_text(tr("Opções do dock"));
     let layout = app.settings.ui_appearance.dock_layout.clone();
     let mut action: Option<DockAction> = None;
-    egui::Popup::menu(&menu).show(|ui| {
+    theme::show_glass_popup(&menu, |ui| {
         ui.set_min_width(210.0);
         let (area_label, target) = match layout.area_of(id) {
             Some(DockArea::Bottom) => (tr("Mover para a barra lateral"), DockArea::Right),
@@ -91,7 +91,7 @@ fn paint_grip(ui: &Ui, rect: egui::Rect, color: Color32, cols: usize, rows: usiz
 }
 
 pub(crate) fn transition_combo(app: &mut PrismCastNativeApp, ui: &mut Ui) {
-    egui::ComboBox::from_id_salt("transition_combo")
+    theme::GlassCombo::from_id_salt("transition_combo")
         .width(104.0)
         .selected_text(transition_label(app.settings.scenes.transition_type))
         .show_ui(ui, |ui| {
@@ -341,7 +341,7 @@ pub(crate) fn show_scenes_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         });
                     });
                 reorder.track(idx, &resp);
-                resp.context_menu(|ui| {
+                theme::glass_context_menu(&resp, |ui| {
                     if ui.button(tr("Duplicar cena")).clicked() {
                         duplicate_scene = Some(scene.id.clone());
                         ui.close();
@@ -527,7 +527,7 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         open_add_menu = Some(r);
     });
     if let Some(r) = open_add_menu {
-        egui::Popup::menu(&r).show(|ui| {
+        theme::show_glass_popup(&r, |ui| {
             ui.set_min_width(190.0);
             add_source_menu(app, ui);
         });
@@ -713,7 +713,7 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         if resp.clicked() {
                             group_actions.push(GroupAction::SelectMembers(g.id.clone()));
                         }
-                        resp.context_menu(|ui| {
+                        theme::glass_context_menu(&resp, |ui| {
                             if ui.button(tr("Renomear grupo")).clicked() {
                                 begin_rename = Some((g.id.clone(), g.name.clone()));
                                 ui.close();
@@ -851,7 +851,7 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 if resp.clicked() {
                     select_id = Some((item.id.clone(), ui.input(|i| i.modifiers)));
                 }
-                resp.context_menu(|ui| {
+                theme::glass_context_menu(&resp, |ui| {
                     ui.set_min_width(190.0);
                     if menu_entry(ui, Icon::ChevronUp, tr("Subir camada")) {
                         move_delta = Some((item.id.clone(), 1));
@@ -861,7 +861,7 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         move_delta = Some((item.id.clone(), -1));
                         ui.close();
                     }
-                    ui.separator();
+                    theme::menu_separator(ui);
                     if selection.len() >= 2 && ui.button(tr("Agrupar itens selecionados")).clicked()
                     {
                         group_actions.push(GroupAction::Create(selection.clone()));
@@ -1021,12 +1021,15 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         let mut open = true;
         // `None` = cancelar; `Some(b)` = remover o grupo (com `b` para os membros).
         let mut decision: Option<Option<bool>> = None;
+        theme::glass_modal_scrim(ui.ctx(), "remove_group");
         egui::Window::new(tr("Remover grupo"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(theme::glass_modal_frame())
             .open(&mut open)
             .show(ui.ctx(), |ui| {
+                theme::glass_window_bg(ui);
                 ui.label(format!("“{name}”"));
                 ui.label(tr("Os itens do grupo devem ser removidos também?"));
                 ui.add_space(8.0);
@@ -1085,7 +1088,7 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 tr("Mais"),
                 BtnOpts::new(Btn::Ghost).icon(Icon::Plus).small(),
             );
-            egui::Popup::menu(&more).show(|ui| {
+            theme::show_glass_popup(&more, |ui| {
                 ui.set_min_width(190.0);
                 add_source_menu(app, ui);
             });
@@ -1095,18 +1098,7 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 }
 
 pub(crate) fn menu_entry(ui: &mut Ui, ic: Icon, label: &str) -> bool {
-    let prism = ui.ctx().prism_theme();
-    let resp = theme::list_row(ui, false, 28.0, None, |ui| {
-        theme::icon(ui, ic, 14.0, prism.palette.text_secondary);
-        ui.label(theme::text(
-            ui,
-            label,
-            12.5,
-            FontWeight::Regular,
-            prism.palette.text_primary,
-        ));
-    });
-    resp.clicked()
+    theme::menu_item(ui, theme::MenuItem::new(label).icon(ic)).clicked()
 }
 
 pub(crate) fn add_source_menu(app: &mut PrismCastNativeApp, ui: &mut Ui) {
@@ -1620,7 +1612,7 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
 
                             ui.horizontal(|ui| {
                                 ui.label(tr("Monitoramento:"));
-                                egui::ComboBox::from_id_salt("audio_monitor_cb")
+                                theme::GlassCombo::from_id_salt("audio_monitor_cb")
                                     .selected_text(match ch.monitor {
                                         AudioMonitorMode::Off => tr("Desligado"),
                                         AudioMonitorMode::Monitor => tr("Monitorar e enviar"),
@@ -1892,9 +1884,12 @@ pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Conte
             let card = ui.min_rect().expand(18.0);
             ui.painter().set(
                 modal_bg,
-                egui::Shape::Vec(egui_prismglass::glass_surface_shapes(
+                egui::Shape::Vec(theme::glass_shapes_ui(
+                    ui,
                     card,
                     &prism.surface(GlassElevation::Floating),
+                    false,
+                    1.0,
                 )),
             );
         });

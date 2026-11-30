@@ -318,7 +318,7 @@ fn paint_toolbar(ui: &mut Ui, p: &mut ProjectorState, scenes: &[(String, String)
                                     || tr("Escolha uma cena").to_string(),
                                     |(_, n)| n.clone(),
                                 );
-                            egui::ComboBox::from_id_salt(("projector_scene", p.id))
+                            theme::GlassCombo::from_id_salt(("projector_scene", p.id))
                                 .selected_text(truncate(&current, 24))
                                 .show_ui(ui, |ui| {
                                     for (sid, name) in scenes {
@@ -807,7 +807,11 @@ fn show_stats_window(app: &mut PrismCastNativeApp, ctx: &egui::Context) {
         .default_width(400.0)
         .resizable(true)
         .collapsible(false)
-        .show(ctx, |ui| show_stats_body(app, ui, sample));
+        .frame(theme::glass_modal_frame())
+        .show(ctx, |ui| {
+            theme::glass_window_bg(ui);
+            show_stats_body(app, ui, sample)
+        });
     app.stats_open = open;
     if open {
         // Métricas mudam sem evento: atualiza ao menos uma vez por segundo.

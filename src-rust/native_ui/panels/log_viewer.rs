@@ -99,10 +99,12 @@ pub(crate) fn show_log_viewer(app: &mut PrismCastNativeApp, ctx: &Context) {
         .collapsible(false)
         .default_width(760.0)
         .default_height(460.0)
+        .frame(theme::glass_modal_frame())
         .show(ctx, |ui| {
+            theme::glass_window_bg(ui);
             let st = &mut app.log_viewer;
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("log_level_filter")
+                theme::GlassCombo::from_id_salt("log_level_filter")
                     .selected_text(LEVELS[st.level])
                     .show_ui(ui, |ui| {
                         for (i, name) in LEVELS.iter().enumerate() {
@@ -226,7 +228,9 @@ fn show_crash_notice(app: &mut PrismCastNativeApp, ctx: &Context) {
         .resizable(false)
         .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -64.0))
         .fixed_size(Vec2::new(520.0, 0.0))
+        .frame(theme::glass_modal_frame())
         .show(ctx, |ui| {
+            theme::glass_window_bg(ui);
             ui.label(theme::text(
                 ui,
                 tr("O PrismCast fechou inesperadamente da última vez"),

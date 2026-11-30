@@ -250,7 +250,7 @@ pub(crate) fn show_video_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 .position(|(f, _)| *f == video.scale_filter)
                 .unwrap_or(2);
             let filter_labels: Vec<&str> = SCALE_FILTERS.iter().map(|(_, l)| tr(l)).collect();
-            egui::ComboBox::from_id_salt("video_scale_filter")
+            theme::GlassCombo::from_id_salt("video_scale_filter")
                 .selected_text(filter_labels[filter_idx])
                 .width(260.0)
                 .show_ui(ui, |ui| {
@@ -284,7 +284,7 @@ pub(crate) fn show_video_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 tr("Personalizado").to_string()
             };
             let mut fps_idx = fps_current;
-            egui::ComboBox::from_id_salt("video_fps")
+            theme::GlassCombo::from_id_salt("video_fps")
                 .selected_text(fps_text)
                 .width(160.0)
                 .show_ui(ui, |ui| {
@@ -344,7 +344,7 @@ pub(crate) fn show_video_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 .position(|(c, _)| *c == video.color_space)
                 .unwrap_or(1);
             let space_labels: Vec<&str> = COLOR_SPACES.iter().map(|(_, l)| tr(l)).collect();
-            egui::ComboBox::from_id_salt("video_color_space")
+            theme::GlassCombo::from_id_salt("video_color_space")
                 .selected_text(space_labels[space_idx])
                 .width(260.0)
                 .show_ui(ui, |ui| {

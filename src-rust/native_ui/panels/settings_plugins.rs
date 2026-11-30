@@ -166,11 +166,14 @@ pub(crate) fn show_plugins_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     if let Some((id, perms)) = state.consent.clone() {
         let mut open = true;
         let mut decided: Option<bool> = None;
+        theme::glass_modal_scrim(ui.ctx(), "plugin_consent");
         egui::Window::new(format!("{} {id}", tr("Permissões de")))
             .collapsible(false)
             .resizable(false)
+            .frame(theme::glass_modal_frame())
             .open(&mut open)
             .show(ui.ctx(), |ui| {
+                theme::glass_window_bg(ui);
                 ui.label(tr("Este plugin pede as permissões abaixo:"));
                 ui.add_space(6.0);
                 for p in &perms {
@@ -506,7 +509,7 @@ pub(crate) fn schema_editor(
                         .find(|(val, _)| *val == value)
                         .map(|(_, l)| l.clone())
                         .unwrap_or_default();
-                    egui::ComboBox::from_id_salt(format!("{salt}-{key}"))
+                    theme::GlassCombo::from_id_salt(format!("{salt}-{key}"))
                         .selected_text(selected)
                         .show_ui(ui, |ui| {
                             for (val, lbl) in &options {
@@ -666,7 +669,7 @@ pub(crate) fn plugin_filter_menu(
             }
         });
     }
-    ui.menu_button(tr("Adicionar filtro de plugin"), |ui| {
+    theme::glass_menu_button(ui, tr("Adicionar filtro de plugin"), None, |ui| {
         let mut any = false;
         for o in options.iter().filter(|o| o.available) {
             any = true;

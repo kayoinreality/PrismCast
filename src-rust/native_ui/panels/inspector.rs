@@ -250,7 +250,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     .find(|(id, _)| *id == current)
                                     .map(|(_, name)| name.as_str())
                                     .unwrap_or(tr("Escolher cena…"));
-                                egui::ComboBox::from_id_salt("scene_source_pick")
+                                theme::GlassCombo::from_id_salt("scene_source_pick")
                                     .selected_text(current_name)
                                     .show_ui(ui, |ui| {
                                         if scene_options.is_empty() {
@@ -524,7 +524,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             {
                                 ui.label(tr("Modo de mesclagem"));
                                 let before = ntf.blend_mode;
-                                egui::ComboBox::from_id_salt("tf_blend_mode")
+                                theme::GlassCombo::from_id_salt("tf_blend_mode")
                                     .width(ui.available_width())
                                     .selected_text(blend_label(ntf.blend_mode))
                                     .show_ui(ui, |ui| {
@@ -1040,7 +1040,7 @@ fn show_ndi_props(
                 } else {
                     name.clone()
                 };
-                egui::ComboBox::from_id_salt(("ndi-source", it.id.clone()))
+                theme::GlassCombo::from_id_salt(("ndi-source", it.id.clone()))
                     .selected_text(label)
                     .width((ui.available_width() - 90.0).max(60.0))
                     .show_ui(ui, |ui| {
@@ -2032,7 +2032,7 @@ fn show_filters_section(
         None => {}
     }
 
-    ui.menu_button(tr("Adicionar filtro"), |ui| {
+    theme::glass_menu_button(ui, tr("Adicionar filtro"), None, |ui| {
         for idx in 0..FILTER_MENU_LEN {
             let kind = default_filter_kind(idx);
             let label = filter_kind_label(&kind);

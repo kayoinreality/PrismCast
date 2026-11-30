@@ -183,12 +183,15 @@ fn show_name_dialog(app: &mut PrismCastNativeApp, ctx: &Context) {
     let mut open = true;
     let mut submit = false;
     let mut cancel = false;
+    theme::glass_modal_scrim(ctx, "profile_name");
     egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .frame(theme::glass_modal_frame())
         .open(&mut open)
         .show(ctx, |ui| {
+            theme::glass_window_bg(ui);
             ui.label(hint);
             ui.add_space(6.0);
             let edit = ui.add(
@@ -263,12 +266,15 @@ fn show_delete_dialog(app: &mut PrismCastNativeApp, ctx: &Context) {
     let mut open = true;
     let mut confirm = false;
     let mut cancel = false;
+    theme::glass_modal_scrim(ctx, "profile_delete");
     egui::Window::new(kind)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .frame(theme::glass_modal_frame())
         .open(&mut open)
         .show(ctx, |ui| {
+            theme::glass_window_bg(ui);
             ui.label(format!(
                 "{} \u{201c}{}\u{201d} {}",
                 tr("Remover"),
@@ -323,12 +329,15 @@ fn show_switcher_window(app: &mut PrismCastNativeApp, ctx: &Context) {
     };
     let mut open = true;
     let mut chosen: Option<(String, String)> = None;
+    theme::glass_modal_scrim(ctx, "profile_switch");
     egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .frame(theme::glass_modal_frame())
         .open(&mut open)
         .show(ctx, |ui| {
+            theme::glass_window_bg(ui);
             ui.set_min_width(260.0);
             for entry in &entries {
                 if ui

@@ -372,7 +372,7 @@ impl CommandPalette {
                     .with_corner_radius(14.0);
                 ui.painter().set(
                     bg,
-                    egui::Shape::Vec(egui_prismglass::glass_surface_shapes(rect, &tokens)),
+                    egui::Shape::Vec(theme::glass_shapes_ui(ui, rect, &tokens, false, fade)),
                 );
             });
 
