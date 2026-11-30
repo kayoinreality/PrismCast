@@ -1048,6 +1048,13 @@ pub const EN: &[(&str, &str)] = &[
     ("arraste para mudar a camada", "drag to change the layer"),
     // D3 — linhas de Fontes e Cenas
     ("Status da captura", "Capture status"),
+    // A4 + D4 — Mixer legível e rolável
+    ("Canal de app — isola o áudio de um único programa (WASAPI / PipeWire)", "App channel — isolates the audio of a single program (WASAPI / PipeWire)"),
+    ("Mudo", "Muted"),
+    ("Curto", "Short"),
+    ("Momentâneo", "Momentary"),
+    ("Mom.", "Mom."),
+    ("LUFS: unidade de loudness percebida (ITU-R BS.1770)", "LUFS: perceived loudness unit (ITU-R BS.1770)"),
 ];
 
 #[cfg(test)]
