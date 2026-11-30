@@ -14,7 +14,7 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Destinos de Transmissão")
+                        RichText::new(tr("Destinos de Transmissão"))
                             .size(21.0)
                             .semibold()
                             .color(prism.palette.text_primary),
@@ -26,7 +26,7 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                         .filter(|d| d.enabled)
                         .count();
                     ui.add(
-                        GlassBadge::new(&format!("{active_count} ativos"))
+                        GlassBadge::new(&format!("{active_count} {}", tr("ativos")))
                             .variant(if active_count > 0 {
                                 BadgeVariant::Success
                             } else {
@@ -37,7 +37,7 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                 });
                 ui.label(
                     RichText::new(
-                        "Transmita simultaneamente em 16:9 e 9:16 com chaves protegidas no cofre nativo do sistema.",
+                        tr("Transmita simultaneamente em 16:9 e 9:16 com chaves protegidas no cofre nativo do sistema."),
                     )
                     .size(12.5)
                     .color(prism.palette.text_secondary),
@@ -54,7 +54,7 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                             ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new("Conta Twitch (OAuth Device Code)")
+                                        RichText::new(tr("Conta Twitch (OAuth Device Code)"))
                                             .size(15.0)
                                             .semibold()
                                             .color(prism.palette.text_primary),
@@ -75,9 +75,9 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                                 });
                                 ui.label(
                                     RichText::new(if app.twitch_caps.linked {
-                                        "Conta vinculada — chat integrado e edição de live ativos."
+                                        tr("Conta vinculada — chat integrado e edição de live ativos.")
                                     } else {
-                                        "Conecte para atualizar título/categoria e enviar mensagens no Multichat."
+                                        tr("Conecte para atualizar título/categoria e enviar mensagens no Multichat.")
                                     })
                                     .size(12.0)
                                     .color(prism.palette.text_secondary),
@@ -85,7 +85,7 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if !app.twitch_caps.linked
-                                    && theme::tally_button(ui, "Entrar com a Twitch").clicked()
+                                    && theme::tally_button(ui, tr("Entrar com a Twitch")).clicked()
                                 {
                                     let engine = app.engine.clone();
                                     let tx = app.bg_tx.clone();
@@ -118,7 +118,7 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                         {
                             ui.add_space(10.0);
                             ui.horizontal(|ui| {
-                                ui.label("Código:");
+                                ui.label(tr("Código:"));
                                 ui.label(
                                     RichText::new(user_code)
                                         .monospace()
@@ -128,7 +128,7 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                                 );
                                 if ui
                                     .add(
-                                        GlassButton::accent("Abrir twitch.tv/activate")
+                                        GlassButton::accent(tr("Abrir twitch.tv/activate"))
                                             .pill(true)
                                             .min_size(Vec2::new(0.0, 28.0)),
                                     )
@@ -167,7 +167,7 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                                 let mut orient_idx = usize::from(dest.orientation == CanvasOrientation::Vertical);
                                 if ui
                                     .add(GlassSegmented::new(&mut orient_idx, &["16:9", "9:16"]).height(26.0))
-                                    .on_hover_text("Canvas enviado para este destino")
+                                    .on_hover_text(tr("Canvas enviado para este destino"))
                                     .changed()
                                 {
                                     dest.orientation = if orient_idx == 1 {
@@ -180,9 +180,9 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.add(
                                         GlassBadge::new(if dest.has_key {
-                                            "Chave no cofre"
+                                            tr("Chave no cofre")
                                         } else {
-                                            "Sem chave"
+                                            tr("Sem chave")
                                         })
                                         .variant(if dest.has_key {
                                             BadgeVariant::Success
@@ -196,7 +196,7 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
 
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
-                                ui.label("Servidor:");
+                                ui.label(tr("Servidor:"));
                                 if ui
                                     .add(
                                         egui::TextEdit::singleline(&mut dest.server)
@@ -224,20 +224,20 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                             ui.add_space(6.0);
                             let key_buf = app.dest_key_inputs.entry(dest.id.clone()).or_default();
                             ui.horizontal(|ui| {
-                                ui.label("Chave RTMP:");
+                                ui.label(tr("Chave RTMP:"));
                                 ui.add(
                                     egui::TextEdit::singleline(key_buf)
                                         .password(true)
                                         .desired_width(290.0)
                                         .hint_text(if dest.has_key {
-                                            "•••••••••••• (substituir)"
+                                            tr("•••••••••••• (substituir)")
                                         } else {
-                                            "Cole sua stream key aqui"
+                                            tr("Cole sua stream key aqui")
                                         }),
                                 );
                                 if ui
                                     .add(
-                                        GlassButton::secondary("Salvar no cofre")
+                                        GlassButton::secondary(tr("Salvar no cofre"))
                                             .pill(true)
                                             .enabled(!key_buf.trim().is_empty())
                                             .min_size(Vec2::new(0.0, 28.0)),
@@ -261,23 +261,23 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("+ Novo destino RTMP")
+                                RichText::new(tr("+ Novo destino RTMP"))
                                     .semibold()
                                     .color(prism.palette.text_primary),
                             );
                             ui.add(
                                 egui::TextEdit::singleline(&mut app.new_dest_name)
                                     .desired_width(150.0)
-                                    .hint_text("Nome"),
+                                    .hint_text(tr("Nome")),
                             );
                             ui.add(
                                 egui::TextEdit::singleline(&mut app.new_dest_server)
                                     .desired_width(260.0)
-                                    .hint_text("rtmp://servidor/app"),
+                                    .hint_text(tr("rtmp://servidor/app")),
                             );
                             if ui
                                 .add(
-                                    GlassButton::accent("Adicionar")
+                                    GlassButton::accent(tr("Adicionar"))
                                         .pill(true)
                                         .enabled(!app.new_dest_name.trim().is_empty())
                                         .min_size(Vec2::new(0.0, 28.0)),
@@ -321,7 +321,7 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                         let _ = tx.send(BgUiMsg::SettingsRefreshed(snap));
                         let _ = tx.send(BgUiMsg::Toast {
                             message: if ok {
-                                "Chave salva com segurança no cofre nativo.".to_string()
+                                tr("Chave salva com segurança no cofre nativo.").to_string()
                             } else {
                                 res.get("error")
                                     .and_then(|v| v.as_str())
@@ -346,14 +346,14 @@ pub(crate) fn show_widgets_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         .show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.label(
-                    RichText::new("Widgets & Kit de Overlays")
+                    RichText::new(tr("Widgets & Kit de Overlays"))
                         .size(21.0)
                         .semibold()
                         .color(prism.palette.text_primary),
                 );
                 ui.label(
                     RichText::new(
-                        "Carregue sua pasta de overlays HTML com parsing estático seguro em Rust (sem eval).",
+                        tr("Carregue sua pasta de overlays HTML com parsing estático seguro em Rust (sem eval)."),
                     )
                     .size(12.5)
                     .color(prism.palette.text_secondary),
@@ -370,9 +370,9 @@ pub(crate) fn show_widgets_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 .settings
                                 .kit_path
                                 .as_deref()
-                                .unwrap_or("Nenhuma pasta selecionada");
+                                .unwrap_or(tr("Nenhuma pasta selecionada"));
                             ui.vertical(|ui| {
-                                theme::section_heading(ui, "PASTA DO KIT", &prism);
+                                theme::section_heading(ui, tr("PASTA DO KIT"), &prism);
                                 ui.label(
                                     RichText::new(cur)
                                         .monospace()
@@ -381,7 +381,7 @@ pub(crate) fn show_widgets_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 );
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if theme::button(ui, "Selecionar pasta do kit…", BtnOpts::new(Btn::Accent).icon(Icon::Folder)).clicked() {
+                                if theme::button(ui, tr("Selecionar pasta do kit…"), BtnOpts::new(Btn::Accent).icon(Icon::Folder)).clicked() {
                                     if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                                         let p = folder.to_string_lossy().to_string();
                                         app.settings.kit_path = Some(p.clone());
@@ -444,7 +444,7 @@ pub(crate) fn show_widgets_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         .fill_width(true)
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("Selecione uma pasta de kit para listar overlays, alertas e telas de pausa.")
+                                RichText::new(tr("Selecione uma pasta de kit para listar overlays, alertas e telas de pausa."))
                                     .color(prism.palette.text_secondary),
                             );
                         });
@@ -464,14 +464,14 @@ pub(crate) fn show_lan_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Rede Local (LAN P2P)")
+                        RichText::new(tr("Rede Local (LAN P2P)"))
                             .size(21.0)
                             .semibold()
                             .color(prism.palette.text_primary),
                     );
                     if app.lan_hosting {
                         ui.add(
-                            GlassBadge::new("HOST ATIVO")
+                            GlassBadge::new(tr("HOST ATIVO"))
                                 .variant(BadgeVariant::Success)
                                 .dot(true),
                         );
@@ -479,7 +479,7 @@ pub(crate) fn show_lan_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 });
                 ui.label(
                     RichText::new(
-                        "Compartilhe a saída do estúdio em ultra-baixa latência na rede local com descoberta UDP e PIN.",
+                        tr("Compartilhe a saída do estúdio em ultra-baixa latência na rede local com descoberta UDP e PIN."),
                     )
                     .size(12.5)
                     .color(prism.palette.text_secondary),
@@ -494,7 +494,7 @@ pub(crate) fn show_lan_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.label(
-                                    RichText::new("Transmitir na rede local (Host)")
+                                    RichText::new(tr("Transmitir na rede local (Host)"))
                                         .size(15.0)
                                         .semibold()
                                         .color(prism.palette.text_primary),
@@ -502,17 +502,18 @@ pub(crate) fn show_lan_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 if app.lan_hosting {
                                     ui.label(
                                         RichText::new(format!(
-                                            "Ativo em {}:{} · PIN: {}",
+                                            "{} {}:{} · PIN: {}",
+                                            tr("Ativo em"),
                                             app.lan_ip,
                                             app.lan_port,
-                                            app.lan_pin.as_deref().unwrap_or("livre")
+                                            app.lan_pin.as_deref().unwrap_or(tr("livre"))
                                         ))
                                         .monospace()
                                         .color(prism.palette.accent),
                                     );
                                 } else {
                                     ui.label(
-                                        RichText::new("Parado")
+                                        RichText::new(tr("Parado"))
                                             .color(prism.palette.text_secondary),
                                     );
                                 }
@@ -521,7 +522,7 @@ pub(crate) fn show_lan_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 if app.lan_hosting {
                                     if ui
                                         .add(
-                                            GlassButton::secondary("Parar Host LAN")
+                                            GlassButton::secondary(tr("Parar Host LAN"))
                                                 .pill(true)
                                                 .min_size(Vec2::new(0.0, 32.0)),
                                         )
@@ -536,7 +537,7 @@ pub(crate) fn show_lan_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                             let _ = tx.send(BgUiMsg::LanHostStopped);
                                         });
                                     }
-                                } else if theme::tally_button(ui, "Iniciar Host LAN").clicked() {
+                                } else if theme::tally_button(ui, tr("Iniciar Host LAN")).clicked() {
                                     let engine = app.engine.clone();
                                     let tx = app.bg_tx.clone();
                                     let req_pin = app.settings.require_pin;
@@ -581,7 +582,7 @@ pub(crate) fn show_lan_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             if ui
                                 .add(
                                     GlassToggle::new(&mut app.settings.require_pin)
-                                        .label("Exigir código PIN (6 dígitos)"),
+                                        .label(tr("Exigir código PIN (6 dígitos)")),
                                 )
                                 .changed()
                             {
@@ -592,7 +593,7 @@ pub(crate) fn show_lan_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             ui.add_space(12.0);
                             if ui
                                 .add(
-                                    GlassButton::secondary("Autorizar Firewall")
+                                    GlassButton::secondary(tr("Autorizar Firewall"))
                                         .pill(true)
                                         .min_size(Vec2::new(0.0, 28.0)),
                                 )
@@ -609,9 +610,9 @@ pub(crate) fn show_lan_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     let _ = tx.send(BgUiMsg::FirewallChecked(ok));
                                     let _ = tx.send(BgUiMsg::Toast {
                                         message: if ok {
-                                            "Regras de firewall verificadas.".to_string()
+                                            tr("Regras de firewall verificadas.").to_string()
                                         } else {
-                                            "Não foi possível autorizar o firewall automaticamente."
+                                            tr("Não foi possível autorizar o firewall automaticamente.")
                                                 .to_string()
                                         },
                                         is_error: !ok,
@@ -629,7 +630,7 @@ pub(crate) fn show_lan_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Computadores encontrados na LAN")
+                                RichText::new(tr("Computadores encontrados na LAN"))
                                     .size(15.0)
                                     .semibold()
                                     .color(prism.palette.text_primary),
@@ -637,7 +638,7 @@ pub(crate) fn show_lan_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if theme::button(
                                     ui,
-                                    "Procurar na rede",
+                                    tr("Procurar na rede"),
                                     BtnOpts::new(Btn::Secondary).icon(Icon::Refresh).small(),
                                 )
                                 .clicked()
@@ -663,7 +664,7 @@ pub(crate) fn show_lan_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         ui.add_space(8.0);
                         if app.lan_hosts.is_empty() {
                             ui.label(
-                                RichText::new("Nenhum host PrismCast detectado nesta rede.")
+                                RichText::new(tr("Nenhum host PrismCast detectado nesta rede."))
                                     .color(prism.palette.text_muted),
                             );
                         } else {
@@ -707,14 +708,14 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         .show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.label(
-                    RichText::new("Ajustes do Estúdio")
+                    RichText::new(tr("Ajustes do Estúdio"))
                         .size(21.0)
                         .semibold()
                         .color(prism.palette.text_primary),
                 );
                 ui.label(
                     RichText::new(
-                        "Personalize a aparência PrismGlass, o pipeline GPU Zero-Copy, a Câmera Virtual e integrações.",
+                        tr("Personalize a aparência PrismGlass, o pipeline GPU Zero-Copy, a Câmera Virtual e integrações."),
                     )
                     .size(12.5)
                     .color(prism.palette.text_secondary),
@@ -918,7 +919,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Vídeo & Pipeline GPU Zero-Copy")
+                                RichText::new(tr("Vídeo & Pipeline GPU Zero-Copy"))
                                     .size(15.0)
                                     .semibold()
                                     .color(prism.palette.text_primary),
@@ -933,7 +934,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         });
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            ui.label("FPS do estúdio:");
+                            ui.label(tr("FPS do estúdio:"));
                             for fps in [30u32, 60u32] {
                                 if theme::glass_toggle_button(
                                     ui,
@@ -952,7 +953,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         if ui
                             .add(
                                 GlassToggle::new(&mut app.settings.gpu_pipeline.zero_copy_enabled)
-                                    .label("Ativar captura GPU Zero-Copy (DXGI / PipeWire)"),
+                                    .label(tr("Ativar captura GPU Zero-Copy (DXGI / PipeWire)")),
                             )
                             .changed()
                         {
@@ -962,7 +963,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         if ui
                             .add(
                                 GlassToggle::new(&mut app.settings.gpu_pipeline.prefer_wgpu)
-                                    .label("Usar compositor acelerado por GPU (wgpu)"),
+                                    .label(tr("Usar compositor acelerado por GPU (wgpu)")),
                             )
                             .changed()
                         {
@@ -987,16 +988,16 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new("Câmera Virtual Nativa")
+                                        RichText::new(tr("Câmera Virtual Nativa"))
                                             .size(15.0)
                                             .semibold()
                                             .color(prism.palette.text_primary),
                                     );
                                     ui.add(
                                         GlassBadge::new(if app.virtual_cam.active {
-                                            "Ativa"
+                                            tr("Ativa")
                                         } else {
-                                            "Parada"
+                                            tr("Parada")
                                         })
                                         .variant(if app.virtual_cam.active {
                                             BadgeVariant::Success
@@ -1008,7 +1009,8 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 });
                                 ui.label(
                                     RichText::new(format!(
-                                        "Frames enviados: {}",
+                                        "{}: {}",
+                                        tr("Frames enviados"),
                                         app.virtual_cam.frames_sent
                                     ))
                                     .monospace()
@@ -1020,7 +1022,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                 if app.virtual_cam.active {
                                     if ui
                                         .add(
-                                            GlassButton::secondary("Parar Câmera Virtual")
+                                            GlassButton::secondary(tr("Parar Câmera Virtual"))
                                                 .pill(true)
                                                 .min_size(Vec2::new(0.0, 32.0)),
                                         )
@@ -1037,7 +1039,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                             }
                                         });
                                     }
-                                } else if theme::tally_button(ui, "Iniciar Câmera Virtual")
+                                } else if theme::tally_button(ui, tr("Iniciar Câmera Virtual"))
                                     .clicked()
                                 {
                                     let engine = app.engine.clone();
@@ -1074,7 +1076,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(
-                                    "Controladores Externos (obs-websocket v5 / Stream Deck)",
+                                    tr("Controladores Externos (obs-websocket v5 / Stream Deck)"),
                                 )
                                 .size(15.0)
                                 .semibold()
@@ -1082,9 +1084,14 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             );
                             ui.add(
                                 GlassBadge::new(&if app.external_ctrl.obs_ws_running {
-                                    format!("Rodando ({} clientes)", app.external_ctrl.obs_ws_clients)
+                                    format!(
+                                        "{} ({} {})",
+                                        tr("Rodando"),
+                                        app.external_ctrl.obs_ws_clients,
+                                        tr("clientes")
+                                    )
                                 } else {
-                                    "Parado".to_string()
+                                    tr("Parado").to_string()
                                 })
                                 .variant(if app.external_ctrl.obs_ws_running {
                                     BadgeVariant::Success
@@ -1102,14 +1109,14 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     GlassToggle::new(
                                         &mut app.settings.external_control.obs_ws_enabled,
                                     )
-                                    .label("Ativar servidor obs-websocket v5"),
+                                    .label(tr("Ativar servidor obs-websocket v5")),
                                 )
                                 .changed()
                             {
                                 ext_dirty = true;
                             }
                             ui.add_space(12.0);
-                            ui.label("Porta:");
+                            ui.label(tr("Porta:"));
                             if ui
                                 .add(
                                     egui::DragValue::new(
@@ -1124,16 +1131,16 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                         });
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            ui.label("Senha obs-websocket:");
+                            ui.label(tr("Senha obs-websocket:"));
                             ui.add(
                                 egui::TextEdit::singleline(&mut app.obs_password_input)
                                     .password(true)
                                     .desired_width(210.0)
-                                    .hint_text("Definir nova senha"),
+                                    .hint_text(tr("Definir nova senha")),
                             );
                             if ui
                                 .add(
-                                    GlassButton::secondary("Salvar senha")
+                                    GlassButton::secondary(tr("Salvar senha"))
                                         .pill(true)
                                         .enabled(!app.obs_password_input.trim().is_empty())
                                         .min_size(Vec2::new(0.0, 28.0)),
@@ -1152,7 +1159,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                         )
                                         .await;
                                     let _ = tx.send(BgUiMsg::Toast {
-                                        message: "Senha obs-websocket salva no cofre.".to_string(),
+                                        message: tr("Senha obs-websocket salva no cofre.").to_string(),
                                         is_error: false,
                                     });
                                 });
@@ -1177,7 +1184,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new("Atualizações (GitHub Releases)")
+                                        RichText::new(tr("Atualizações (GitHub Releases)"))
                                             .size(15.0)
                                             .semibold()
                                             .color(prism.palette.text_primary),
@@ -1191,7 +1198,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     );
                                 });
                                 ui.label(
-                                    RichText::new(format!("Modo: {}", app.updater.install_kind))
+                                    RichText::new(format!("{}: {}", tr("Modo"), app.updater.install_kind))
                                         .monospace()
                                         .size(11.0)
                                         .color(prism.palette.text_secondary),
@@ -1200,7 +1207,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ui
                                     .add(
-                                        GlassButton::secondary("Verificar atualizações")
+                                        GlassButton::secondary(tr("Verificar atualizações"))
                                             .pill(true)
                                             .min_size(Vec2::new(0.0, 30.0)),
                                     )
@@ -1218,7 +1225,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     });
                                 }
                                 if app.updater.state == UpdateState::Available {
-                                    if theme::button(ui, "Baixar atualização", BtnOpts::new(Btn::Accent).icon(Icon::Download)).clicked() {
+                                    if theme::button(ui, tr("Baixar atualização"), BtnOpts::new(Btn::Accent).icon(Icon::Download)).clicked() {
                                         let engine = app.engine.clone();
                                         app.rt.spawn(async move {
                                             let _ = engine
@@ -1227,7 +1234,7 @@ pub(crate) fn show_settings_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                         });
                                     }
                                 } else if app.updater.state == UpdateState::Ready
-                                    && theme::tally_button(ui, "Instalar e reiniciar").clicked()
+                                    && theme::tally_button(ui, tr("Instalar e reiniciar")).clicked()
                                 {
                                     {
                                         let engine = app.engine.clone();
@@ -1335,7 +1342,7 @@ pub(crate) fn theme_card(
         p.text(
             egui::pos2(rect.left() + 10.0, thumb.bottom() + 31.0),
             Align2::LEFT_CENTER,
-            preset.caption(),
+            tr(preset.caption()),
             cf,
             prism.palette.text_muted,
         );
@@ -1357,9 +1364,9 @@ pub(crate) fn theme_card(
 pub(crate) fn accent_swatch_button(ui: &mut Ui, accent: UiAccent, active: bool) -> egui::Response {
     let prism = ui.ctx().prism_theme();
     let f = theme::font(ui, 12.0, FontWeight::Medium);
-    let g = ui
-        .painter()
-        .layout_no_wrap(accent.label().to_owned(), f, prism.palette.text_primary);
+    let g =
+        ui.painter()
+            .layout_no_wrap(tr(accent.label()).to_owned(), f, prism.palette.text_primary);
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(g.size().x + 40.0, 30.0), egui::Sense::click());
     if resp.hovered() {

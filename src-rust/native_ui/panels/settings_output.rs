@@ -91,33 +91,33 @@ fn nearest_index(values: &[u32], current: u32) -> usize {
 
 fn format_hint(format: RecordingFormat) -> &'static str {
     match format {
-        RecordingFormat::Mp4 => "MP4 abre em qualquer player e celular.",
+        RecordingFormat::Mp4 => tr("MP4 abre em qualquer player e celular."),
         RecordingFormat::Mkv => {
-            "MKV sobrevive a falhas: se o app ou o sistema cair no meio da gravação, o vídeo continua válido."
+            tr("MKV sobrevive a falhas: se o app ou o sistema cair no meio da gravação, o vídeo continua válido.")
         }
-        RecordingFormat::Mov => "MOV funciona bem no macOS e em editores de vídeo.",
-        RecordingFormat::Webm => "WebM é o arquivo bruto do gravador, sem conversão.",
+        RecordingFormat::Mov => tr("MOV funciona bem no macOS e em editores de vídeo."),
+        RecordingFormat::Webm => tr("WebM é o arquivo bruto do gravador, sem conversão."),
     }
 }
 
 fn codec_hint(codec: EncoderCodec) -> &'static str {
     match codec {
-        EncoderCodec::H264 => "H.264 funciona em todas as plataformas e em qualquer destino.",
+        EncoderCodec::H264 => tr("H.264 funciona em todas as plataformas e em qualquer destino."),
         EncoderCodec::Hevc => {
-            "HEVC comprime melhor, mas só funciona se o encoder e o destino aceitarem (nem todo serviço aceita)."
+            tr("HEVC comprime melhor, mas só funciona se o encoder e o destino aceitarem (nem todo serviço aceita).")
         }
         EncoderCodec::Av1 => {
-            "AV1 é o mais eficiente, mas exige encoder recente e poucas plataformas o aceitam ao vivo."
+            tr("AV1 é o mais eficiente, mas exige encoder recente e poucas plataformas o aceitam ao vivo.")
         }
     }
 }
 
 fn rate_hint(rate: RateControl) -> &'static str {
     match rate {
-        RateControl::Cbr => "Bitrate fixo. É o mais previsível para transmissão ao vivo.",
-        RateControl::Vbr => "O bitrate oscila conforme a cena, até o pico. Pode dar mais qualidade, mas varia.",
+        RateControl::Cbr => tr("Bitrate fixo. É o mais previsível para transmissão ao vivo."),
+        RateControl::Vbr => tr("O bitrate oscila conforme a cena, até o pico. Pode dar mais qualidade, mas varia."),
         RateControl::Cqp => {
-            "Qualidade fixa, tamanho do arquivo varia. Ideal para gravar; ao vivo pode causar picos de banda."
+            tr("Qualidade fixa, tamanho do arquivo varia. Ideal para gravar; ao vivo pode causar picos de banda.")
         }
     }
 }
@@ -129,13 +129,13 @@ fn encoder_kind_label(kind: EncoderKind, probe: Option<&EncoderProbe>) -> String
         .find(|(k, _, _)| *k == kind)
         .copied()
         .unwrap_or((kind, "Automático (recomendado)", ""));
-    let mut text = label.to_string();
+    let mut text = tr(label).to_string();
     if kind == EncoderKind::Auto {
         if let Some(p) = probe.filter(|p| !p.detected.is_empty()) {
             text = format!("{text}: {}", p.detected);
         }
     } else if !kind_available(kind, probe) {
-        text.push_str(" — não encontrado neste PC");
+        text.push_str(&format!(" — {}", tr("não encontrado neste PC")));
     }
     text
 }
@@ -158,7 +158,7 @@ enum EncoderTarget {
     Recording,
 }
 
-/// Qual parte do bloco de encoder desenhar: o básico (encoder e codec) ou o "Avançado" recolhível.
+/// Qual parte do bloco de encoder desenhar: o básico (encoder e codec) ou o tr("Avançado") recolhível.
 #[derive(Clone, Copy, PartialEq)]
 enum EncoderPart {
     Basic,
@@ -236,7 +236,7 @@ fn encoder_controls(
     let mut commits: Vec<(&'static str, Value)> = Vec::new();
 
     if part == EncoderPart::Basic {
-        field_label(ui, color, "Encoder de vídeo");
+        field_label(ui, color, tr("Encoder de vídeo"));
         let selected = encoder_kind_label(enc.kind, probe.as_ref());
         egui::ComboBox::from_id_salt((target.salt(), "kind"))
             .width(320.0)
@@ -250,11 +250,11 @@ fn encoder_controls(
         hint(
             ui,
             color,
-            "Automático escolhe o melhor encoder deste PC. Troque só se souber que o encoder existe aqui.",
+            tr("Automático escolhe o melhor encoder deste PC. Troque só se souber que o encoder existe aqui."),
         );
 
         ui.add_space(10.0);
-        field_label(ui, color, "Codec de vídeo");
+        field_label(ui, color, tr("Codec de vídeo"));
         let mut codec_idx = CODEC_CHOICES
             .iter()
             .position(|(c, _)| *c == enc.codec)
@@ -269,7 +269,7 @@ fn encoder_controls(
         hint(ui, color, codec_hint(enc.codec));
     } else {
         egui::CollapsingHeader::new(
-            RichText::new("Avançado")
+            RichText::new(tr("Avançado"))
                 .size(12.5)
                 .semibold()
                 .color(color),
@@ -277,7 +277,7 @@ fn encoder_controls(
         .id_salt((target.salt(), "advanced"))
         .default_open(false)
         .show(ui, |ui| {
-            field_label(ui, color, "Controle de taxa");
+            field_label(ui, color, tr("Controle de taxa"));
             let mut rate_idx = RATE_CHOICES
                 .iter()
                 .position(|(r, _)| *r == enc.rate_control)
@@ -295,7 +295,7 @@ fn encoder_controls(
             // então só a gravação mostra este controle.
             if matches!(target, EncoderTarget::Recording) && enc.rate_control != RateControl::Cqp {
                 ui.add_space(8.0);
-                field_label(ui, color, "Bitrate de vídeo");
+                field_label(ui, color, tr("Bitrate de vídeo"));
                 if commit_slider(ui, &mut enc.bitrate_kbps, 1000.0..=100_000.0, " kbps") {
                     commits.push(("bitrateKbps", json!(enc.bitrate_kbps)));
                 }
@@ -303,7 +303,7 @@ fn encoder_controls(
 
             if enc.rate_control == RateControl::Vbr {
                 ui.add_space(8.0);
-                field_label(ui, color, "Pico do VBR");
+                field_label(ui, color, tr("Pico do VBR"));
                 let low = if matches!(target, EncoderTarget::Recording) {
                     enc.bitrate_kbps.clamp(1000, 100_000) as f32
                 } else {
@@ -321,24 +321,24 @@ fn encoder_controls(
                 if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
                     commits.push(("maxBitrateKbps", json!(enc.max_bitrate_kbps)));
                 }
-                hint(ui, color, "Teto que o VBR pode alcançar em cenas mais difíceis.");
+                hint(ui, color, tr("Teto que o VBR pode alcançar em cenas mais difíceis."));
             }
 
             if enc.rate_control == RateControl::Cqp {
                 ui.add_space(8.0);
-                field_label(ui, color, "Qualidade (CQ, 0–51)");
+                field_label(ui, color, tr("Qualidade (CQ, 0–51)"));
                 if commit_slider(ui, &mut enc.cq, 0.0..=51.0, "") {
                     commits.push(("cq", json!(enc.cq)));
                 }
-                hint(ui, color, "Menor = melhor qualidade e arquivo maior. 18–23 é ótimo.");
+                hint(ui, color, tr("Menor = melhor qualidade e arquivo maior. 18–23 é ótimo."));
             }
 
             ui.add_space(8.0);
-            field_label(ui, color, "Intervalo de keyframe");
+            field_label(ui, color, tr("Intervalo de keyframe"));
             if commit_slider(ui, &mut enc.keyint_sec, 1.0..=10.0, " s") {
                 commits.push(("keyintSec", json!(enc.keyint_sec)));
             }
-            hint(ui, color, "A maioria das plataformas pede 2 s.");
+            hint(ui, color, tr("A maioria das plataformas pede 2 s."));
 
             ui.add_space(8.0);
             field_label(ui, color, "Preset");
@@ -346,7 +346,7 @@ fn encoder_controls(
                 .iter()
                 .position(|(p, _)| *p == enc.preset)
                 .unwrap_or(1);
-            let labels: Vec<&str> = PRESET_CHOICES.iter().map(|(_, l)| *l).collect();
+            let labels: Vec<&str> = PRESET_CHOICES.iter().map(|(_, l)| tr(l)).collect();
             if ui
                 .add(GlassSegmented::new(&mut preset_idx, &labels).height(30.0))
                 .changed()
@@ -356,11 +356,11 @@ fn encoder_controls(
             hint(
                 ui,
                 color,
-                "Qualidade gasta mais CPU/GPU para uma imagem melhor. Desempenho é mais leve.",
+                tr("Qualidade gasta mais CPU/GPU para uma imagem melhor. Desempenho é mais leve."),
             );
 
             ui.add_space(8.0);
-            field_label(ui, color, "Perfil");
+            field_label(ui, color, tr("Perfil"));
             let mut profile_idx = PROFILE_CHOICES
                 .iter()
                 .position(|(p, _)| *p == enc.profile)
@@ -375,11 +375,11 @@ fn encoder_controls(
             hint(
                 ui,
                 color,
-                "High é o padrão atual. Baseline só se algum aparelho antigo exigir.",
+                tr("High é o padrão atual. Baseline só se algum aparelho antigo exigir."),
             );
 
             ui.add_space(8.0);
-            field_label(ui, color, "Quadros B");
+            field_label(ui, color, tr("Quadros B"));
             let mut bframes_idx = nearest_index(&BFRAME_CHOICES, enc.bframes);
             let labels: Vec<String> = BFRAME_CHOICES.iter().map(|b| b.to_string()).collect();
             let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
@@ -389,10 +389,10 @@ fn encoder_controls(
             {
                 enc.bframes = BFRAME_CHOICES[bframes_idx];
             }
-            hint(ui, color, "Mais quadros B comprimem melhor, mas aumentam o atraso. 0 = menor atraso.");
+            hint(ui, color, tr("Mais quadros B comprimem melhor, mas aumentam o atraso. 0 = menor atraso."));
 
             ui.add_space(8.0);
-            field_label(ui, color, "Bitrate do áudio");
+            field_label(ui, color, tr("Bitrate do áudio"));
             let mut audio_idx = nearest_index(&AUDIO_BITRATES, enc.audio_bitrate_kbps);
             let labels: Vec<String> = AUDIO_BITRATES.iter().map(|b| format!("{b}k")).collect();
             let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
@@ -402,7 +402,7 @@ fn encoder_controls(
             {
                 enc.audio_bitrate_kbps = AUDIO_BITRATES[audio_idx];
             }
-            hint(ui, color, "160 kbps é bom para voz e música. Use 256 ou 320 para música com mais detalhe.");
+            hint(ui, color, tr("160 kbps é bom para voz e música. Use 256 ou 320 para música com mais detalhe."));
 
             if matches!(target, EncoderTarget::Stream) {
                 ui.add_space(8.0);
@@ -486,7 +486,7 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         .padding(Margin::same(16))
         .fill_width(true)
         .show(ui, |ui| {
-            theme::section_heading(ui, "SAÍDA DE TRANSMISSÃO", &prism);
+            theme::section_heading(ui, tr("SAÍDA DE TRANSMISSÃO"), &prism);
             ui.add_space(10.0);
 
             encoder_controls(ui, app, EncoderTarget::Stream, EncoderPart::Basic, color);
@@ -503,7 +503,7 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             ui.add_space(12.0);
 
             // ---- Bitrate máximo (arrastar atualiza a UI; persiste ao soltar)
-            field_label(ui, color, "Bitrate máximo");
+            field_label(ui, color, tr("Bitrate máximo"));
             let mut kbps = app.settings.quality.max_bitrate_kbps;
             let commit = commit_slider(ui, &mut kbps, 1000.0..=40000.0, " kbps");
             app.settings.quality.max_bitrate_kbps = kbps;
@@ -513,7 +513,7 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             hint(
                 ui,
                 color,
-                "Teto de bitrate enviado à plataforma. Para 1080p, 4000–6000 kbps costuma bastar.",
+                tr("Teto de bitrate enviado à plataforma. Para 1080p, 4000–6000 kbps costuma bastar."),
             );
 
             ui.add_space(12.0);
@@ -523,7 +523,7 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
             // ---- Codec do preview remoto (WebRTC): não muda o encoder da transmissão
             egui::CollapsingHeader::new(
-                RichText::new("Prévia remota")
+                RichText::new(tr("Prévia remota"))
                     .size(12.5)
                     .semibold()
                     .color(color),
@@ -531,7 +531,7 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             .id_salt("preview_codec")
             .default_open(false)
             .show(ui, |ui| {
-                field_label(ui, color, "Codec da prévia (WebRTC)");
+                field_label(ui, color, tr("Codec da prévia (WebRTC)"));
                 let mut codec_idx = PREVIEW_CODECS
                     .iter()
                     .position(|(_, _, c)| *c == app.settings.quality.codec)
@@ -548,7 +548,7 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 hint(
                     ui,
                     color,
-                    "Só afeta a prévia enviada a outros aparelhos. A transmissão usa o encoder acima.",
+                    tr("Só afeta a prévia enviada a outros aparelhos. A transmissão usa o encoder acima."),
                 );
             });
         });
@@ -561,7 +561,7 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         .padding(Margin::same(16))
         .fill_width(true)
         .show(ui, |ui| {
-            theme::section_heading(ui, "GRAVAÇÃO", &prism);
+            theme::section_heading(ui, tr("GRAVAÇÃO"), &prism);
             ui.add_space(10.0);
 
             // ---- Pasta da gravação
@@ -571,7 +571,7 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 .as_deref()
                 .map(PathBuf::from)
                 .unwrap_or_else(RecorderEngine::default_output_dir);
-            field_label(ui, color, "Pasta da gravação");
+            field_label(ui, color, tr("Pasta da gravação"));
             ui.label(
                 RichText::new(folder.display().to_string())
                     .monospace()
@@ -581,7 +581,7 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 if theme::button(
                     ui,
-                    "Escolher pasta…",
+                    tr("Escolher pasta…"),
                     BtnOpts::new(Btn::Accent).icon(Icon::Folder),
                 )
                 .clicked()
@@ -594,7 +594,7 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 }
                 if theme::button(
                     ui,
-                    "Abrir pasta",
+                    tr("Abrir pasta"),
                     BtnOpts::new(Btn::Secondary).icon(Icon::Folder),
                 )
                 .clicked()
@@ -606,7 +606,7 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             ui.add_space(12.0);
 
             // ---- Formato do arquivo
-            field_label(ui, color, "Formato do arquivo");
+            field_label(ui, color, tr("Formato do arquivo"));
             let mut fmt_idx = FORMATS
                 .iter()
                 .position(|(_, _, f)| *f == app.settings.recording.format)
@@ -710,7 +710,7 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             // ---- Encoder da gravação (ou o mesmo da transmissão)
             let mut use_stream = app.settings.recording.use_stream_encoder;
             if ui
-                .add(GlassToggle::new(&mut use_stream).label("Usar o mesmo encoder da transmissão"))
+                .add(GlassToggle::new(&mut use_stream).label(tr("Usar o mesmo encoder da transmissão")))
                 .changed()
             {
                 app.settings.recording.use_stream_encoder = use_stream;
@@ -720,7 +720,7 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 hint(
                     ui,
                     color,
-                    "A gravação usa as mesmas configurações de encoder da transmissão.",
+                    tr("A gravação usa as mesmas configurações de encoder da transmissão."),
                 );
             } else {
                 ui.add_space(10.0);
@@ -744,10 +744,10 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         .padding(Margin::same(16))
         .fill_width(true)
         .show(ui, |ui| {
-            theme::section_heading(ui, "REPLAY INSTANTÂNEO", &prism);
+            theme::section_heading(ui, tr("REPLAY INSTANTÂNEO"), &prism);
             ui.add_space(10.0);
 
-            field_label(ui, color, "Duração do buffer de replay");
+            field_label(ui, color, tr("Duração do buffer de replay"));
             let mut seconds = app.settings.studio.replay_buffer_seconds;
             let commit = commit_slider(ui, &mut seconds, REPLAY_RANGE, " s");
             app.settings.studio.replay_buffer_seconds = seconds;
@@ -757,7 +757,7 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             hint(
                 ui,
                 color,
-                "A tecla de replay salva os últimos segundos indicados acima, mesmo depois do momento.",
+                tr("A tecla de replay salva os últimos segundos indicados acima, mesmo depois do momento."),
             );
         });
 }

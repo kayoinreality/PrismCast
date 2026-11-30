@@ -93,7 +93,7 @@ pub(crate) fn show_video_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         .padding(Margin::same(16))
         .fill_width(true)
         .show(ui, |ui| {
-            theme::section_heading(ui, "VÍDEO", &prism);
+            theme::section_heading(ui, tr("VÍDEO"), &prism);
             ui.add_space(10.0);
 
             if live {
