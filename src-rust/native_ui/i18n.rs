@@ -1106,7 +1106,7 @@ pub const EN: &[(&str, &str)] = &[
     ("NO AR", "ON AIR"),
     ("Abrir em janela própria", "Open in its own window"),
     ("Todos", "All"),
-    ("Responder em todos os chats…", "Reply in all chats…"),
+    ("Responder no chat da Twitch…", "Reply in Twitch chat…"),
     // Fase 2c
     ("Adicionar destino", "Add destination"),
     ("Plataformas", "Platforms"),

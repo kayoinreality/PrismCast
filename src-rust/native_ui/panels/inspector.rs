@@ -69,7 +69,7 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 if theme::button(
                     ui,
                     tr("Tela"),
-                    BtnOpts::new(Btn::Accent).icon(Icon::Monitor).small(),
+                    BtnOpts::new(Btn::Secondary).icon(Icon::Monitor).small(),
                 )
                 .clicked()
                 {
@@ -1951,7 +1951,7 @@ pub(crate) fn chat_body(
                     .desired_width(ui.available_width())
                     .font(theme::font(ui, 12.5, FontWeight::Regular))
                     .hint_text(
-                        egui::RichText::new(tr("Responder em todos os chats…")).color(p.fg_3),
+                        egui::RichText::new(tr("Responder no chat da Twitch…")).color(p.fg_3),
                     ),
             );
             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {

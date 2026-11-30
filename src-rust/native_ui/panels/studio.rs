@@ -253,6 +253,19 @@ pub(crate) fn show_studio_workspace(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                     Sense::drag(),
                                 )
                                 .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                            // Hairline entre as colunas da doca (SPEC §3.3); mais clara ao arrastar.
+                            let p = theme::pal(ui);
+                            let line = if gap.hovered() || gap.dragged() {
+                                p.line_2
+                            } else {
+                                p.line
+                            };
+                            let cx = gap_rect.center().x.round() + 0.5;
+                            ui.painter().vline(
+                                cx,
+                                gap_rect.y_range(),
+                                egui::Stroke::new(1.0, line),
+                            );
                             if gap.dragged() {
                                 layout::drag_column_splitter(
                                     &mut app.settings.ui_appearance.dock_layout,

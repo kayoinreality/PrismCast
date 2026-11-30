@@ -1520,13 +1520,23 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 let meter_r = meter_l.translate(egui::vec2(METER_W + METER_GAP, 0.0));
                 theme::paint_vertical_meter(ui, meter_l, prog_peak, prog_hold, false);
                 theme::paint_vertical_meter(ui, meter_r, prog_peak, prog_hold, false);
+                // Rótulos da escala: presos dentro do corpo e omitidos quando ficariam a menos de
+                // 10 px do anterior (docas baixas), para não cortar nem se sobrepor.
+                let font = theme::num_font(ui, 9.0, FontWeight::Regular);
+                let half = 5.0;
+                let mut last_y = f32::NEG_INFINITY;
                 for (db, label) in [(0.0, "0"), (-12.0, "−12"), (-24.0, "−24"), (-48.0, "−48")] {
-                    let y = body.bottom() - body.height() * theme::db_to_frac(db);
+                    let y = (body.bottom() - body.height() * theme::db_to_frac(db))
+                        .clamp(body.top() + half, body.bottom() - half);
+                    if y - last_y < 10.0 {
+                        continue;
+                    }
+                    last_y = y;
                     ui.painter().text(
                         egui::pos2(meter_r.right() + 4.0, y),
                         Align2::LEFT_CENTER,
                         label,
-                        theme::num_font(ui, 9.0, FontWeight::Regular),
+                        font.clone(),
                         pal.fg_4,
                     );
                 }
