@@ -16,8 +16,9 @@ use crate::native_ui::icons::{paint_icon, Icon};
 use crate::protocol::{UiAccent, UiAppearanceSettings, UiThemePreset};
 use egui::text::LayoutJob;
 use egui::{
-    pos2, vec2, Color32, Context, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense,
-    Shadow, Shape, Stroke, StrokeKind, TextFormat, Ui, Vec2,
+    pos2, vec2, Color32, Context, CornerRadius, FontData, FontFamily, FontId, FontInsert,
+    FontPriority, Id, InsertFontFamily, Mesh, Painter, Pos2, Rect, Response, Sense, Shadow, Shape,
+    Stroke, StrokeKind, TextFormat, Ui, Vec2,
 };
 use egui_prismglass::{
     animate_hover, animate_pulse, paint_glass_surface, paint_prism_backdrop, prism_font,
@@ -25,20 +26,121 @@ use egui_prismglass::{
     PrismContextExt, PrismNeutrals, PrismTheme, SurfaceStyle, ThemeMode,
 };
 
-// ------------------------------------------------------------------ Cores de Marca Broadcast
+// ------------------------------------------------------------------ Tokens (redesign v5)
 
-pub const TALLY: Color32 = Color32::from_rgb(0xD6, 0x36, 0x26);
-pub const TALLY_HOVER: Color32 = Color32::from_rgb(0xE6, 0x45, 0x35);
-pub const TALLY_DARK: Color32 = Color32::from_rgb(0xB3, 0x29, 0x1B);
+/// Neutros do redesign (SPEC §1.1 e §1.3). A interface é neutra; a cor aparece só como sinal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    /// Fundo da janela, palco, trilho e barras (preto no escuro, branco no claro).
+    pub black: Color32,
+    /// Painéis e cards, grupos de lista, campo de busca.
+    pub ink_1: Color32,
+    /// Hover, campos numéricos, trilho de medidor.
+    pub ink_2: Color32,
+    /// Item ativo de lista e nav, campos.
+    pub ink_3: Color32,
+    /// Segmento ativo, trilho de slider e toggle desligado.
+    pub ink_4: Color32,
+    /// Hairline de 1 px em toda borda.
+    pub line: Color32,
+    /// Borda de botão secundário, popup e seleção de linha.
+    pub line_2: Color32,
+    /// Texto principal, botão primário (fundo), alças de seleção.
+    pub fg: Color32,
+    /// Texto secundário.
+    pub fg_2: Color32,
+    /// Rótulos, ícones inativos, telemetria.
+    pub fg_3: Color32,
+    /// Desabilitado, itens ocultos, dicas de atalho.
+    pub fg_4: Color32,
+}
 
-pub const METER_OK: Color32 = Color32::from_rgb(0x33, 0xB0, 0x6B);
-pub const METER_WARN: Color32 = Color32::from_rgb(0xD9, 0x8A, 0x22);
-pub const METER_CLIP: Color32 = Color32::from_rgb(0xE0, 0x3E, 0x2D);
+/// Tema Escuro (padrão): preto liso com neutros frios.
+pub const DARK: Palette = Palette {
+    black: Color32::from_rgb(0x00, 0x00, 0x00),
+    ink_1: Color32::from_rgb(0x0A, 0x0A, 0x0B),
+    ink_2: Color32::from_rgb(0x12, 0x12, 0x14),
+    ink_3: Color32::from_rgb(0x1A, 0x1A, 0x1D),
+    ink_4: Color32::from_rgb(0x26, 0x26, 0x2A),
+    line: rgba(255, 255, 255, 19),
+    line_2: rgba(255, 255, 255, 33),
+    fg: Color32::from_rgb(0xF5, 0xF5, 0xF7),
+    fg_2: Color32::from_rgb(0xA1, 0xA1, 0xA6),
+    fg_3: Color32::from_rgb(0x6E, 0x6E, 0x73),
+    fg_4: Color32::from_rgb(0x45, 0x45, 0x4A),
+};
 
-pub const SPEC_RED: Color32 = Color32::from_rgb(0xFF, 0x3E, 0x52);
-pub const SPEC_AMBER: Color32 = Color32::from_rgb(0xFF, 0xAE, 0x2B);
-pub const SPEC_TEAL: Color32 = Color32::from_rgb(0x18, 0xDC, 0xB8);
-pub const SPEC_BLUE: Color32 = Color32::from_rgb(0x38, 0x92, 0xFF);
+/// Tema Claro: inversão simples da escala do escuro.
+pub const LIGHT: Palette = Palette {
+    black: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    ink_1: Color32::from_rgb(0xF5, 0xF5, 0xF7),
+    ink_2: Color32::from_rgb(0xED, 0xED, 0xF0),
+    ink_3: Color32::from_rgb(0xE4, 0xE4, 0xE8),
+    ink_4: Color32::from_rgb(0xD4, 0xD4, 0xD9),
+    line: rgba(0, 0, 0, 20),
+    line_2: rgba(0, 0, 0, 36),
+    fg: Color32::from_rgb(0x0A, 0x0A, 0x0B),
+    fg_2: Color32::from_rgb(0x4A, 0x4A, 0x50),
+    fg_3: Color32::from_rgb(0x7A, 0x7A, 0x80),
+    fg_4: Color32::from_rgb(0xB0, 0xB0, 0xB6),
+};
+
+/// Paleta do modo escolhido (`true` = Escuro).
+pub fn palette_for(dark: bool) -> Palette {
+    if dark {
+        DARK
+    } else {
+        LIGHT
+    }
+}
+
+/// Paleta do contexto, pela polaridade ativa do egui.
+pub fn palette(ctx: &Context) -> Palette {
+    palette_for(ctx.global_style().visuals.dark_mode)
+}
+
+/// Paleta da interface em `ui`.
+pub fn pal(ui: &Ui) -> Palette {
+    palette(ui.ctx())
+}
+
+/// Paleta a partir do tema do PrismCast (fonte de verdade dos componentes).
+fn pal_of(theme: &PrismTheme) -> Palette {
+    palette_for(theme.mode == ThemeMode::Dark)
+}
+
+// ------------------------------------------------------------------ Espectro
+
+pub const SPEC_RED: Color32 = Color32::from_rgb(0xE5, 0x44, 0x3B);
+pub const SPEC_ORANGE: Color32 = Color32::from_rgb(0xF0, 0x8A, 0x24);
+pub const SPEC_YELLOW: Color32 = Color32::from_rgb(0xF5, 0xCF, 0x3A);
+pub const SPEC_GREEN: Color32 = Color32::from_rgb(0x39, 0xB8, 0x6A);
+pub const SPEC_BLUE: Color32 = Color32::from_rgb(0x2E, 0x8B, 0xDB);
+pub const SPEC_VIOLET: Color32 = Color32::from_rgb(0x7A, 0x4F, 0xD0);
+
+/// Alias de compatibilidade: o âmbar virou o amarelo de atenção.
+pub const SPEC_AMBER: Color32 = SPEC_YELLOW;
+/// Alias de compatibilidade: o teal virou o verde de OK/conectado.
+pub const SPEC_TEAL: Color32 = SPEC_GREEN;
+
+/// As seis cores do espectro, na ordem da esquerda para a direita.
+pub const SPECTRUM: [Color32; 6] = [
+    SPEC_RED,
+    SPEC_ORANGE,
+    SPEC_YELLOW,
+    SPEC_GREEN,
+    SPEC_BLUE,
+    SPEC_VIOLET,
+];
+
+/// Tally = vermelho "no ar" / gravando / destrutivo (derivado de `SPEC_RED`).
+pub const TALLY: Color32 = SPEC_RED;
+pub const TALLY_HOVER: Color32 = Color32::from_rgb(0xEE, 0x5A, 0x50);
+pub const TALLY_DARK: Color32 = Color32::from_rgb(0xB8, 0x35, 0x2E);
+
+pub const METER_OK: Color32 = SPEC_GREEN;
+pub const METER_WARN: Color32 = SPEC_YELLOW;
+pub const METER_CLIP: Color32 = SPEC_RED;
 
 /// Cores de plataforma usadas em chips do Multichat e destinos.
 pub const TWITCH: Color32 = Color32::from_rgb(0xA9, 0x70, 0xFF);
@@ -61,6 +163,81 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let [br, bg, bb, ba] = b.to_srgba_unmultiplied();
     let l = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
     Color32::from_rgba_unmultiplied(l(ar, br), l(ag, bg), l(ab, bb), l(aa, ba))
+}
+
+/// Cor do espectro na posição cíclica `t` (0..1): interpola as seis cores em ordem.
+fn spectrum_cyclic(t: f32) -> Color32 {
+    let x = t.rem_euclid(1.0) * SPECTRUM.len() as f32;
+    let i = (x.floor() as usize).min(SPECTRUM.len() - 1);
+    let f = x - i as f32;
+    mix(SPECTRUM[i], SPECTRUM[(i + 1) % SPECTRUM.len()], f)
+}
+
+/// Gradiente de medidor por nível (SPEC §1.2): verde até 62%, amarelo em 80%, laranja em 90%,
+/// vermelho em 100%.
+fn meter_color(frac: f32) -> Color32 {
+    if frac <= 0.62 {
+        SPEC_GREEN
+    } else if frac <= 0.80 {
+        mix(SPEC_GREEN, SPEC_YELLOW, (frac - 0.62) / 0.18)
+    } else if frac <= 0.90 {
+        mix(SPEC_YELLOW, SPEC_ORANGE, (frac - 0.80) / 0.10)
+    } else {
+        mix(SPEC_ORANGE, SPEC_RED, (frac - 0.90) / 0.10)
+    }
+}
+
+/// Pinta o gradiente espectral horizontal de `rect` (seis cores da esquerda para a direita),
+/// deslocado ciclicamente por `phase` (0..1). Usado na linha de luz e na borda do Encerrar.
+pub fn paint_spectrum_rect(painter: &Painter, rect: Rect, phase: f32) {
+    const STEPS: usize = 48;
+    let mut mesh = Mesh::default();
+    // Cinco intervalos entre as seis cores: a última cor cai exatamente na borda direita.
+    let span = (SPECTRUM.len() - 1) as f32 / SPECTRUM.len() as f32;
+    for i in 0..=STEPS {
+        let f = i as f32 / STEPS as f32;
+        let x = rect.left() + rect.width() * f;
+        let col = spectrum_cyclic(f * span + phase);
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(pos2(x, rect.top()), col);
+        mesh.colored_vertex(pos2(x, rect.bottom()), col);
+        if i > 0 {
+            mesh.add_triangle(base - 2, base - 1, base);
+            mesh.add_triangle(base - 1, base + 1, base);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Borda de 1 px com o espectro cíclico ao longo do contorno de `rect` (cantos de raio
+/// `radius`). `phase` desloca o espectro (0..1).
+pub fn paint_spectrum_stroke(painter: &Painter, rect: Rect, radius: f32, phase: f32) {
+    const ARC: usize = 6;
+    let r = radius.clamp(0.0, rect.width().min(rect.height()) * 0.5);
+    // Centros dos quatro cantos e ângulo inicial de cada arco (y para baixo).
+    let corners = [
+        (rect.right() - r, rect.top() + r, -90.0_f32),
+        (rect.right() - r, rect.bottom() - r, 0.0),
+        (rect.left() + r, rect.bottom() - r, 90.0),
+        (rect.left() + r, rect.top() + r, 180.0),
+    ];
+    let mut pts = Vec::with_capacity(corners.len() * (ARC + 1));
+    for (cx, cy, start) in corners {
+        for k in 0..=ARC {
+            let a = (start + 90.0 * k as f32 / ARC as f32).to_radians();
+            pts.push(pos2(cx + r * a.cos(), cy + r * a.sin()));
+        }
+    }
+    let n = pts.len();
+    let lengths: Vec<f32> = (0..n).map(|i| pts[i].distance(pts[(i + 1) % n])).collect();
+    let total = lengths.iter().sum::<f32>().max(1.0);
+    let mut acc = 0.0;
+    for i in 0..n {
+        let mid = acc + lengths[i] * 0.5;
+        acc += lengths[i];
+        let col = spectrum_cyclic(mid / total + phase);
+        painter.line_segment([pts[i], pts[(i + 1) % n]], Stroke::new(1.0, col));
+    }
 }
 
 // ------------------------------------------------------------------ Construção de Temas
@@ -89,7 +266,36 @@ fn solid_surface(fill: Color32, border: Color32, radius: f32) -> GlassSurfaceTok
     }
 }
 
-/// Neutros carbono quentes do PrismCast (substituem a rampa fria do Prism Dark).
+/// Camada flutuante (popups, menus, modais, toasts): vidro fosco quase preto + sombra longa.
+fn floating_surface(dark: bool) -> GlassSurfaceTokens {
+    let (tint, border, shadow) = if dark {
+        (
+            rgba(14, 14, 16, 235),
+            rgba(255, 255, 255, 33),
+            Color32::from_black_alpha(179),
+        )
+    } else {
+        (
+            rgba(250, 250, 251, 235),
+            rgba(0, 0, 0, 36),
+            Color32::from_black_alpha(46),
+        )
+    };
+    let mut t = solid_surface(tint, border, 16.0);
+    t.gradient_top = tint;
+    t.gradient_bottom = tint;
+    t.blur_radius = 24.0;
+    t.blur_tint_alpha = 0.92;
+    t.shadow = Shadow {
+        offset: [0, 30],
+        blur: 80,
+        spread: 0,
+        color: shadow,
+    };
+    t
+}
+
+/// Neutros carbono quentes do PrismCarbon (substituem a rampa fria do Prism Dark).
 pub const CARBON_NEUTRALS: PrismNeutrals = PrismNeutrals {
     surface: Color32::from_rgb(20, 19, 17),
     raised: Color32::from_rgb(27, 26, 23),
@@ -102,9 +308,9 @@ pub const CARBON_NEUTRALS: PrismNeutrals = PrismNeutrals {
     muted: Color32::from_rgb(98, 94, 86),
 };
 
-/// **Prism Carbon**: a identidade PrismCast reconstruída na linguagem Prism (Layered) —
-/// chassi carbono fosco quente, tipografia marfim, Aurora espectral (vermelho/âmbar/turquesa/azul)
-/// visível apenas nas frestas e no vidro da barra lateral.
+/// **PrismCarbon** (legado): a identidade anterior reconstruída na linguagem Prism (Layered) —
+/// chassi carbono fosco quente, tipografia marfim, Aurora espectral visível apenas nas frestas e
+/// no vidro da barra lateral.
 pub fn prism_carbon_theme() -> PrismTheme {
     let mut theme = PrismTheme::prism(ThemeMode::Dark, SurfaceStyle::Layered);
     theme.name = "Prism Carbon".to_owned();
@@ -137,6 +343,63 @@ pub fn prism_carbon_theme() -> PrismTheme {
     theme.surface_floating.gradient_top = rgba(33, 32, 28, 226);
     theme.surface_floating.gradient_bottom = rgba(33, 32, 28, 238);
     theme
+}
+
+/// Tema monocromático do redesign (Escuro ou Claro): superfícies sólidas, hairlines, acento =
+/// tinta (`fg`) e espectro só como sinal. Sem auroras, sem especular e com vidro apenas flutuante.
+fn mono_theme(dark: bool) -> PrismTheme {
+    let p = palette_for(dark);
+    let mode = if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    let mut theme = PrismTheme::prism(mode, SurfaceStyle::Layered);
+    theme.name = if dark { "Escuro" } else { "Claro" }.to_owned();
+
+    let pp = &mut theme.palette;
+    pp.canvas = p.black;
+    pp.canvas_secondary = p.black;
+    pp.orb_primary = p.black;
+    pp.orb_secondary = p.black;
+    pp.orb_accent = p.black;
+    pp.text_primary = p.fg;
+    pp.text_secondary = p.fg_2;
+    pp.text_muted = p.fg_3;
+    pp.accent = p.fg;
+    pp.accent_warm = p.fg;
+    pp.success = SPEC_GREEN;
+    pp.warning = SPEC_YELLOW;
+    pp.danger = SPEC_RED;
+
+    theme.neutrals = PrismNeutrals {
+        surface: p.ink_1,
+        raised: p.ink_2,
+        sunken: p.ink_4,
+        control_on: p.ink_4,
+        border: p.line,
+        border_strong: p.line_2,
+        hover: p.ink_2,
+        selected: p.ink_3,
+        muted: p.fg_4,
+    };
+    // Raios do SPEC §1.4: controles 8, cards 12, popups 16.
+    theme.radius.sm = 6.0;
+    theme.radius.md = 8.0;
+    theme.radius.lg = 12.0;
+    theme.radius.xl = 16.0;
+
+    theme.surface_subtle = solid_surface(p.ink_1, p.line, 12.0);
+    theme.surface_card = solid_surface(p.ink_1, p.line, 12.0);
+    theme.surface_panel = solid_surface(p.black, p.line, 12.0);
+    theme.surface_sidebar = solid_surface(p.black, p.line, 0.0);
+    theme.surface_floating = floating_surface(dark);
+    theme
+}
+
+/// `true` para os presets do redesign (Escuro/Claro): acento monocromático e fundo liso.
+pub fn is_monochrome(preset: UiThemePreset) -> bool {
+    matches!(preset, UiThemePreset::Black | UiThemePreset::White)
 }
 
 /// Aplica a cor de destaque escolhida pelo usuário.
@@ -217,28 +480,17 @@ pub fn accent_is_tally_like(accent: Color32) -> bool {
     dist < TALLY_HUE_WINDOW_DEG
 }
 
-/// Cor para marcar **seleção** (contorno, alças e selo do item no palco, ponto do selo de
-/// proporção fora do ar).
-///
-/// Regra: devolve o destaque do tema; só quando ele é um vermelho vivo parecido com o TALLY
-/// (`accent_is_tally_like`: matiz a menos de ~25° do `TALLY` com saturação ≥ 0.5) troca por um
-/// neutro de alto contraste — branco quente no escuro, grafite no claro. Assim o vermelho
-/// fica reservado ao estado "NO AR"/gravação e a seleção nunca é lida como transmissão ao vivo.
+/// Cor para marcar **seleção** (contorno, alças e etiqueta no palco): o `fg` do tema. A seleção
+/// é neutra e nunca colorida, para não ser lida como sinal de "no ar".
 pub fn selection_color(theme: &PrismTheme) -> Color32 {
-    let accent = theme.palette.accent;
-    if !accent_is_tally_like(accent) {
-        return accent;
-    }
-    if theme.mode == ThemeMode::Dark {
-        Color32::from_rgb(0xF2, 0xEE, 0xE6)
-    } else {
-        Color32::from_rgb(0x26, 0x28, 0x2E)
-    }
+    pal_of(theme).fg
 }
 
 /// Instancia o tema base de um preset (sem ajustes do usuário).
 pub fn base_theme(preset: UiThemePreset) -> PrismTheme {
     match preset {
+        UiThemePreset::Black => mono_theme(true),
+        UiThemePreset::White => mono_theme(false),
         UiThemePreset::PrismCarbon => prism_carbon_theme(),
         UiThemePreset::PrismDark => PrismTheme::prism_dark(),
         UiThemePreset::PrismLight => PrismTheme::prism_light(),
@@ -255,7 +507,10 @@ pub fn base_theme(preset: UiThemePreset) -> PrismTheme {
 /// Constrói o `PrismTheme` completo a partir das preferências persistidas do usuário.
 pub fn build_prism_theme(appearance: &UiAppearanceSettings) -> PrismTheme {
     let mut theme = base_theme(appearance.preset);
-    apply_accent(&mut theme, appearance.accent);
+    // Os presets do redesign têm acento monocromático: a cor de destaque não se aplica.
+    if !is_monochrome(appearance.preset) {
+        apply_accent(&mut theme, appearance.accent);
+    }
     theme.glass_opacity_scale = appearance.glass_opacity.clamp(0.45, 1.55);
     theme.specular_scale = appearance.specular_intensity.clamp(0.0, 1.8);
     theme.radius_scale = appearance.radius_scale.clamp(0.5, 1.4);
@@ -263,13 +518,87 @@ pub fn build_prism_theme(appearance: &UiAppearanceSettings) -> PrismTheme {
     theme
 }
 
-/// Aplica o tema ao contexto `egui` (fontes Inter, visuals e espaçamentos do estúdio).
-pub fn apply_prismcast_theme(ctx: &Context, appearance: &UiAppearanceSettings) -> PrismTheme {
-    // Idempotente: registra Inter (3 pesos + algarismos tabulares) apenas na primeira chamada.
-    egui_prismglass::install_fonts(ctx);
-    crate::native_ui::i18n::set_language(appearance.language);
+/// Id do dado de contexto que guarda a preferência de medidores espectrais.
+fn spectral_meters_id() -> Id {
+    Id::NULL.with("prismcast_spectral_meters")
+}
 
-    let theme = build_prism_theme(appearance);
+/// Medidores espectrais ligados? (padrão `true` antes de qualquer aplicação de tema.)
+fn spectral_meters_on(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(spectral_meters_id()))
+        .unwrap_or(true)
+}
+
+/// Registra Geist (texto e números) uma única vez por contexto. Inter fica como fallback.
+fn register_geist_fonts(ctx: &Context) {
+    let key = Id::NULL.with("prismcast_geist_fonts");
+    if ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false) {
+        return;
+    }
+    let family = |name: &'static str, priority: FontPriority| InsertFontFamily {
+        family: FontFamily::Name(name.into()),
+        priority,
+    };
+    ctx.add_font(FontInsert::new(
+        "geist-regular",
+        FontData::from_static(include_bytes!("../../assets/fonts/Geist-Regular.ttf")),
+        vec![
+            family("prism-400", FontPriority::Highest),
+            InsertFontFamily {
+                family: FontFamily::Proportional,
+                priority: FontPriority::Highest,
+            },
+        ],
+    ));
+    ctx.add_font(FontInsert::new(
+        "geist-medium",
+        FontData::from_static(include_bytes!("../../assets/fonts/Geist-Medium.ttf")),
+        vec![family("prism-500", FontPriority::Highest)],
+    ));
+    ctx.add_font(FontInsert::new(
+        "geist-semibold",
+        FontData::from_static(include_bytes!("../../assets/fonts/Geist-SemiBold.ttf")),
+        vec![family("prism-600", FontPriority::Highest)],
+    ));
+    ctx.add_font(FontInsert::new(
+        "geist-mono-regular",
+        FontData::from_static(include_bytes!("../../assets/fonts/GeistMono-Regular.ttf")),
+        vec![
+            family("prism-num-400", FontPriority::Highest),
+            InsertFontFamily {
+                family: FontFamily::Monospace,
+                priority: FontPriority::Highest,
+            },
+        ],
+    ));
+    ctx.add_font(FontInsert::new(
+        "geist-mono-medium",
+        FontData::from_static(include_bytes!("../../assets/fonts/GeistMono-Medium.ttf")),
+        vec![
+            family("prism-num-500", FontPriority::Highest),
+            family("prism-num-600", FontPriority::Highest),
+        ],
+    ));
+    ctx.data_mut(|d| d.insert_temp(key, true));
+}
+
+/// Aplica o tema ao contexto `egui` (fontes Geist, visuals e espaçamentos do estúdio).
+pub fn apply_prismcast_theme(ctx: &Context, appearance: &UiAppearanceSettings) -> PrismTheme {
+    // Idempotentes: Inter (fallback) e Geist são registrados apenas na primeira chamada.
+    egui_prismglass::install_fonts(ctx);
+    register_geist_fonts(ctx);
+    crate::native_ui::i18n::set_language(appearance.language);
+    ctx.data_mut(|d| d.insert_temp(spectral_meters_id(), appearance.spectral_meters));
+
+    // "Seguir o sistema" escolhe Escuro ou Claro pelo tema do sistema operacional.
+    let mut effective = appearance.clone();
+    if appearance.follow_system {
+        effective.preset = match ctx.system_theme() {
+            Some(egui::Theme::Light) => UiThemePreset::White,
+            _ => UiThemePreset::Black,
+        };
+    }
+    let theme = build_prism_theme(&effective);
     ctx.set_prism_theme(theme.clone());
     apply_prismcast_style(ctx, &theme);
 
@@ -279,10 +608,10 @@ pub fn apply_prismcast_theme(ctx: &Context, appearance: &UiAppearanceSettings) -
 /// Estilo global do estúdio por cima do `set_prism_theme` (visuals, espaçamentos e vidro dos
 /// popups). Reaplique depois de qualquer `ctx.set_prism_theme(..)`, que reescreve os visuals.
 pub fn apply_prismcast_style(ctx: &Context, theme: &PrismTheme) {
-    let prism = theme.surface_style.is_prism();
-    let n = theme.neutrals;
+    let p = pal_of(theme);
     let float = glass_tokens(theme, GlassKind::Popup);
     let modal = glass_tokens(theme, GlassKind::Modal);
+    let control = CornerRadius::same(8);
     ctx.all_styles_mut(|style| {
         // Os painéis pintam a própria superfície; o fundo da janela é o backdrop.
         style.visuals.panel_fill = Color32::TRANSPARENT;
@@ -295,31 +624,40 @@ pub fn apply_prismcast_style(ctx: &Context, theme: &PrismTheme) {
         // fosco (tinta translúcida do material flutuante + hairline + sombra), não opacos.
         let [r, g, b, a] = float.tint.to_srgba_unmultiplied();
         style.visuals.window_fill = Color32::from_rgba_unmultiplied(r, g, b, a.max(200));
-        style.visuals.window_stroke = Stroke::new(float.border_width.max(1.0), float.border);
+        style.visuals.window_stroke = Stroke::new(1.0, p.line_2);
         style.visuals.window_shadow = modal.shadow;
         style.visuals.popup_shadow = float.shadow;
-        // Barra de título da janela ativa e botões com menu aberto: véu translúcido, não sólido.
-        style.visuals.widgets.open.weak_bg_fill = with_alpha(theme.palette.text_primary, 16);
-        style.visuals.menu_corner_radius = corner_u8(float.corner_radius);
+        style.visuals.extreme_bg_color = p.ink_2;
+        style.visuals.text_edit_bg_color = Some(p.ink_2);
+        style.visuals.selection.bg_fill = with_alpha(p.fg, 46);
+        style.visuals.selection.stroke = Stroke::new(1.0, p.fg);
+        style.visuals.menu_corner_radius = corner_u8(12.0);
         style.visuals.window_corner_radius = corner_u8(modal.corner_radius);
-        if prism {
-            style.visuals.extreme_bg_color = match theme.mode {
-                ThemeMode::Dark => n.sunken,
-                ThemeMode::Light => n.raised,
-            };
-            style.visuals.text_edit_bg_color = Some(match theme.mode {
-                ThemeMode::Dark => n.raised,
-                ThemeMode::Light => Color32::WHITE,
-            });
-        } else {
-            style.spacing.button_padding = vec2(11.0, 6.0);
+        let w = &mut style.visuals.widgets;
+        w.noninteractive.bg_fill = p.black;
+        w.noninteractive.weak_bg_fill = p.black;
+        w.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
+        w.noninteractive.fg_stroke = Stroke::new(1.0, p.fg_2);
+        w.noninteractive.corner_radius = control;
+        for (vis, fill) in [
+            (&mut w.inactive, p.ink_2),
+            (&mut w.hovered, p.ink_3),
+            (&mut w.active, p.ink_4),
+            (&mut w.open, p.ink_3),
+        ] {
+            vis.bg_fill = fill;
+            vis.weak_bg_fill = fill;
+            vis.bg_stroke = Stroke::new(1.0, Color32::TRANSPARENT);
+            vis.fg_stroke = Stroke::new(1.0, p.fg);
+            vis.corner_radius = control;
         }
     });
 }
 
 // ------------------------------------------------------------------ Backdrop
 
-/// Pinta o backdrop do tema (Aurora nos presets Prism) e a assinatura espectral de 2 px no topo.
+/// Pinta o fundo do estúdio. Escuro/Claro: fundo liso (`black`), sem auroras nem gradientes.
+/// Presets legados mantêm o backdrop com auroras e a assinatura espectral de 2 px no topo.
 pub fn paint_studio_backdrop(
     ui: &Ui,
     rect: Rect,
@@ -327,6 +665,10 @@ pub fn paint_studio_backdrop(
     appearance: &UiAppearanceSettings,
     time_sec: f64,
 ) {
+    if is_monochrome(appearance.preset) || appearance.follow_system {
+        ui.painter().rect_filled(rect, 0.0, pal_of(theme).black);
+        return;
+    }
     let anim_t = if appearance.animate_backdrop {
         time_sec as f32
     } else {
@@ -400,16 +742,15 @@ pub fn num_text(
         .color(color)
 }
 
-/// Rótulo em caixa-alta com espaçamento de letras (eyebrow), usado nos cabeçalhos de seção.
+/// Rótulo de cabeçalho de seção ou dock: caixa normal, 11.5 px, peso 500 (SPEC §1.5).
 pub fn eyebrow_job(ui: &Ui, title: &str, color: Color32) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.append(
-        &title.to_uppercase(),
+        title,
         0.0,
         TextFormat {
-            font_id: font(ui, 10.5, FontWeight::Semibold),
+            font_id: font(ui, 11.5, FontWeight::Medium),
             color,
-            extra_letter_spacing: 0.7,
             ..Default::default()
         },
     );
@@ -472,15 +813,9 @@ impl RichTextWeight for egui::RichText {
 
 // ------------------------------------------------------------------ Superfícies & Helpers de Cor
 
-/// Overlay de seleção para linhas/cartões (adaptado a cada material).
+/// Fundo de linha ou cartão selecionado (SPEC §2: `INK_2`, com contorno `LINE_2`).
 pub fn selected_card_tint(theme: &PrismTheme) -> Color32 {
-    let a = theme.palette.accent;
-    match (theme.surface_style, theme.mode) {
-        (SurfaceStyle::Minimal, ThemeMode::Light) => Color32::from_rgb(239, 245, 255),
-        (SurfaceStyle::Minimal, ThemeMode::Dark) => Color32::from_rgb(31, 37, 48),
-        (_, ThemeMode::Light) => with_alpha(a, 26),
-        (_, ThemeMode::Dark) => with_alpha(a, 34),
-    }
+    pal_of(theme).ink_2
 }
 
 /// Fundo para superfícies de mídia (palco e miniaturas).
@@ -502,22 +837,14 @@ pub fn paint_elevated_surface(
     paint_glass_surface(painter, rect, &tokens);
 }
 
-/// Cor de hover para linhas e botões fantasmas.
+/// Cor de hover para botões-ícone, chips e fundos sutis (`INK_2`).
 pub fn hover_fill(theme: &PrismTheme) -> Color32 {
-    match (theme.surface_style.is_prism(), theme.mode) {
-        (true, _) => theme.neutrals.hover,
-        (false, ThemeMode::Dark) => Color32::from_rgba_unmultiplied(255, 255, 255, 14),
-        (false, ThemeMode::Light) => Color32::from_rgba_unmultiplied(0, 0, 0, 10),
-    }
+    pal_of(theme).ink_2
 }
 
-/// Cor de linha/divisor hairline do tema.
+/// Cor de linha/divisor hairline do tema (`LINE`).
 pub fn hairline_color(theme: &PrismTheme) -> Color32 {
-    if theme.surface_style.is_prism() {
-        theme.neutrals.border
-    } else {
-        theme.surface_subtle.border
-    }
+    pal_of(theme).line
 }
 
 /// Divisor horizontal hairline de largura total.
@@ -542,48 +869,31 @@ pub fn vsep(ui: &mut Ui, theme: &PrismTheme, height: f32) {
 
 // ------------------------------------------------------------------ Logotipo Óptico
 
-/// Logotipo vetorial nativo do PrismCast adaptado ao tema ativo.
+/// Marca do PrismCast (símbolo `mark` do redesign): triângulo em contorno `fg`, feixe entrando
+/// pela esquerda e três traços saindo pela direita (vermelho, amarelo e azul). Sem azulejo.
 pub fn paint_prism_logo(painter: &Painter, rect: Rect, theme: &PrismTheme) {
-    let c = rect.center();
-    let s = rect.width().min(rect.height());
-    let ink = theme.palette.text_primary;
+    let p = pal_of(theme);
+    // O símbolo é desenhado numa grade de 24 unidades, centralizada no rect.
+    let k = rect.width().min(rect.height()) / 24.0;
+    let origin = rect.center() - vec2(12.0, 12.0) * k;
+    let at = |x: f32, y: f32| origin + vec2(x, y) * k;
+    let w = |units: f32| (units * k).max(1.0);
 
+    let triangle = vec![at(12.0, 3.5), at(21.0, 19.5), at(3.0, 19.5)];
+    painter.add(Shape::closed_line(triangle, Stroke::new(w(1.6), p.fg)));
+    painter.line_segment([at(1.0, 14.2), at(8.2, 11.6)], Stroke::new(w(1.4), p.fg));
     painter.line_segment(
-        [
-            pos2(rect.left() + s * 0.04, c.y + s * 0.08),
-            pos2(c.x - s * 0.14, c.y - s * 0.01),
-        ],
-        Stroke::new(1.8_f32, ink),
+        [at(15.4, 10.6), at(23.0, 13.0)],
+        Stroke::new(w(1.1), SPEC_RED),
     );
-    let rays = [
-        (-0.18, SPEC_RED),
-        (-0.05, SPEC_AMBER),
-        (0.08, SPEC_TEAL),
-        (0.21, SPEC_BLUE),
-    ];
-    for (dy, col) in rays {
-        painter.line_segment(
-            [
-                pos2(c.x + s * 0.12, c.y - s * 0.02 + dy * s * 0.25),
-                pos2(rect.right() - s * 0.03, c.y + dy * s),
-            ],
-            Stroke::new(1.6_f32, col),
-        );
-    }
-    let glass_fill = match theme.mode {
-        ThemeMode::Dark => Color32::from_rgba_unmultiplied(241, 237, 228, 38),
-        ThemeMode::Light => Color32::from_rgba_unmultiplied(18, 19, 23, 22),
-    };
-    let pts = vec![
-        pos2(c.x - s * 0.02, rect.top() + s * 0.12),
-        pos2(c.x - s * 0.30, rect.bottom() - s * 0.14),
-        pos2(c.x + s * 0.26, rect.bottom() - s * 0.14),
-    ];
-    painter.add(Shape::convex_polygon(
-        pts,
-        glass_fill,
-        Stroke::new(1.5_f32, ink),
-    ));
+    painter.line_segment(
+        [at(15.7, 11.2), at(23.0, 14.6)],
+        Stroke::new(w(1.1), SPEC_YELLOW),
+    );
+    painter.line_segment(
+        [at(16.0, 11.8), at(23.0, 16.2)],
+        Stroke::new(w(1.1), SPEC_BLUE),
+    );
 }
 
 // ------------------------------------------------------------------ Botões
@@ -660,133 +970,67 @@ impl BtnOpts {
     }
 }
 
-/// Resolve (preenchimento, borda, cor do texto) para um estilo/estado.
+/// Resolve (preenchimento, borda, cor do texto) para um estilo/estado (SPEC §2).
+///
+/// Primário = fundo `fg`, texto preto (Accent e Tally). Secundário = borda `LINE_2`. Fantasma
+/// sem borda. Perigo = vermelho 12% com borda 35%.
 fn button_colors(
     theme: &PrismTheme,
     o: &BtnOpts,
     hovered: bool,
     pressed: bool,
 ) -> (Color32, Color32, Color32) {
-    let p = &theme.palette;
-    let dark = theme.mode == ThemeMode::Dark;
-    let n = theme.neutrals;
-    let frosted = matches!(
-        theme.surface_style,
-        SurfaceStyle::Frosted | SurfaceStyle::Glass
-    );
-    let shade = |c: Color32| {
-        if pressed {
-            mix(c, Color32::BLACK, 0.14)
-        } else if hovered {
-            mix(c, Color32::WHITE, 0.09)
-        } else {
-            c
-        }
-    };
-    let on = |fill: Color32| {
-        let [r, g, b, _] = fill.to_srgba_unmultiplied();
-        let luma = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
-        if luma > 160.0 {
-            Color32::from_rgb(14, 15, 16)
-        } else {
-            Color32::WHITE
-        }
-    };
+    let p = pal_of(theme);
     match o.style {
-        Btn::Accent => {
-            let f = shade(p.accent);
-            (f, Color32::TRANSPARENT, on(f))
-        }
-        Btn::Tally => {
-            let f = if pressed {
-                TALLY_DARK
+        Btn::Accent | Btn::Tally => {
+            let fill = if pressed {
+                mix(p.fg, p.fg_2, 0.25)
             } else if hovered {
-                TALLY_HOVER
+                mix(p.fg, p.fg_2, 0.12)
             } else {
-                TALLY
+                p.fg
             };
-            (f, Color32::TRANSPARENT, Color32::WHITE)
+            (fill, Color32::TRANSPARENT, p.black)
         }
         Btn::Danger => {
-            if hovered || pressed {
-                (shade(p.danger), Color32::TRANSPARENT, Color32::WHITE)
+            let fill = if hovered || pressed {
+                with_alpha(SPEC_RED, if pressed { 80 } else { 56 })
             } else {
-                (Color32::TRANSPARENT, with_alpha(p.danger, 150), p.danger)
-            }
+                with_alpha(SPEC_RED, 31)
+            };
+            (fill, with_alpha(SPEC_RED, 89), SPEC_RED)
         }
-        Btn::Secondary | Btn::Ghost => {
+        Btn::Ghost => {
+            let txt = if hovered || pressed { p.fg } else { p.fg_2 };
+            (Color32::TRANSPARENT, Color32::TRANSPARENT, txt)
+        }
+        Btn::Secondary => {
             if o.selected {
-                let base = if dark { 40 } else { 30 };
-                let a = if hovered { base + 12 } else { base };
-                return (
-                    with_alpha(p.accent, a),
-                    with_alpha(p.accent, 120),
-                    if dark {
-                        mix(p.accent, Color32::WHITE, 0.35)
-                    } else {
-                        mix(p.accent, Color32::BLACK, 0.18)
-                    },
-                );
+                return (p.ink_3, p.line_2, p.fg);
             }
-            let ghost = o.style == Btn::Ghost;
-            let (fill, border) = if frosted {
-                if dark {
-                    (
-                        rgba(255, 255, 255, if ghost { 0 } else { 16 }),
-                        rgba(255, 255, 255, if ghost { 0 } else { 30 }),
-                    )
-                } else {
-                    (
-                        rgba(255, 255, 255, if ghost { 0 } else { 150 }),
-                        rgba(0, 0, 0, if ghost { 0 } else { 24 }),
-                    )
-                }
-            } else if ghost {
-                (Color32::TRANSPARENT, Color32::TRANSPARENT)
-            } else if theme.surface_style.is_prism() {
-                (n.raised, n.border_strong)
-            } else {
-                (theme.surface_subtle.tint, theme.surface_subtle.border)
-            };
             let fill = if pressed {
-                mix(
-                    fill,
-                    if dark {
-                        Color32::BLACK
-                    } else {
-                        Color32::from_gray(200)
-                    },
-                    0.25,
-                )
-                .gamma_multiply(1.0)
+                p.ink_3
             } else if hovered {
-                let h = hover_fill(theme);
-                if fill.a() == 0 {
-                    h
-                } else {
-                    mix(
-                        fill,
-                        if dark { Color32::WHITE } else { Color32::BLACK },
-                        0.05,
-                    )
-                }
+                p.ink_2
             } else {
-                fill
+                Color32::TRANSPARENT
             };
-            let txt = if ghost && !hovered {
-                p.text_secondary
-            } else {
-                p.text_primary
-            };
-            (fill, border, txt)
+            (fill, p.line_2, p.fg)
         }
     }
 }
 
-/// Botão do estúdio com ícone vetorial opcional, Inter Medium e estados hover/pressed/selected.
+/// Botão do estúdio com ícone vetorial opcional e estados hover/pressed/selected (SPEC §2).
+/// Primários usam peso 600; os demais, 500.
 pub fn button(ui: &mut Ui, label: &str, o: BtnOpts) -> Response {
     let theme = ui.ctx().prism_theme();
-    let font_id = font(ui, o.font_size, FontWeight::Medium);
+    let primary = matches!(o.style, Btn::Accent | Btn::Tally);
+    let weight = if primary {
+        FontWeight::Semibold
+    } else {
+        FontWeight::Medium
+    };
+    let font_id = font(ui, o.font_size, weight);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font_id, theme.palette.text_primary);
@@ -825,25 +1069,8 @@ pub fn button(ui: &mut Ui, label: &str, o: BtnOpts) -> Response {
     } else {
         (theme.radius.md * theme.radius_scale.clamp(0.4, 1.6)).min(o.height * 0.5)
     };
-    let painter = ui.painter();
-    let solid = matches!(o.style, Btn::Accent | Btn::Tally)
-        || (o.style == Btn::Danger && (hovered || pressed));
-    if solid && !pressed {
-        painter.add(
-            Shadow {
-                offset: [0, 1],
-                blur: 3,
-                spread: 0,
-                color: Color32::from_black_alpha(if theme.mode == ThemeMode::Dark {
-                    80
-                } else {
-                    36
-                }),
-            }
-            .as_shape(rect, CornerRadius::same(radius.round() as u8)),
-        );
-    }
     let cr = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
+    let painter = ui.painter();
     if fill.a() > 0 {
         painter.rect_filled(rect, cr, fill.gamma_multiply(alpha));
     }
@@ -853,14 +1080,6 @@ pub fn button(ui: &mut Ui, label: &str, o: BtnOpts) -> Response {
             cr,
             Stroke::new(1.0, border.gamma_multiply(alpha)),
             StrokeKind::Inside,
-        );
-    }
-    if solid {
-        let y = rect.top() + 1.0;
-        painter.hline(
-            (rect.left() + radius)..=(rect.right() - radius),
-            y,
-            Stroke::new(1.0, Color32::from_white_alpha((40.0 * alpha) as u8)),
         );
     }
     let txt = txt.gamma_multiply(alpha);
@@ -893,29 +1112,24 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
     icon_button_ex(ui, icon, tooltip, false, 24.0)
 }
 
-/// Botão de ícone com estado ativo e tamanho customizado.
+/// Botão de ícone com estado ativo e tamanho customizado. Inativo `FG_3`, hover e ativo `FG`.
 pub fn icon_button_ex(ui: &mut Ui, icon: Icon, tooltip: &str, active: bool, size: f32) -> Response {
     let theme = ui.ctx().prism_theme();
+    let p = pal_of(&theme);
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if ui.is_rect_visible(rect) {
         let t = animate_hover(ui.ctx(), resp.id, resp.hovered());
-        let cr = CornerRadius::same((theme.radius.sm * theme.radius_scale).clamp(3.0, 10.0) as u8);
+        let cr = CornerRadius::same((theme.radius.md * theme.radius_scale).clamp(4.0, 10.0) as u8);
         if active {
-            ui.painter()
-                .rect_filled(rect, cr, with_alpha(theme.palette.accent, 38));
+            ui.painter().rect_filled(rect, cr, p.ink_3);
         } else if t > 0.01 {
-            let h = hover_fill(&theme);
             ui.painter()
-                .rect_filled(rect, cr, h.gamma_multiply(t.clamp(0.0, 1.0) * 1.6));
+                .rect_filled(rect, cr, p.ink_2.gamma_multiply(t.clamp(0.0, 1.0)));
         }
-        let col = if active {
-            theme.palette.accent
-        } else {
-            mix(theme.palette.text_muted, theme.palette.text_primary, t)
-        };
+        let col = if active { p.fg } else { mix(p.fg_3, p.fg, t) };
         let inner = (size * 0.56).round();
         paint_icon(
             ui.painter(),
@@ -961,36 +1175,29 @@ pub fn glass_toggle_button(ui: &mut Ui, label: &str, active: bool) -> Response {
 
 // ------------------------------------------------------------------ Linhas de lista & chips
 
-/// Linha de lista clicável de largura total (cenas, fontes, canais).
+/// Linha de lista clicável de largura total (cenas, fontes, canais). Altura típica 32, raio 8.
 ///
-/// Pinta hover/seleção com os neutros do tema e um marcador de 3 px na cor `marker` quando
-/// selecionada. Widgets adicionados dentro de `add_contents` ficam por cima e mantêm a própria
-/// interação (botões de ícone, por exemplo).
+/// Hover `INK_1`; selecionada/ativa `INK_3`. Sem marcador colorido à esquerda: o parâmetro
+/// `_marker` é mantido só por compatibilidade com as chamadas existentes e é ignorado.
+/// Widgets adicionados dentro de `add_contents` ficam por cima e mantêm a própria interação.
 pub fn list_row(
     ui: &mut Ui,
     selected: bool,
     height: f32,
-    marker: Option<Color32>,
+    _marker: Option<Color32>,
     add_contents: impl FnOnce(&mut Ui),
 ) -> Response {
     let theme = ui.ctx().prism_theme();
+    let p = pal_of(&theme);
     // click_and_drag: as linhas também servem de alça para arrastar e reordenar.
     let (rect, resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
     if ui.is_rect_visible(rect) {
-        let cr = CornerRadius::same((theme.radius.md * theme.radius_scale).clamp(4.0, 12.0) as u8);
+        let cr = CornerRadius::same(8);
         if selected {
-            ui.painter()
-                .rect_filled(rect, cr, selected_card_tint(&theme));
-            if let Some(m) = marker {
-                let bar = Rect::from_min_size(
-                    pos2(rect.left() + 1.0, rect.top() + 7.0),
-                    vec2(3.0, rect.height() - 14.0),
-                );
-                ui.painter().rect_filled(bar, 2.0, m);
-            }
+            ui.painter().rect_filled(rect, cr, p.ink_3);
         } else if resp.hovered() {
-            ui.painter().rect_filled(rect, cr, hover_fill(&theme));
+            ui.painter().rect_filled(rect, cr, p.ink_1);
         }
     }
     let mut child = ui.new_child(
@@ -1079,40 +1286,40 @@ pub fn move_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
     }
 }
 
-/// Pastilha compacta com texto em caixa-alta (tipo de fonte, plataforma, resolução).
+/// Pílula de 24 px com contorno `LINE_2`. O texto usa `color` (neutro `FG_2` ou um sinal).
 pub fn chip(ui: &mut Ui, label: &str, color: Color32) -> Response {
     let theme = ui.ctx().prism_theme();
-    let f = font(ui, 9.5, FontWeight::Semibold);
-    let galley = ui.painter().layout_no_wrap(label.to_uppercase(), f, color);
-    let size = vec2(galley.size().x + 10.0, 17.0);
+    let f = font(ui, 11.5, FontWeight::Medium);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), f, color);
+    let size = vec2(galley.size().x + 20.0, 24.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     if ui.is_rect_visible(rect) {
-        let a = if theme.mode == ThemeMode::Dark {
-            30
-        } else {
-            24
-        };
-        ui.painter().rect_filled(rect, 4.0, with_alpha(color, a));
-        ui.painter()
-            .galley(rect.center() - galley.size() * 0.5, galley, color);
+        let p = pal_of(&theme);
+        let painter = ui.painter();
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(12),
+            Stroke::new(1.0, p.line_2),
+            StrokeKind::Inside,
+        );
+        painter.galley(rect.center() - galley.size() * 0.5, galley, color);
     }
     resp
 }
 
-/// Ponto de status com halo (verde OK, âmbar alerta, accent neutro).
+/// Ponto de status de 6 px. Com `pulse`, um anel expande e some (ciclo de ~1,8 s).
 pub fn status_dot(ui: &mut Ui, color: Color32, pulse: bool) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-    let t = if pulse {
-        animate_pulse(ui.ctx(), 0.8)
-    } else {
-        0.0
-    };
-    ui.painter().circle_filled(
-        rect.center(),
-        4.2 + t * 1.6,
-        with_alpha(color, (52.0 + t * 30.0) as u8),
-    );
-    ui.painter().circle_filled(rect.center(), 2.6, color);
+    let c = rect.center();
+    if pulse {
+        let t = animate_pulse(ui.ctx(), 0.55);
+        ui.painter().circle_stroke(
+            c,
+            3.0 + 3.5 * t,
+            Stroke::new(1.0, with_alpha(color, (150.0 * (1.0 - t)) as u8)),
+        );
+    }
+    ui.painter().circle_filled(c, 3.0, color);
 }
 
 /// Ícone avulso alinhado ao texto.
@@ -1122,23 +1329,25 @@ pub fn icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
     resp
 }
 
-/// Tecla de atalho (`Ctrl`, `Z`, `Del`) desenhada como uma pequena capa de teclado.
+/// Tecla de atalho (`Ctrl`, `Z`, `Del`): mono 10.5, fundo `INK_1`, contorno `LINE_2`, base de 2 px.
 pub fn kbd(ui: &mut Ui, key: &str) {
     let theme = ui.ctx().prism_theme();
-    let f = font(ui, 10.0, FontWeight::Medium);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(key.to_owned(), f, theme.palette.text_secondary);
-    let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x + 10.0, 17.0), Sense::hover());
-    let border = hairline_color(&theme);
-    ui.painter().rect_filled(rect, 4.0, hover_fill(&theme));
-    ui.painter()
-        .rect_stroke(rect, 4.0, Stroke::new(1.0, border), StrokeKind::Inside);
-    ui.painter().galley(
-        rect.center() - galley.size() * 0.5,
-        galley,
-        theme.palette.text_secondary,
+    let p = pal_of(&theme);
+    let f = num_font(ui, 10.5, FontWeight::Medium);
+    let galley = ui.painter().layout_no_wrap(key.to_owned(), f, p.fg_2);
+    let (rect, _) = ui.allocate_exact_size(
+        vec2((galley.size().x + 10.0).max(18.0), 18.0),
+        Sense::hover(),
     );
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, p.ink_1);
+    painter.rect_stroke(rect, 5.0, Stroke::new(1.0, p.line_2), StrokeKind::Inside);
+    let base = Rect::from_min_max(
+        pos2(rect.left() + 2.0, rect.bottom() - 3.0),
+        pos2(rect.right() - 2.0, rect.bottom() - 1.0),
+    );
+    painter.rect_filled(base, 1.0, p.line_2);
+    painter.galley(rect.center() - galley.size() * 0.5, galley, p.fg_2);
 }
 
 /// Estado vazio centralizado: ícone em círculo, título e descrição.
@@ -1201,50 +1410,14 @@ pub const DOCK_PADDING: f32 = 10.0;
 pub const DOCK_HEADER_H: f32 = 32.0;
 /// Lado mínimo do alvo de clique das ações do cabeçalho de dock.
 pub const DOCK_ACTION_MIN: f32 = 24.0;
-/// Margem entre o título do dock e o selo de contagem.
+/// Margem entre o título do dock e a contagem.
 const DOCK_COUNT_GAP: f32 = 6.0;
 
-/// Mede o texto do selo de contagem (algarismos tabulares 10.5 px).
-fn count_pill_galley(ui: &Ui, count: usize, theme: &PrismTheme) -> std::sync::Arc<egui::Galley> {
-    ui.painter().layout_no_wrap(
-        count.to_string(),
-        num_font(ui, 10.5, FontWeight::Medium),
-        theme.palette.text_secondary,
-    )
-}
-
-/// Largura do selo de contagem: texto + padding horizontal de 6 px de cada lado.
-fn count_pill_width(galley: &egui::Galley) -> f32 {
-    galley.size().x + 12.0
-}
-
-/// Pinta o selo de contagem (fundo neutro sutil, raio cheio, padding 6×1) com a borda esquerda
-/// em `left`, centrado verticalmente em `center_y`.
-fn paint_count_pill(
-    ui: &Ui,
-    left: f32,
-    center_y: f32,
-    galley: std::sync::Arc<egui::Galley>,
-    theme: &PrismTheme,
-) {
-    let size = vec2(count_pill_width(&galley), galley.size().y + 2.0);
-    let rect = Rect::from_min_size(pos2(left, center_y - size.y * 0.5), size);
-    // Raio cheio: metade da altura.
-    let r = (size.y * 0.5).ceil().clamp(0.0, 255.0) as u8;
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(r), hover_fill(theme));
-    ui.painter().galley(
-        pos2(rect.left() + 6.0, rect.center().y - galley.size().y * 0.5),
-        galley,
-        theme.palette.text_secondary,
-    );
-}
-
-/// Cabeçalho de dock: eyebrow + selo de contagem opcional + ações alinhadas à direita.
+/// Cabeçalho de dock: título em caixa normal (`FG_3`, 11.5/500), contagem opcional em mono
+/// `FG_4`, ações alinhadas à direita.
 ///
 /// Altura fixa de [`DOCK_HEADER_H`]. As ações têm prioridade de espaço (alvos de ≥ 24 px,
-/// espaçamento [`SP_1`]); o título encolhe com reticências quando a largura não basta, e o
-/// cabeçalho nunca exige mais do que a largura disponível.
+/// espaçamento [`SP_1`]); o título encolhe com reticências quando a largura não basta.
 pub fn dock_header(
     ui: &mut Ui,
     title: &str,
@@ -1252,6 +1425,7 @@ pub fn dock_header(
     theme: &PrismTheme,
     actions: impl FnOnce(&mut Ui),
 ) {
+    let p = pal_of(theme);
     let full_w = ui.available_width();
     ui.allocate_ui_with_layout(
         vec2(full_w, DOCK_HEADER_H),
@@ -1268,12 +1442,22 @@ pub fn dock_header(
             if rem <= 0.0 {
                 return;
             }
-            let pill = count.map(|c| count_pill_galley(ui, c, theme));
-            let pill_w = pill.as_ref().map_or(0.0, |g| count_pill_width(g));
-            let gap = if pill.is_some() { DOCK_COUNT_GAP } else { 0.0 };
-            let title_max = (rem - pill_w - gap).max(0.0);
+            let count_galley = count.map(|c| {
+                ui.painter().layout_no_wrap(
+                    c.to_string(),
+                    num_font(ui, 11.0, FontWeight::Regular),
+                    p.fg_4,
+                )
+            });
+            let gap = if count_galley.is_some() {
+                DOCK_COUNT_GAP
+            } else {
+                0.0
+            };
+            let count_w = count_galley.as_ref().map_or(0.0, |g| g.size().x + gap);
+            let title_max = (rem - count_w).max(0.0);
 
-            let mut job = eyebrow_job(ui, title, theme.palette.text_muted);
+            let mut job = eyebrow_job(ui, title, p.fg_3);
             job.wrap = egui::text::TextWrapping {
                 max_width: title_max,
                 max_rows: 1,
@@ -1287,13 +1471,17 @@ pub fn dock_header(
             ui.painter().galley(
                 pos2(rect.left(), cy - galley.size().y * 0.5),
                 galley.clone(),
-                theme.palette.text_muted,
+                p.fg_3,
             );
             if galley.elided {
                 resp.on_hover_text(title);
             }
-            if let Some(pg) = pill {
-                paint_count_pill(ui, rect.left() + galley.size().x + gap, cy, pg, theme);
+            if let Some(cg) = count_galley {
+                ui.painter().galley(
+                    pos2(rect.left() + galley.size().x + gap, cy - cg.size().y * 0.5),
+                    cg,
+                    p.fg_4,
+                );
             }
         },
     );
@@ -1302,9 +1490,11 @@ pub fn dock_header(
 
 // ------------------------------------------------------------------ Componentes Broadcast
 
-/// Pílula Tally com pulso e cronômetro (`AO VIVO 01:23:45`).
+/// Pílula de estado (`AO VIVO 01:23:45`, `GRAVANDO`, `FORA DO AR`): 28 px, pílula, fundo `INK_1`,
+/// contorno `LINE_2`. O ponto vermelho pulsa quando no ar ou gravando.
 pub fn paint_tally_pill(ui: &mut Ui, live: bool, recording: bool, elapsed_sec: Option<u64>) {
     let theme = ui.ctx().prism_theme();
+    let p = pal_of(&theme);
     let label = if live && recording {
         tr("AO VIVO · REC")
     } else if live {
@@ -1314,81 +1504,53 @@ pub fn paint_tally_pill(ui: &mut Ui, live: bool, recording: bool, elapsed_sec: O
     } else {
         tr("FORA DO AR")
     };
-    let timer = elapsed_sec.filter(|_| live || recording).map(format_hms);
+    let on_air = live || recording;
+    let timer = elapsed_sec.filter(|_| on_air).map(format_hms);
 
     let label_font = font(ui, 11.0, FontWeight::Semibold);
     let timer_font = num_font(ui, 11.0, FontWeight::Medium);
+    let txt = if on_air { p.fg } else { p.fg_3 };
     let lg = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), label_font, Color32::WHITE);
-    let tg = timer.as_ref().map(|t| {
-        ui.painter()
-            .layout_no_wrap(t.clone(), timer_font, Color32::WHITE)
-    });
+        .layout_no_wrap(label.to_owned(), label_font, txt);
+    let tg = timer
+        .as_ref()
+        .map(|t| ui.painter().layout_no_wrap(t.clone(), timer_font, p.fg_2));
     let w = 30.0 + lg.size().x + tg.as_ref().map_or(0.0, |g| g.size().x + 10.0) + 12.0;
     let (rect, _) = ui.allocate_exact_size(vec2(w.max(96.0), 28.0), Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let p = ui.painter();
-    let pulse = if live || recording {
-        animate_pulse(ui.ctx(), if live { 0.85 } else { 0.55 })
+    let pulse = if on_air {
+        animate_pulse(ui.ctx(), 0.55)
     } else {
         0.0
     };
-    let (bg, border, dot, txt) = if live {
-        (
-            with_alpha(TALLY, (40.0 + pulse * 30.0) as u8),
-            with_alpha(TALLY, 200),
-            SPEC_RED,
-            if theme.mode == ThemeMode::Light {
-                TALLY_DARK
-            } else {
-                Color32::WHITE
-            },
-        )
-    } else if recording {
-        (
-            with_alpha(METER_WARN, (30.0 + pulse * 24.0) as u8),
-            with_alpha(METER_WARN, 180),
-            SPEC_AMBER,
-            theme.palette.text_primary,
-        )
-    } else {
-        (
-            hover_fill(&theme),
-            hairline_color(&theme),
-            theme.palette.text_muted,
-            theme.palette.text_secondary,
-        )
-    };
+    let painter = ui.painter();
     let cr = CornerRadius::same(14);
-    p.rect_filled(rect, cr, bg);
-    p.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
+    painter.rect_filled(rect, cr, p.ink_1);
+    painter.rect_stroke(rect, cr, Stroke::new(1.0, p.line_2), StrokeKind::Inside);
     let dc = pos2(rect.left() + 14.0, rect.center().y);
-    if live || recording {
-        p.circle_filled(
+    let dot = if on_air { SPEC_RED } else { p.fg_4 };
+    if on_air {
+        painter.circle_stroke(
             dc,
-            5.0 + pulse * 2.2,
-            with_alpha(dot, (55.0 + pulse * 45.0) as u8),
+            4.0 + 5.0 * pulse,
+            Stroke::new(1.0, with_alpha(SPEC_RED, (160.0 * (1.0 - pulse)) as u8)),
         );
     }
-    p.circle_filled(dc, 3.4, dot);
+    painter.circle_filled(dc, 4.0, dot);
     let x = rect.left() + 25.0;
     let lw = lg.size().x;
-    p.galley_with_override_text_color(pos2(x, rect.center().y - lg.size().y * 0.5), lg, txt);
+    painter.galley(pos2(x, rect.center().y - lg.size().y * 0.5), lg, txt);
     if let Some(g) = tg {
         let tx = x + lw + 10.0;
-        p.vline(
+        painter.vline(
             tx - 5.0,
             (rect.top() + 8.0)..=(rect.bottom() - 8.0),
-            Stroke::new(1.0, with_alpha(txt, 70)),
+            Stroke::new(1.0, p.line_2),
         );
-        p.galley_with_override_text_color(
-            pos2(tx, rect.center().y - g.size().y * 0.5),
-            g,
-            txt.gamma_multiply(0.9),
-        );
+        painter.galley(pos2(tx, rect.center().y - g.size().y * 0.5), g, p.fg_2);
     }
 }
 
@@ -1414,7 +1576,9 @@ pub fn paint_vu_meter(ui: &mut Ui, peak_db: f32, muted: bool, width: f32) {
     paint_vu_meter_ex(ui, peak_db, None, muted, width, 6.0);
 }
 
-/// Medidor VU com marcador de pico retido (`hold_db`) e altura configurável.
+/// Medidor horizontal segmentado com gradiente por nível (SPEC §1.2) sobre trilho `INK_2`.
+/// Pico retido = traço branco de 2 px. Canal mudo: `INK_4`. Medidores espectrais desligados:
+/// `FG_3`. Marcas de −18 e −6 dBFS ficam discretas.
 pub fn paint_vu_meter_ex(
     ui: &mut Ui,
     peak_db: f32,
@@ -1424,72 +1588,48 @@ pub fn paint_vu_meter_ex(
     height: f32,
 ) {
     let theme = ui.ctx().prism_theme();
+    let p = pal_of(&theme);
+    let spectral = spectral_meters_on(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(vec2(width.max(48.0), height), Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let p = ui.painter();
-    let trough = match theme.mode {
-        ThemeMode::Dark => Color32::from_rgba_unmultiplied(0, 0, 0, 110),
-        ThemeMode::Light => Color32::from_rgba_unmultiplied(18, 19, 23, 22),
-    };
-    p.rect_filled(rect, 3.0, trough);
+    let painter = ui.painter();
+    painter.rect_filled(rect, 3.0, p.ink_2);
     let norm = db_to_frac(peak_db);
     let segments = 40usize;
     let gap = 1.0;
     let seg_w = (rect.width() - gap * (segments as f32 - 1.0)) / segments as f32;
     let lit = (norm * segments as f32).round() as usize;
-    for i in 0..segments {
+    for i in 0..lit.min(segments) {
         let x = rect.left() + i as f32 * (seg_w + gap);
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(seg_w.max(1.0), rect.height()));
         let frac = i as f32 / segments as f32;
         let base = if muted {
-            theme.palette.text_muted
-        } else if frac >= 0.9 {
-            METER_CLIP
-        } else if frac >= 0.7 {
-            METER_WARN
+            p.ink_4
+        } else if !spectral {
+            p.fg_3
         } else {
-            METER_OK
+            meter_color(frac)
         };
-        let col = if i < lit {
-            base
-        } else {
-            with_alpha(
-                base,
-                if theme.mode == ThemeMode::Light {
-                    34
-                } else {
-                    22
-                },
-            )
-        };
-        p.rect_filled(r, 1.0, col);
+        painter.rect_filled(r, 1.0, base);
     }
-    // Pico retido: barra de 2 px na cor da zona atingida.
+    // Pico retido: traço branco de 2 px.
     if let Some(h) = hold_db.filter(|h| *h > -59.0 && !muted) {
-        let frac = db_to_frac(h);
-        let x = rect.left() + rect.width() * frac;
-        let col = if frac >= 0.9 {
-            METER_CLIP
-        } else if frac >= 0.7 {
-            METER_WARN
-        } else {
-            METER_OK
-        };
-        p.rect_filled(
+        let x = rect.left() + rect.width() * db_to_frac(h);
+        painter.rect_filled(
             Rect::from_min_size(pos2(x - 1.0, rect.top()), vec2(2.0, rect.height())),
             1.0,
-            col,
+            p.fg,
         );
     }
     // Marcas de referência −18 dBFS (nível de diálogo) e −6 dBFS (headroom).
     for db in [-18.0, -6.0] {
         let x = rect.left() + rect.width() * db_to_frac(db);
-        p.vline(
+        painter.vline(
             x,
             (rect.top() - 2.0)..=(rect.bottom() + 2.0),
-            Stroke::new(1.0, with_alpha(theme.palette.text_muted, 90)),
+            Stroke::new(1.0, with_alpha(p.fg_3, 90)),
         );
     }
 }
@@ -1689,7 +1829,7 @@ fn glass_tokens(theme: &PrismTheme, kind: GlassKind) -> GlassSurfaceTokens {
     let tokens = theme.surface(GlassElevation::Floating);
     match kind {
         GlassKind::Popup => {
-            tokens.with_corner_radius(theme.radius.md * theme.radius_scale.clamp(0.5, 1.4))
+            tokens.with_corner_radius(theme.radius.xl * theme.radius_scale.clamp(0.5, 1.4))
         }
         GlassKind::Modal => tokens,
     }
@@ -2270,7 +2410,9 @@ mod tests {
                 UiThemePreset::PrismGlassDark | UiThemePreset::PrismGlassLight => {
                     assert_eq!(theme.surface_style, SurfaceStyle::Frosted);
                 }
-                UiThemePreset::PrismCarbon
+                UiThemePreset::Black
+                | UiThemePreset::White
+                | UiThemePreset::PrismCarbon
                 | UiThemePreset::PrismDark
                 | UiThemePreset::PrismLight => {
                     assert_eq!(theme.surface_style, SurfaceStyle::Layered);
@@ -2293,35 +2435,49 @@ mod tests {
     }
 
     #[test]
-    fn selection_color_avoids_tally_red() {
-        let sel = |preset, accent| {
-            let t = build_prism_theme(&UiAppearanceSettings {
-                preset,
-                accent,
-                ..Default::default()
-            });
-            (selection_color(&t), t.palette.accent)
-        };
-        for preset in [
-            UiThemePreset::PrismGlassDark,
-            UiThemePreset::PrismGlassLight,
-        ] {
-            // Ruby é quase o vermelho tally: troca por neutro.
-            let (c, accent) = sel(preset, UiAccent::Ruby);
-            assert_ne!(c, accent, "{preset:?}");
-            assert!(!accent_is_tally_like(c), "{preset:?}");
-            // Magenta (~322°), Signal (teal) e Cobalt (azul) mantêm o destaque.
-            for a in [UiAccent::Magenta, UiAccent::Signal, UiAccent::Cobalt] {
-                let (c, accent) = sel(preset, a);
-                assert_eq!(c, accent, "{preset:?} {a:?}");
+    fn selection_color_is_neutral_foreground() {
+        // A seleção é sempre o `fg` do tema, mesmo com acento colorido (ex.: Ruby).
+        for preset in [UiThemePreset::Black, UiThemePreset::White] {
+            for accent in UiAccent::ALL {
+                let t = build_prism_theme(&UiAppearanceSettings {
+                    preset,
+                    accent,
+                    ..Default::default()
+                });
+                let sel = selection_color(&t);
+                assert_eq!(
+                    sel,
+                    palette_for(preset.is_dark()).fg,
+                    "{preset:?} {accent:?}"
+                );
+                assert!(!accent_is_tally_like(sel));
             }
         }
-        let (dark, _) = sel(UiThemePreset::PrismGlassDark, UiAccent::Ruby);
-        let (light, _) = sel(UiThemePreset::PrismGlassLight, UiAccent::Ruby);
-        assert!(dark.r() > 200, "no escuro o neutro é claro");
-        assert!(light.r() < 80, "no claro o neutro é grafite");
         assert!(accent_is_tally_like(TALLY));
         assert!(!accent_is_tally_like(Color32::from_rgb(76, 82, 98)));
+    }
+
+    #[test]
+    fn monochrome_presets_have_flat_tokens_and_white_accent() {
+        for preset in [UiThemePreset::Black, UiThemePreset::White] {
+            let t = build_prism_theme(&UiAppearanceSettings {
+                preset,
+                accent: UiAccent::Ruby,
+                ..Default::default()
+            });
+            let p = palette_for(preset.is_dark());
+            assert_eq!(t.palette.accent, p.fg, "{preset:?}");
+            assert_eq!(t.palette.canvas, p.black, "{preset:?}");
+            assert_eq!(t.radius.md, 8.0);
+            assert_eq!(t.radius.xl, 16.0);
+            // Sem especular e sem brilho nas superfícies sólidas.
+            assert_eq!(t.surface_card.blur_radius, 0.0);
+            assert_eq!(t.surface_card.specular_top, Color32::TRANSPARENT);
+            // Vidro só na camada flutuante.
+            assert!(t.surface_floating.blur_radius > 0.0);
+        }
+        assert_eq!(base_theme(UiThemePreset::Black).name, "Escuro");
+        assert_eq!(base_theme(UiThemePreset::White).name, "Claro");
     }
 
     #[test]
@@ -2333,6 +2489,11 @@ mod tests {
                     accent,
                     ..Default::default()
                 });
+                if is_monochrome(preset) {
+                    // Escuro/Claro ignoram o acento escolhido.
+                    assert_eq!(t.palette.accent, palette_for(preset.is_dark()).fg);
+                    continue;
+                }
                 if accent == UiAccent::Signal {
                     let expected = if preset.is_dark() {
                         SPEC_TEAL
@@ -2369,6 +2530,8 @@ mod tests {
     #[test]
     fn glass_popups_menus_and_windows_render() {
         for preset in [
+            UiThemePreset::Black,
+            UiThemePreset::White,
             UiThemePreset::PrismCarbon,
             UiThemePreset::PrismGlassDark,
             UiThemePreset::PrismGlassLight,
