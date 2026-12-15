@@ -76,7 +76,21 @@ EXTRACT="$WORK/extract"
 mkdir -p "$EXTRACT"
 case "$ARCHIVE" in
   *.zip)
-    if command -v unzip >/dev/null 2>&1; then unzip -q "$ARCHIVE" -d "$EXTRACT"; else tar -xf "$ARCHIVE" -C "$EXTRACT"; fi ;;
+    # O Git Bash dos runners Windows não traz unzip, e o tar do MSYS não lê zip.
+    if command -v unzip >/dev/null 2>&1; then
+      unzip -q "$ARCHIVE" -d "$EXTRACT"
+    elif command -v 7z >/dev/null 2>&1; then
+      7z x -y -bd -o"$EXTRACT" "$ARCHIVE" >/dev/null
+    elif command -v powershell.exe >/dev/null 2>&1; then
+      WIN_ARCHIVE="$ARCHIVE"; WIN_EXTRACT="$EXTRACT"
+      if command -v cygpath >/dev/null 2>&1; then
+        WIN_ARCHIVE="$(cygpath -w "$ARCHIVE")"; WIN_EXTRACT="$(cygpath -w "$EXTRACT")"
+      fi
+      powershell.exe -NoProfile -NonInteractive -Command \
+        "Expand-Archive -LiteralPath '$WIN_ARCHIVE' -DestinationPath '$WIN_EXTRACT' -Force"
+    else
+      die "nenhum extrator de zip disponível (instale unzip ou 7z)"
+    fi ;;
   *.tar.xz) tar -xJf "$ARCHIVE" -C "$EXTRACT" ;;
   *.tar.gz|*.tgz) tar -xzf "$ARCHIVE" -C "$EXTRACT" ;;
   *) die "formato de arquivo não suportado: $ARCHIVE" ;;
