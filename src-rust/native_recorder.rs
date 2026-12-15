@@ -1036,16 +1036,7 @@ impl RecordingSession {
         let Some(Some(tx)) = pipes.audio_txs.get(slot) else {
             return;
         };
-        let mut bytes = Vec::with_capacity(pcm_f32.len() * 4);
-        for &sample in pcm_f32 {
-            let clamped = if sample.is_finite() {
-                sample.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            };
-            bytes.extend_from_slice(&clamped.to_le_bytes());
-        }
-        if tx.try_send(bytes).is_err() {
+        if tx.try_send(pcm_f32_to_le_bytes(pcm_f32)).is_err() {
             self.shared.dropped_audio.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -1085,7 +1076,24 @@ impl RecordingSession {
     }
 }
 
-fn spawn_frame_writer(mut stdin: PipeWriter, mut rx: mpsc::Receiver<Vec<u8>>) -> JoinHandle<()> {
+/// PCM f32 em bytes f32le para a bridge; valores fora de [-1, 1] são cortados e NaN vira 0.
+pub(crate) fn pcm_f32_to_le_bytes(pcm_f32: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(pcm_f32.len() * 4);
+    for &sample in pcm_f32 {
+        let clamped = if sample.is_finite() {
+            sample.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        bytes.extend_from_slice(&clamped.to_le_bytes());
+    }
+    bytes
+}
+
+pub(crate) fn spawn_frame_writer(
+    mut stdin: PipeWriter,
+    mut rx: mpsc::Receiver<Vec<u8>>,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(frame) = rx.recv().await {
             if stdin.write_all(&frame).await.is_err() {
@@ -1096,7 +1104,10 @@ fn spawn_frame_writer(mut stdin: PipeWriter, mut rx: mpsc::Receiver<Vec<u8>>) ->
     })
 }
 
-fn spawn_stderr_reader(stderr: PipeReader, tail: Arc<Mutex<VecDeque<String>>>) -> JoinHandle<()> {
+pub(crate) fn spawn_stderr_reader(
+    stderr: PipeReader,
+    tail: Arc<Mutex<VecDeque<String>>>,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut lines = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {

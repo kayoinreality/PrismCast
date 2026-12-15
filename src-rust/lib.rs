@@ -50,6 +50,7 @@ pub mod multichat;
 pub mod multistream;
 pub mod native_capture;
 pub mod native_recorder;
+pub mod native_replay;
 #[cfg(feature = "native-ui")]
 pub mod native_ui;
 pub mod ndi;

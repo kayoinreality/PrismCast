@@ -324,6 +324,7 @@ pub struct NativeStudioPump {
     stop: Arc<AtomicBool>,
     pub previews: Arc<NativePreviewHub>,
     handle: Option<std::thread::JoinHandle<()>>,
+    engine: std::sync::Weak<AppEngine>,
 }
 
 impl NativeStudioPump {
@@ -333,6 +334,8 @@ impl NativeStudioPump {
         let stop_bg = stop.clone();
         let previews_bg = previews.clone();
 
+        engine.native_pump_live.store(true, Ordering::Release);
+        let engine_flag = Arc::downgrade(&engine);
         let handle = std::thread::Builder::new()
             .name("prismcast-native-pump".to_string())
             .spawn(move || {
@@ -344,6 +347,7 @@ impl NativeStudioPump {
             stop,
             previews,
             handle,
+            engine: engine_flag,
         }
     }
 
@@ -351,6 +355,10 @@ impl NativeStudioPump {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
+        }
+        // Sem quadros, o Replay Buffer nativo é parado na próxima reconciliação.
+        if let Some(engine) = self.engine.upgrade() {
+            engine.native_pump_live.store(false, Ordering::Release);
         }
     }
 }
@@ -756,6 +764,12 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
             .try_lock()
             .map(|r| r.is_active())
             .unwrap_or(false);
+        // Replay Buffer nativo: também recebe o programa horizontal.
+        let replay_req = engine
+            .native_replay
+            .try_lock()
+            .map(|r| r.is_active())
+            .unwrap_or(false);
 
         if let (Ok(cm), Ok(mut comp)) = (engine.capture.lock(), engine.compositor.lock()) {
             comp.tick(&cm, ts_ms, None);
@@ -805,7 +819,7 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
                 }
             }
 
-            if record_req {
+            if record_req || replay_req {
                 record_frame = Some(comp.program.bgra.clone());
             }
 
@@ -847,8 +861,15 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
             }
         }
         if let Some(bgra) = record_frame {
-            if let Ok(nr) = engine.native_recorder.try_lock() {
-                nr.push_frame(&bgra);
+            if record_req {
+                if let Ok(nr) = engine.native_recorder.try_lock() {
+                    nr.push_frame(&bgra);
+                }
+            }
+            if replay_req {
+                if let Ok(rp) = engine.native_replay.try_lock() {
+                    rp.push_frame(&bgra);
+                }
             }
         }
         if stream_frame_h.is_some() || stream_frame_v.is_some() {
