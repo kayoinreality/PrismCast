@@ -2,13 +2,20 @@
   <img src="build/icon.svg" alt="PrismCast Studio" width="64" height="64" />
 </p>
 
-# PrismCast Studio (`v5.1.0`)
+# PrismCast Studio (`v5.1.1`)
 
 Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 30`)** para **Windows e Linux** — **sem Tauri, sem WebView2, sem Electron e sem popups de navegador**. Monta cenas com captura nativa direta de telas, janelas e imagens em saída dupla (**16:9 + 9:16**), transmite simultaneamente para **Twitch, YouTube, Kick, TikTok e RTMP/RTMPS próprio** com controle dinâmico de bitrate (ABR), compartilha a tela em **LAN P2P de baixíssima latência** e entrega recursos de produção profissional — GPU zero-copy, isolamento de áudio por aplicativo, plugins VST3/CLAP, câmera virtual nativa, transições personalizadas e servidor `obs-websocket` v5 para Stream Deck.
 
 ---
 
 ![PrismCast Studio v5.0 — Estúdio](docs/screenshots/studio.png)
+
+## O que mudou na `v5.1.1`
+
+- **Gravação volta a funcionar** com o FFmpeg incluso: o app usa o encoder de vídeo da placa (Intel, NVIDIA, AMD) ou o OpenH264, em vez do `libx264` que esse FFmpeg não tem.
+- **O app não fecha mais sozinho durante a transmissão**, e a transmissão sai em tempo real mesmo em PCs que não chegam ao fps configurado.
+- **9:16 sai em pé** (1080×1920), e o bitrate automático só baixa quando a conexão está realmente congestionada.
+- Gravações em MP4 com áudio, WebM sem cortes, desfazer (`Ctrl+Z`) ao mover fontes e outros ajustes na interface.
 
 ## O que mudou na `v5.1.0`
 
