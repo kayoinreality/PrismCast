@@ -195,10 +195,12 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                                                 twitch_start = true;
                                             }
                                         }
-                                        TwitchLoginState::Idle if !twitch_linked => {
-                                            if theme::button(ui, tr("Entrar com a Twitch"), BtnOpts::new(Btn::Secondary).small()).clicked() {
-                                                twitch_start = true;
-                                            }
+                                        TwitchLoginState::Idle
+                                            if !twitch_linked
+                                                && theme::button(ui, tr("Entrar com a Twitch"), BtnOpts::new(Btn::Secondary).small())
+                                                    .clicked() =>
+                                        {
+                                            twitch_start = true;
                                         }
                                         _ => {}
                                     }
