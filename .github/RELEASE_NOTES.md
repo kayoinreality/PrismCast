@@ -1,40 +1,20 @@
-# PrismCast Studio v5.0.0 — Redesign completo (Windows & Linux)
+# PrismCast Studio v5.1.0 — FFmpeg incluso e Destinos que conectam (Windows & Linux)
 
-Uma versão nova por inteiro na aparência. A ideia que guia tudo: **a interface é luz branca; o espectro é o sinal.** O app ficou preto, branco e cinza, e as cores do prisma só aparecem quando algo está saindo — ao vivo, gravando, áudio passando.
+### FFmpeg já vem junto
+- Não é mais preciso baixar o FFmpeg por fora. O **instalador**, o **zip portátil**, o **.tar.gz** e o **.deb** trazem o FFmpeg 8.1 (build LGPL, verificado por SHA-256).
+- O **.exe portátil avulso** leva o FFmpeg dentro dele e o extrai na primeira vez que abre, em `%LOCALAPPDATA%\PrismCast\ffmpeg`.
+- Quem configurou um caminho próprio de FFmpeg continua usando o seu.
 
-### Nova identidade
-- **Ícone novo**: o prisma em linha fina, com o feixe branco entrando e o espectro saindo, numa versão simplificada para a barra de tarefas.
-- **Fontes Geist e Geist Mono**: números de FPS, dB e cronômetros alinhados.
-- **Temas Escuro, Claro e Sistema** no lugar dos 10 temas e 9 cores de destaque. Quem usava um tema antigo é levado automaticamente para o mais próximo.
-- Em **Ajustes → Aparência**: intensidade do espectro, linha de luz ao vivo, medidores coloridos, escala, densidade e **Reduzir movimento**.
+### Destinos
+- **Twitch**: "Conectar" agora mostra o código na tela e abre `twitch.tv/activate` no navegador, com Cancelar e Tentar de novo.
+- **YouTube, Kick e TikTok**: "Conectar" abre a página da plataforma onde fica a chave de transmissão, com o campo pronto para colar.
+- **Destinos RTMP personalizados podem ser removidos** (com confirmação; a chave salva também é apagada). Os destinos padrão ganharam **Desconectar**.
+- **Corrigido**: a chave colada em "Salvar no cofre" não era gravada ("Destino não encontrado").
 
-### Estúdio
-- **Barra superior em três zonas**: cena atual à esquerda, busca e comandos (`Ctrl+K`) no centro, Gravar e Transmitir à direita.
-- **Trilho de ícones** fixo à esquerda e **palco maior**, com seleção em branco e etiqueta com o nome da fonte.
-- **Doca Cenas | Fontes | Mixer**: as cenas mostram a tecla de atalho (1–9) e as fontes dizem de qual cena são.
-- **Mixer vertical** estilo mesa de som: medidores estéreo, fader e dB em cada canal, e a Saída com escala e LUFS.
-- **Inspetor** com campos X, Y, L e A no estilo do Figma e seções sem molduras.
-- **Barra de status** discreta, em fonte mono, que só ganha cor quando algo sai do normal.
-
-### Ao vivo
-- **Pílula AO VIVO** com cronômetro, **linha de luz espectral** sob a barra superior e botão **Encerrar** com borda espectral.
-- Contorno **NO AR** no palco e a saúde de cada destino (Mbps) acima dele.
-- **Antes de transmitir**, uma checagem rápida mostra o que vai sair (destinos, microfone) e conta 3 segundos; `Esc` cancela. Dá para desligar com "Não perguntar de novo".
-- **Encerrar pede confirmação**, com o tempo no ar e quantos destinos estão ativos.
-- **Chat unificado** no painel direito, que também pode abrir **em janela própria** para outro monitor.
-- **Avisos fixos** no palco para destino que caiu, bitrate reduzido pela rede e microfone sem sinal.
-
-### Fontes, páginas e primeiro uso
-- **Adicionar fonte** num só lugar: categorias à esquerda e miniaturas reais das telas e janelas.
-- **Cena vazia** e **captura perdida** com instruções claras e o próximo passo.
-- **Destinos, Rede local e Ajustes** em listas agrupadas; Ajustes ganhou coluna de categorias com busca. **Atalhos** mostram as teclas desenhadas.
-- **Primeiro uso** em tela cheia, com a barra de progresso que acende o espectro a cada passo.
-
-### Qualidade
-- Testado de **960×600 a 4K**: nada se sobrepõe nem sai da janela, e em janelas baixas a doca vira abas.
-- Interface continua 100% traduzida para o inglês.
+### Visual
+- Paleta de comandos (`Ctrl+K`), menus e popups agora têm **fundo fosco e opaco**: o palco não aparece mais atrás do texto.
 
 ### Observações
+- Os instaladores ficaram cerca de 100 MB maiores por causa do FFmpeg.
 - Os atalhos globais de transmissão ainda iniciam a live direto, sem a checagem de 3 segundos.
 - O envio de mensagens no chat unificado continua indo só para a Twitch.
-- O FFmpeg do sistema continua sendo usado (ainda não vai junto no instalador).
