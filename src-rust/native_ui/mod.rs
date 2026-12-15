@@ -9,6 +9,7 @@
 pub mod errors;
 pub mod i18n;
 pub mod icons;
+pub mod keys;
 pub mod layout;
 pub mod motion;
 pub mod palette;
@@ -2261,12 +2262,12 @@ impl PrismCastNativeApp {
                 continue;
             };
             let (pressed, released) = ctx.input(|i| {
-                let m = i.modifiers;
-                let mods_ok = m.command == parsed.ctrl
-                    && m.alt == parsed.alt
-                    && m.shift == parsed.shift
-                    && (!parsed.meta || m.mac_cmd);
-                (mods_ok && i.key_pressed(key), i.key_released(key))
+                let mods = keys::modifiers_of(parsed.ctrl, parsed.alt, parsed.shift);
+                let meta_ok = !parsed.meta || i.modifiers.mac_cmd;
+                (
+                    meta_ok && keys::shortcut_pressed(&i.events, key, mods),
+                    i.key_released(key),
+                )
             });
             if pressed {
                 self.dispatch_hotkey(&id, true);
@@ -2677,13 +2678,14 @@ impl PrismCastNativeApp {
                 return;
             }
         }
+        // Modificadores do próprio evento (ver `keys`): com `i.modifiers` um Ctrl+Z rápido sumia.
         let (undo_pressed, redo_pressed) = ctx.input(|i| {
-            let cmd = i.modifiers.command;
-            let shift = i.modifiers.shift;
+            let ev = &i.events;
+            let cmd = egui::Modifiers::COMMAND;
             (
-                cmd && !shift && i.key_pressed(egui::Key::Z),
-                (cmd && shift && i.key_pressed(egui::Key::Z))
-                    || (cmd && i.key_pressed(egui::Key::Y)),
+                keys::shortcut_pressed(ev, egui::Key::Z, cmd),
+                keys::shortcut_pressed(ev, egui::Key::Z, cmd | egui::Modifiers::SHIFT)
+                    || keys::shortcut_pressed(ev, egui::Key::Y, cmd),
             )
         });
         if undo_pressed {

@@ -12,6 +12,26 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Encoder H.264 de software que o `ffmpeg` do PATH tem de fato. O FFmpeg empacotado é LGPL
+/// (sem libx264, só libopenh264); `PRISMCAST_TEST_ENCODER` força outro (ex.: `h264_qsv`).
+fn test_encoder() -> String {
+    if let Ok(forced) = std::env::var("PRISMCAST_TEST_ENCODER") {
+        if !forced.trim().is_empty() {
+            return forced.trim().to_string();
+        }
+    }
+    let listed = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    if listed.contains("libx264") || !listed.contains("libopenh264") {
+        "libx264".to_string()
+    } else {
+        "libopenh264".to_string()
+    }
+}
+
 fn tool_ok(bin: &str) -> bool {
     Command::new(bin)
         .arg("-version")
@@ -133,13 +153,14 @@ fn scaled_rec709_limited_recording_is_tagged_and_converted() {
         color_space: ColorSpace::Rec709,
         color_range: ColorRange::Limited,
     };
+    // Automático: usa o encoder que o FFmpeg tem (`test_encoder`), inclusive GPU.
     let encoder = EncoderSettings {
-        kind: EncoderKind::X264,
+        kind: EncoderKind::Auto,
         codec: EncoderCodec::H264,
         ..EncoderSettings::default()
     };
     let out = temp_file("rec709", "mp4");
-    record(&video, &encoder, "libx264", &out);
+    record(&video, &encoder, &test_encoder(), &out);
 
     let info = probe(&out);
     assert_eq!(
@@ -209,7 +230,7 @@ fn hdr_pq_hevc_recording_is_10_bit_and_bt2020() {
         ..VideoSettings::default()
     };
     let out = temp_file("pq", "mp4");
-    record(&video, &encoder, "libx264", &out);
+    record(&video, &encoder, &test_encoder(), &out);
     let info = probe(&out);
     assert_eq!(
         info.get("pix_fmt").map(String::as_str),

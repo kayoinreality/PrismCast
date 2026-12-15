@@ -151,6 +151,19 @@ fn kind_available(kind: EncoderKind, probe: Option<&EncoderProbe>) -> bool {
     token.is_empty() || probe.encoders.iter().any(|e| e.contains(token))
 }
 
+/// Encoder final do FFmpeg que `enc` usaria e que **não** passou no probe deste PC.
+/// Ex.: AV1 com Intel Quick Sync numa GPU Intel UHD (sem AV1 em hardware): a combinação aparece
+/// na tela, mas a gravação falhava com "Current codec type is unsupported".
+/// `None` quando ainda não há probe ou quando o encoder existe.
+fn unsupported_encoder(enc: &EncoderSettings, probe: Option<&EncoderProbe>) -> Option<String> {
+    let probe = probe?;
+    if probe.detected.trim().is_empty() || probe.encoders.is_empty() {
+        return None;
+    }
+    let name = crate::encoder::ffmpeg_encoder_name(enc, &probe.detected);
+    (!probe.encoders.contains(&name)).then_some(name)
+}
+
 /// Onde o bloco de encoder grava: a transmissão ou a gravação local.
 #[derive(Clone, Copy)]
 enum EncoderTarget {
@@ -212,7 +225,14 @@ fn hint(ui: &mut Ui, color: egui::Color32, text: &str) {
 /// Devolve `true` quando o valor deve ser persistido nesta rodada.
 fn commit_slider(ui: &mut Ui, value: &mut u32, range: RangeInclusive<f32>, suffix: &str) -> bool {
     let mut v = *value as f32;
-    let resp = ui.add(GlassSlider::new(&mut v, range).suffix(suffix).decimals(0));
+    // O GlassSlider só desenha o valor quando tem rótulo; o título fica na linha acima,
+    // então um rótulo vazio basta para mostrar o número escolhido à direita.
+    let resp = ui.add(
+        GlassSlider::new(&mut v, range)
+            .label("")
+            .suffix(suffix)
+            .decimals(0),
+    );
     if resp.changed() {
         *value = v.round() as u32;
     }
@@ -267,6 +287,17 @@ fn encoder_controls(
             enc.codec = CODEC_CHOICES[codec_idx].0;
         }
         hint(ui, color, codec_hint(enc.codec));
+        if let Some(name) = unsupported_encoder(&enc, probe.as_ref()) {
+            ui.label(
+                RichText::new(format!(
+                    "{} ({name}). {}",
+                    tr("Este PC não tem esse encoder para esse codec"),
+                    tr("Escolha outro codec ou encoder; assim a gravação e a transmissão falham.")
+                ))
+                .size(11.5)
+                .color(theme::TALLY),
+            );
+        }
     } else {
         egui::CollapsingHeader::new(
             RichText::new(tr("Avançado"))
@@ -312,6 +343,7 @@ fn encoder_controls(
                 let mut peak = enc.max_bitrate_kbps as f32;
                 let resp = ui.add(
                     GlassSlider::new(&mut peak, low..=150_000.0)
+                        .label("")
                         .suffix(" kbps")
                         .decimals(0),
                 );
@@ -492,7 +524,7 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         hint(
             ui,
             color,
-            tr("Resolução e FPS da saída: veja o cartão VÍDEO, acima."),
+            tr("Resolução e FPS da saída ficam na aba Vídeo."),
         );
 
         ui.add_space(12.0);
@@ -569,6 +601,8 @@ pub(crate) fn show_output_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 .color(prism.palette.text_primary),
         );
         ui.horizontal(|ui| {
+            // Sem isto os dois botões ficam colados (espaçamento zero herdado do cartão).
+            ui.spacing_mut().item_spacing.x = 8.0;
             if theme::button(
                 ui,
                 tr("Escolher pasta…"),
@@ -805,6 +839,31 @@ mod tests {
         ] {
             assert!(v.get(key).is_some(), "campo ausente: {key}");
         }
+    }
+
+    #[test]
+    fn unsupported_codec_for_detected_gpu_is_flagged() {
+        // Intel UHD: QSV faz H.264 e HEVC, mas não AV1; FFmpeg LGPL tem libopenh264, sem libx264.
+        let probe = EncoderProbe {
+            encoders: vec![
+                "libsvtav1".into(),
+                "libopenh264".into(),
+                "h264_qsv".into(),
+                "hevc_qsv".into(),
+            ],
+            detected: "h264_qsv".into(),
+        };
+        let mut enc = EncoderSettings::default();
+        assert_eq!(unsupported_encoder(&enc, Some(&probe)), None);
+        enc.codec = EncoderCodec::Hevc;
+        assert_eq!(unsupported_encoder(&enc, Some(&probe)), None);
+        enc.codec = EncoderCodec::Av1;
+        assert_eq!(
+            unsupported_encoder(&enc, Some(&probe)).as_deref(),
+            Some("av1_qsv")
+        );
+        // Sem probe ainda: não acusa nada.
+        assert_eq!(unsupported_encoder(&enc, None), None);
     }
 
     #[test]

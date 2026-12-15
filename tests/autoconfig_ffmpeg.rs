@@ -9,6 +9,26 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+/// Encoder H.264 de software que o `ffmpeg` do PATH tem de fato. O FFmpeg empacotado é LGPL
+/// (sem libx264, só libopenh264); `PRISMCAST_TEST_ENCODER` força outro (ex.: `h264_qsv`).
+fn test_encoder() -> String {
+    if let Ok(forced) = std::env::var("PRISMCAST_TEST_ENCODER") {
+        if !forced.trim().is_empty() {
+            return forced.trim().to_string();
+        }
+    }
+    let listed = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    if listed.contains("libx264") || !listed.contains("libopenh264") {
+        "libx264".to_string()
+    } else {
+        "libopenh264".to_string()
+    }
+}
+
 fn ffmpeg_available() -> bool {
     Command::new("ffmpeg")
         .arg("-version")
@@ -56,7 +76,7 @@ async fn bandwidth_step_measures_local_rtmp_stream() {
     tokio::time::sleep(Duration::from_millis(1200)).await;
 
     let cancel = CancellationToken::new();
-    let result = run_step("ffmpeg", "libx264", &url, "", 1500, &cancel).await;
+    let result = run_step("ffmpeg", &test_encoder(), &url, "", 1500, &cancel).await;
     let _ = receiver.kill();
     let _ = receiver.wait();
 
@@ -81,7 +101,7 @@ async fn cancelling_a_step_stops_ffmpeg_quickly() {
     });
     let started = std::time::Instant::now();
     // Sem receptor a conexão falha; o cancelamento deve encerrar o teste sem esperar o degrau.
-    let res = run_step("ffmpeg", "libx264", &url, "", 1500, &cancel).await;
+    let res = run_step("ffmpeg", &test_encoder(), &url, "", 1500, &cancel).await;
     let _ = handle.await;
     assert!(res.is_err());
     assert!(
@@ -96,9 +116,10 @@ async fn hardware_probe_reports_threads_and_speed() {
     if !ffmpeg_available() {
         return;
     }
-    let probe = probe_hardware("ffmpeg", vec!["libx264".to_string()]).await;
+    let enc = test_encoder();
+    let probe = probe_hardware("ffmpeg", vec![enc.clone()]).await;
     assert!(probe.cpu_threads >= 1);
-    assert_eq!(probe.encoder_name, "libx264");
-    assert!(!probe.hardware);
+    assert_eq!(probe.encoder_name, enc);
+    assert_eq!(probe.hardware, !enc.starts_with("lib"));
     assert!(probe.speed_1080p60.is_some_and(|s| s > 0.0), "{probe:?}");
 }

@@ -505,7 +505,9 @@ pub const EN: &[(&str, &str)] = &[
     ("Mostrar ajustes", "Show settings"),
     ("Desfoque real na GPU", "Real GPU blur"),
     // Vídeo (Ajustes → VÍDEO)
-    ("Resolução e FPS da saída: veja o cartão VÍDEO, acima.", "Output resolution and FPS: see the VIDEO card above."),
+    ("Resolução e FPS da saída ficam na aba Vídeo.", "Output resolution and FPS are in the Video tab."),
+    ("Este PC não tem esse encoder para esse codec", "This PC lacks this encoder for this codec"),
+    ("Escolha outro codec ou encoder; assim a gravação e a transmissão falham.", "Pick another codec or encoder; as is, recording and streaming fail."),
     ("Aplicado na próxima transmissão/gravação. A resolução base fica travada enquanto estiver no ar.", "Applied on the next stream/recording. The base resolution stays locked while live."),
     ("Resolução base (canvas)", "Base resolution (canvas)"),
     ("Personalizada", "Custom"),

@@ -29,6 +29,8 @@ const ENCODER_STDIN_QUEUE_CAP: usize = 16;
 const FLV_TAG_QUEUE_CAP: usize = 128;
 const STDERR_RING_CAP: usize = 60;
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Prazo do probe de encoders: inicializar o driver da GPU na primeira vez é lento.
+pub(crate) const HW_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 const STOP_GRACE: Duration = Duration::from_millis(1500);
 /// Teto de memória do atraso da transmissão. Acima disso as tags mais antigas saem antes do tempo.
 const STREAM_DELAY_CAP_BYTES: usize = 1024 * 1024 * 1024;
@@ -712,18 +714,140 @@ pub async fn probe_encoder(ffmpeg_path: Option<&str>) -> ProbeResult {
         ),
     ];
 
-    for (enc, args) in candidates {
-        if matches!(run_ffmpeg_probe(&bin, args, PROBE_TIMEOUT).await, Ok(true)) {
+    // Hardware em paralelo e com prazo maior: a primeira inicialização do driver (QSV/AMF/NVENC)
+    // pode passar de 2 s com o compositor GPU ocupado, e um prazo curto derrubava para software.
+    let mut set = tokio::task::JoinSet::new();
+    for (idx, (enc, args)) in candidates.iter().enumerate() {
+        let bin = bin.clone();
+        let enc: &'static str = enc;
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        set.spawn(async move {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let ok = matches!(
+                run_ffmpeg_probe(&bin, &refs, HW_PROBE_TIMEOUT).await,
+                Ok(true)
+            );
+            (idx, enc, ok)
+        });
+    }
+    let mut hw_hits: Vec<(usize, &'static str)> = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok((idx, enc, true)) = res {
+            hw_hits.push((idx, enc));
+        }
+    }
+    hw_hits.sort_by_key(|(idx, _)| *idx);
+    if let Some((_, enc)) = hw_hits.first() {
+        log_probe(&bin, enc);
+        return ProbeResult {
+            ffmpeg_found: true,
+            encoder: (*enc).to_string(),
+        };
+    }
+
+    // Sem GPU: testa o software de verdade. O FFmpeg LGPL empacotado não traz libx264
+    // (GPL), só libopenh264; assumir libx264 fazia a gravação falhar com "Unknown encoder".
+    for enc in SOFTWARE_H264_FALLBACKS {
+        let args = [
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x240:r=30",
+            "-frames:v",
+            "1",
+            "-c:v",
+            enc,
+            "-f",
+            "null",
+            "-",
+        ];
+        if matches!(
+            run_ffmpeg_probe(&bin, &args, HW_PROBE_TIMEOUT).await,
+            Ok(true)
+        ) {
+            log_probe(&bin, enc);
             return ProbeResult {
                 ffmpeg_found: true,
-                encoder: (*enc).to_string(),
+                encoder: enc.to_string(),
             };
         }
     }
 
+    log_probe(&bin, "nenhum");
     ProbeResult {
         ffmpeg_found: true,
-        encoder: "libx264".to_string(),
+        encoder: "nenhum".to_string(),
+    }
+}
+
+/// Encoders H.264 de software, em ordem de preferência, testados quando não há GPU.
+pub(crate) const SOFTWARE_H264_FALLBACKS: &[&str] = &["libx264", "libopenh264"];
+
+fn log_probe(bin: &str, encoder: &str) {
+    crate::startup_log::log_line(
+        "ffmpeg",
+        &format!("Probe de encoder: ffmpeg='{bin}' encoder H.264 escolhido='{encoder}'"),
+    );
+}
+
+/// Separa os sinais de um intervalo do ABR no caminho Zero-Disconnect (o app escreve no socket).
+///
+/// Só sinais de **rede** (fila de tags FLV esperando o socket e latência de escrita) entram na
+/// amostra do controlador: baixar o bitrate resolve congestionamento de upload. Fila de entrada
+/// do encoder cheia e quadros descartados por ele indicam **encoder lento** (CPU/GPU): reduzir o
+/// bitrate não alivia isso e só piorava a imagem, até o mínimo, mesmo em rede local.
+/// A vazão observada também só conta quando o socket está atrasado: com a fila vazia e a escrita
+/// rápida, a rede leva tudo o que o encoder produz, e vazão baixa é o encoder gerando pouco (tela
+/// parada). Antes isso contava como déficit de rede, baixava até o mínimo e nunca subia de novo.
+/// Devolve a amostra e se o encoder está sobrecarregado.
+pub(crate) fn split_congestion(
+    encoder_queue_occupancy: f32,
+    socket_queue_occupancy: f32,
+    write_latency_ms: f32,
+    encoder_dropped_frames: u64,
+    observed_bitrate_kbps: u32,
+) -> (CongestionSample, bool) {
+    let overloaded = encoder_queue_occupancy > 0.65 || encoder_dropped_frames > 0;
+    let socket_backlogged = socket_queue_occupancy > 0.35 || write_latency_ms > 60.0;
+    (
+        CongestionSample {
+            queue_occupancy: socket_queue_occupancy,
+            write_latency_ms,
+            dropped_frames_delta: 0,
+            observed_bitrate_kbps: if socket_backlogged {
+                observed_bitrate_kbps
+            } else {
+                0
+            },
+        },
+        overloaded,
+    )
+}
+
+/// Saída de vídeo de um grupo de destinos. `video` descreve o canvas horizontal (16:9); o
+/// vertical (9:16) usa o próprio canvas como base e a mesma escala da saída horizontal, com as
+/// dimensões trocadas. Antes os dois grupos recebiam a saída 16:9 e o 9:16 saía achatado em
+/// 1920x1080.
+pub fn video_for_orientation(
+    video: &VideoSettings,
+    orientation: CanvasOrientation,
+    canvas: (u32, u32),
+) -> VideoSettings {
+    if orientation == CanvasOrientation::Horizontal {
+        return video.clone();
+    }
+    let base_h = video.base_height.max(1) as f64;
+    let scale = (video.output_height.max(1) as f64 / base_h).clamp(0.05, 4.0);
+    let even = |v: f64| ((v.round() as u32).max(2)) & !1;
+    VideoSettings {
+        base_width: canvas.0,
+        base_height: canvas.1,
+        output_width: even(canvas.0 as f64 * scale),
+        output_height: even(canvas.1 as f64 * scale),
+        ..video.clone()
     }
 }
 
@@ -1061,9 +1185,14 @@ fn build_native_input_args(
     }
 
     // Entrada 0: vídeo BGRA cru vindo do compositor Rust em pipe:0 (no tamanho do canvas base).
+    // Carimbo de relógio de parede, como na gravação: o compositor entrega os quadros no ritmo
+    // que consegue. Sem isso cada quadro valia 1/fps, e num PC que compõe a 17 fps com a saída
+    // em 60 a transmissão andava a ~0,3x do tempo real (2 min viravam 33 s), travando no player.
     args.extend([
         "-thread_queue_size".to_string(),
         "64".to_string(),
+        "-use_wallclock_as_timestamps".to_string(),
+        "1".to_string(),
         "-f".to_string(),
         "rawvideo".to_string(),
         "-pix_fmt".to_string(),
@@ -1077,10 +1206,13 @@ fn build_native_input_args(
     ]);
 
     // Entrada 1: áudio PCM f32le 48kHz estéreo (ou anullsrc se não houver fonte PCM externa)
-    if let Some(src) = audio_input.map(str::trim).filter(|s| !s.is_empty()) {
+    let pcm_input = audio_input.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(src) = pcm_input {
         args.extend([
             "-thread_queue_size".to_string(),
             "64".to_string(),
+            "-use_wallclock_as_timestamps".to_string(),
+            "1".to_string(),
             "-f".to_string(),
             "f32le".to_string(),
             "-ar".to_string(),
@@ -1106,7 +1238,15 @@ fn build_native_input_args(
         "1:a:0".to_string(),
     ]);
 
-    let audio = stream_audio_target(audio_output, &tail);
+    // Saída CFR: quando o compositor não acompanha o fps, os quadros que faltam viram duplicatas
+    // e a linha do tempo segue o relógio.
+    args.extend(["-fps_mode".to_string(), "cfr".to_string()]);
+
+    let mut audio = stream_audio_target(audio_output, &tail);
+    if pcm_input.is_some() {
+        // Mesma reamostragem da gravação: acompanha o vídeo e começa em zero.
+        audio.prefilter = Some(crate::native_recorder::AUDIO_RESAMPLE_FILTER);
+    }
     append_native_video_and_audio_encoder_args(&mut args, encoder, settings, video, kbps, audio);
     append_output_tail(&mut args, tail);
     args
@@ -1491,7 +1631,9 @@ pub struct MultistreamEngine {
 impl MultistreamEngine {
     pub fn new() -> Self {
         Self {
-            encoder: "libx264".to_string(),
+            // Vazio até o primeiro probe: a gravação só faz o probe quando isto está vazio, e um
+            // "libx264" aqui fazia gravar com um encoder que o FFmpeg LGPL empacotado não tem.
+            encoder: String::new(),
             encoder_settings: EncoderSettings::default(),
             audio_output: AudioOutputSettings::default(),
             available_encoders: None,
@@ -1518,6 +1660,8 @@ impl MultistreamEngine {
         let next = path.filter(|s| !s.trim().is_empty());
         if next != self.ffmpeg_path {
             self.available_encoders = None;
+            // Outro binário, outros encoders: força novo probe.
+            self.encoder.clear();
         }
         self.ffmpeg_path = next;
     }
@@ -1911,7 +2055,7 @@ impl MultistreamEngine {
                 encoder.clone(),
                 encoder_settings.clone(),
                 audio_output.clone(),
-                video.clone(),
+                video_for_orientation(&video, orientation, canvas_size),
                 bitrate_kbps,
                 canvas_size,
                 self.input_mode,
@@ -2320,7 +2464,7 @@ pub async fn start_native_audio_bridge(
 }
 
 fn spawn_stderr_reader(
-    stderr: tokio::process::ChildStderr,
+    stderr: crate::child_pipes::PipeReader,
     log_ring: Arc<Mutex<VecDeque<String>>>,
     runtime_ref: Arc<Mutex<GroupRuntimeState>>,
     secrets_owned: Vec<String>,
@@ -2567,14 +2711,15 @@ async fn run_persistent_rtmp_group(
         };
 
         let mut cmd = Command::new(&cfg.bin);
-        cmd.args(&args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        cmd.args(&args).kill_on_drop(true);
         configure_no_window(&mut cmd);
 
-        let mut child = match cmd.spawn() {
+        let all_pipes = crate::child_pipes::Pipes {
+            stdin: true,
+            stdout: true,
+            stderr: true,
+        };
+        let (mut child, pipes) = match crate::child_pipes::spawn(&mut cmd, all_pipes).await {
             Ok(c) => c,
             Err(e) => {
                 for (_, mut s) in sessions {
@@ -2584,9 +2729,9 @@ async fn run_persistent_rtmp_group(
             }
         };
 
-        let child_stdin = child.stdin.take();
-        let child_stdout = child.stdout.take();
-        let child_stderr = child.stderr.take();
+        let child_stdin = pipes.stdin;
+        let child_stdout = pipes.stdout;
+        let child_stderr = pipes.stderr;
         let log_ring = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(
             STDERR_RING_CAP,
         )));
@@ -2658,6 +2803,7 @@ async fn run_persistent_rtmp_group(
         let mut interval_write_lat_max_ms: f32 = 0.0;
         let mut interval_bytes_sent: u64 = 0;
         let mut interval_local_drops: u64 = 0;
+        let mut last_overload_warn: Option<Instant> = None;
         let mut last_runtime_drops: u64 = runtime
             .lock()
             .map(|rt| {
@@ -2821,12 +2967,24 @@ async fn run_persistent_rtmp_group(
                         .clamp(0.0, 1.0);
                     let flv_occ = (flv_rx.len() as f32 / FLV_TAG_QUEUE_CAP as f32).clamp(0.0, 1.0);
 
-                    let sample = CongestionSample {
-                        queue_occupancy: in_occ.max(enc_occ).max(flv_occ),
-                        write_latency_ms: interval_write_lat_max_ms,
-                        dropped_frames_delta: runtime_drop_delta.saturating_add(interval_local_drops),
-                        observed_bitrate_kbps: observed_kbps,
-                    };
+                    let (sample, encoder_overloaded) = split_congestion(
+                        in_occ.max(enc_occ),
+                        flv_occ,
+                        interval_write_lat_max_ms,
+                        runtime_drop_delta.saturating_add(interval_local_drops),
+                        observed_kbps,
+                    );
+                    if encoder_overloaded
+                        && last_overload_warn.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(30))
+                    {
+                        last_overload_warn = Some(Instant::now());
+                        log::warn!(
+                            "[abr] encoder sobrecarregado ({}): fila do encoder cheia ou quadros descartados; \
+                             o bitrate não é reduzido (isso não alivia o encoder). Use um preset mais rápido, \
+                             menos fps ou outra resolução.",
+                            cfg.primary_dest_id
+                        );
+                    }
 
                     let decision = abr.evaluate(sample, Instant::now());
                     sync_abr_runtime(runtime, abr, &cfg.primary_dest_id, Some(observed_kbps));
@@ -2967,14 +3125,15 @@ async fn run_classic_ffmpeg_cycle(
     };
 
     let mut cmd = Command::new(&cfg.bin);
-    cmd.args(&args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    cmd.args(&args).stdout(Stdio::null()).kill_on_drop(true);
     configure_no_window(&mut cmd);
 
-    let mut child = match cmd.spawn() {
+    let in_and_err = crate::child_pipes::Pipes {
+        stdin: true,
+        stdout: false,
+        stderr: true,
+    };
+    let (mut child, pipes) = match crate::child_pipes::spawn(&mut cmd, in_and_err).await {
         Ok(c) => c,
         Err(e) => {
             if let Some(t) = audio_bridge_task {
@@ -2984,8 +3143,8 @@ async fn run_classic_ffmpeg_cycle(
         }
     };
 
-    let mut stdin = child.stdin.take();
-    let stderr = child.stderr.take();
+    let mut stdin = pipes.stdin;
+    let stderr = pipes.stderr;
     let log_ring = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(
         STDERR_RING_CAP,
     )));
@@ -3352,6 +3511,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn new_engine_has_no_encoder_until_probe() {
+        // A gravação só faz probe com o encoder vazio; um padrão "libx264" pulava o probe e
+        // gravava com um encoder que o FFmpeg LGPL não tem ("Unknown encoder 'libx264'").
+        let mut ms = MultistreamEngine::new();
+        assert_eq!(ms.detected_encoder(), "");
+        ms.encoder = "h264_qsv".to_string();
+        ms.set_ffmpeg_path(Some("C:/outro/ffmpeg.exe".to_string()));
+        assert_eq!(ms.detected_encoder(), "");
+    }
+
+    #[test]
     fn test_validate_rtmp_endpoint_security() {
         assert_eq!(
             validate_and_build_rtmp_endpoint("rtmp://live.twitch.tv/app/", "live_123_abc").unwrap(),
@@ -3471,6 +3641,18 @@ mod tests {
         assert!(flv_args.contains(&"tcp://127.0.0.1:45555".to_string()));
         assert!(flv_args.contains(&"pipe:1".to_string()));
         assert!(flv_args.contains(&"1:a:0".to_string()));
+        // Vídeo e áudio carimbados pelo relógio, saída CFR e áudio reamostrado.
+        let wallclock = flv_args
+            .windows(2)
+            .filter(|w| w[0] == "-use_wallclock_as_timestamps" && w[1] == "1")
+            .count();
+        assert_eq!(wallclock, 2);
+        assert!(flv_args
+            .windows(2)
+            .any(|w| w[0] == "-fps_mode" && w[1] == "cfr"));
+        assert!(flv_args
+            .iter()
+            .any(|a| a.contains(crate::native_recorder::AUDIO_RESAMPLE_FILTER)));
 
         let v30 = VideoSettings {
             base_width: 1080,
@@ -3497,6 +3679,101 @@ mod tests {
             .any(|a| a.starts_with("anullsrc=channel_layout=stereo")));
         assert!(direct_args.contains(&"rtmp://live.twitch.tv/app/key".to_string()));
         assert!(!direct_args.contains(&"pipe:1".to_string()));
+    }
+
+    #[test]
+    fn slow_encoder_does_not_lower_bitrate() {
+        // Rede local perfeita, encoder atrasado (fila cheia + quadros perdidos): antes o ABR
+        // derrubava 6000 -> 1500 kbps em ~12 s. Agora a amostra é só de rede.
+        let mut abr = DynamicBitrateController::new(6000, DynamicBitrateSettings::default());
+        let mut now = Instant::now();
+        for _ in 0..12 {
+            let (sample, overloaded) = split_congestion(1.0, 0.0, 2.0, 15, 6000);
+            assert!(overloaded);
+            assert_eq!(abr.evaluate(sample, now), None);
+            now += Duration::from_secs(3);
+        }
+        // Upload congestionado (fila do socket cheia e escrita lenta) continua baixando.
+        let mut reduced = None;
+        for _ in 0..12 {
+            let (sample, _) = split_congestion(0.0, 0.95, 900.0, 0, 6000);
+            if let Some(k) = abr.evaluate(sample, now) {
+                reduced = Some(k);
+                break;
+            }
+            now += Duration::from_secs(3);
+        }
+        assert!(reduced.is_some_and(|k| k < 6000), "{reduced:?}");
+    }
+
+    #[test]
+    fn static_scene_undershoot_does_not_lower_bitrate() {
+        // Tela parada: o encoder gera ~400 kbps de 6000, mas o socket está em dia. Antes isso
+        // contava como déficit de rede e descia até 1500 kbps, sem nunca recuperar.
+        let mut abr = DynamicBitrateController::new(6000, DynamicBitrateSettings::default());
+        let mut now = Instant::now();
+        for _ in 0..40 {
+            let (sample, overloaded) = split_congestion(0.0, 0.0, 3.0, 0, 400);
+            assert!(!overloaded);
+            assert_eq!(abr.evaluate(sample, now), None);
+            now += Duration::from_secs(1);
+        }
+        // Com o socket atrasado, a vazão baixa volta a contar como rede lenta.
+        let mut reduced = None;
+        for _ in 0..20 {
+            let (sample, _) = split_congestion(0.0, 0.5, 120.0, 0, 1500);
+            if let Some(k) = abr.evaluate(sample, now) {
+                reduced = Some(k);
+                break;
+            }
+            now += Duration::from_secs(1);
+        }
+        assert!(reduced.is_some_and(|k| k < 6000), "{reduced:?}");
+    }
+
+    #[test]
+    fn vertical_group_gets_vertical_output() {
+        let h = VideoSettings {
+            base_width: 1920,
+            base_height: 1080,
+            output_width: 1920,
+            output_height: 1080,
+            ..VideoSettings::default()
+        };
+        let v = video_for_orientation(&h, CanvasOrientation::Vertical, (1080, 1920));
+        assert_eq!((v.base_width, v.base_height), (1080, 1920));
+        assert_eq!((v.output_width, v.output_height), (1080, 1920));
+        // Saída reduzida (720p) vale para o vertical também: 720x1280.
+        let h720 = VideoSettings {
+            output_width: 1280,
+            output_height: 720,
+            ..h.clone()
+        };
+        let v720 = video_for_orientation(&h720, CanvasOrientation::Vertical, (1080, 1920));
+        assert_eq!((v720.output_width, v720.output_height), (720, 1280));
+        // Horizontal não muda.
+        let same = video_for_orientation(&h720, CanvasOrientation::Horizontal, (1920, 1080));
+        assert_eq!((same.output_width, same.output_height), (1280, 720));
+        // Os argumentos do grupo vertical escalam para 1080x1920, não para 1920x1080.
+        let args = build_ffmpeg_native_args(
+            "h264_qsv",
+            &EncoderSettings::default(),
+            1080,
+            1920,
+            &v,
+            3500,
+            None,
+            false,
+            &["rtmp://127.0.0.1/live/v".to_string()],
+            &AudioOutputSettings::default(),
+        );
+        let vf = args
+            .windows(2)
+            .find(|w| w[0] == "-vf")
+            .map(|w| w[1].clone())
+            .unwrap_or_default();
+        assert!(vf.contains("scale=1080:1920"), "{vf}");
+        assert!(!vf.contains("scale=1920:1080"), "{vf}");
     }
 
     #[tokio::test]

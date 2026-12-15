@@ -65,6 +65,15 @@ fn software_name(codec: EncoderCodec) -> &'static str {
     }
 }
 
+/// Software disponível num FFmpeg LGPL (sem libx264/libx265): OpenH264 para H.264 e também
+/// para HEVC (não há encoder HEVC de software suportado), SVT-AV1 para AV1.
+fn lgpl_software_name(codec: EncoderCodec) -> &'static str {
+    match codec {
+        EncoderCodec::H264 | EncoderCodec::Hevc => "libopenh264",
+        EncoderCodec::Av1 => "libsvtav1",
+    }
+}
+
 fn codec_prefix(codec: EncoderCodec) -> &'static str {
     match codec {
         EncoderCodec::H264 => "h264",
@@ -93,7 +102,11 @@ fn hw_name(suffix: &str, codec: EncoderCodec) -> String {
 /// usa a família x264 (`libx264` / `libx265` / `libsvtav1`).
 pub fn ffmpeg_encoder_name(settings: &EncoderSettings, detected: &str) -> String {
     let codec = settings.codec;
+    // O probe só devolve `libopenh264` quando o libx264 não funcionou (FFmpeg LGPL, como o
+    // empacotado): aí a família x264/x265 não existe e pedir por ela quebra a gravação.
+    let no_x264 = detected == "libopenh264";
     match settings.kind {
+        EncoderKind::Auto | EncoderKind::X264 if no_x264 => lgpl_software_name(codec).to_string(),
         EncoderKind::Auto => match detected.strip_prefix("h264_") {
             Some(suffix) => hw_name(suffix, codec),
             None => software_name(codec).to_string(),
@@ -910,6 +923,32 @@ mod tests {
         assert_eq!(ffmpeg_encoder_name(&s, "libx264"), "libx264");
         assert_eq!(ffmpeg_encoder_name(&s, ""), "libx264");
         assert_eq!(ffmpeg_encoder_name(&s, "nenhum"), "libx264");
+    }
+
+    #[test]
+    fn lgpl_ffmpeg_without_x264_uses_openh264() {
+        // Probe devolveu libopenh264 = libx264 não existe (FFmpeg LGPL empacotado).
+        let mut s = EncoderSettings::default();
+        assert_eq!(ffmpeg_encoder_name(&s, "libopenh264"), "libopenh264");
+        s.codec = EncoderCodec::Hevc;
+        assert_eq!(ffmpeg_encoder_name(&s, "libopenh264"), "libopenh264");
+        s.codec = EncoderCodec::Av1;
+        assert_eq!(ffmpeg_encoder_name(&s, "libopenh264"), "libsvtav1");
+        // x264 escolhido à mão também cai para o que existe, em vez de falhar.
+        s.kind = EncoderKind::X264;
+        s.codec = EncoderCodec::H264;
+        assert_eq!(ffmpeg_encoder_name(&s, "libopenh264"), "libopenh264");
+        // GPU escolhida à mão não é trocada.
+        s.kind = EncoderKind::Qsv;
+        assert_eq!(ffmpeg_encoder_name(&s, "libopenh264"), "h264_qsv");
+        // Gravação (CQP) com OpenH264 gera flags válidos: sem -crf/-preset do x264.
+        let mut rec = EncoderSettings::recording_default();
+        rec.kind = EncoderKind::Auto;
+        let args = args_for(&rec, "libopenh264");
+        assert!(has_pair(&args, "-c:v", "libopenh264"));
+        assert!(!has_token(&args, "libx264"));
+        assert!(!has_token(&args, "-crf"));
+        assert!(!has_token(&args, "-preset"));
     }
 
     #[test]

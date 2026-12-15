@@ -851,8 +851,13 @@ pub(crate) fn show_end_live_confirm(app: &mut PrismCastNativeApp, ctx: &Context)
                     p.fg_2,
                 ));
                 ui.add_space(18.0);
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Largura exata do conteúdo do cartão: num `Area`, um layout da direita para a
+                // esquerda ancorava no retângulo máximo da área e o "Encerrar" saía do cartão.
+                let inner_w = 420.0_f32.min(screen.width() * 0.92) - 44.0;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(inner_w, 30.0),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
                         if theme::button(ui, tr("Encerrar"), BtnOpts::new(Btn::Danger).small())
                             .clicked()
                         {
@@ -867,8 +872,8 @@ pub(crate) fn show_end_live_confirm(app: &mut PrismCastNativeApp, ctx: &Context)
                         {
                             cancel = true;
                         }
-                    });
-                });
+                    },
+                );
             });
         });
 

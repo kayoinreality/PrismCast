@@ -518,7 +518,10 @@ pub fn show_stage_viewport(
             Sense::hover()
         },
     );
-    let painter = ui.painter().clone();
+    // Recorta no espaço do viewport: contorno, alças e etiqueta de um item fora do canvas
+    // continuam visíveis em volta dele, mas não invadem a barra de ferramentas, o outro
+    // canvas (16:9 ↔ 9:16) nem os painéis abaixo.
+    let painter = ui.painter().with_clip_rect(avail.intersect(ui.clip_rect()));
 
     // Fundo escuro de referência do monitor de vídeo (SPEC §3.3: canvas de raio 4, sem moldura).
     let well_cr = CornerRadius::same(4);
@@ -835,6 +838,13 @@ pub fn show_stage_viewport(
                         let deg = rotation_of(tf);
                         let r = item_rect_in_stage(stage_rect, tf);
                         if rotate_handle_pos(r, deg).distance(pointer) <= 12.0 {
+                            // Desfazer registrado no início: no fim o estado já é o final.
+                            actions.push(StageAction::UpdateTransform {
+                                item_id: sel_item.id.clone(),
+                                vertical,
+                                transform: tf.clone(),
+                                commit_undo: true,
+                            });
                             interaction.drag = Some(DragOp::Rotate {
                                 item_id: sel_item.id.clone(),
                                 center: r.center(),
@@ -856,6 +866,12 @@ pub fn show_stage_viewport(
                             }
                             if corner_pos_rotated(r, corner, deg).distance(pointer) <= 12.0 {
                                 let alt = ui.input(|i| i.modifiers.alt);
+                                actions.push(StageAction::UpdateTransform {
+                                    item_id: sel_item.id.clone(),
+                                    vertical,
+                                    transform: tf.clone(),
+                                    commit_undo: true,
+                                });
                                 interaction.drag = Some(DragOp::Resize {
                                     item_id: sel_item.id.clone(),
                                     corner,
@@ -941,15 +957,14 @@ pub fn show_stage_viewport(
                             } else {
                                 Vec::new()
                             };
-                            if !others.is_empty() {
-                                // Registra o desfazer no início do arrasto (o fim não o repete).
-                                actions.push(StageAction::UpdateTransform {
-                                    item_id: item.id.clone(),
-                                    vertical,
-                                    transform: tf_of(item, vertical).clone(),
-                                    commit_undo: true,
-                                });
-                            }
+                            // Registra o desfazer no início do arrasto (o fim não o repete):
+                            // no fim o item já está na posição final e desfazer não faria nada.
+                            actions.push(StageAction::UpdateTransform {
+                                item_id: item.id.clone(),
+                                vertical,
+                                transform: tf_of(item, vertical).clone(),
+                                commit_undo: true,
+                            });
                             interaction.drag = Some(DragOp::Move {
                                 item_id: item.id.clone(),
                                 start_rel: to_rel(pointer),
@@ -1252,13 +1267,13 @@ pub fn show_stage_viewport(
                 }
                 DragOp::GroupRotate { .. } | DragOp::GroupResize { .. } => None,
             };
-            if let Some((item_id, group_move)) = end {
+            if let Some((item_id, _group_move)) = end {
                 if let Some(it) = visible_items.iter().find(|i| i.id == item_id) {
                     actions.push(StageAction::UpdateTransform {
                         item_id,
                         vertical,
                         transform: tf_of(it, vertical).clone(),
-                        commit_undo: !group_move,
+                        commit_undo: false,
                     });
                 }
             }
@@ -1543,7 +1558,11 @@ pub fn show_stage_viewport(
             let tag_w = (tag_galley.size().x + 14.0).clamp(48.0, 240.0);
             let tag_h = 18.0;
             let tilted = deg > 1.0 && deg < 359.0;
-            let above = !tilted && r.top() - tag_h - 3.0 >= avail.top() + 2.0;
+            // Acima do item só quando a etiqueta fica dentro do canvas: rente ao topo ela caía em
+            // cima do rótulo do viewport ("16:9 · HORIZONTAL"), que fica logo acima do palco.
+            let above = !tilted
+                && r.top() - tag_h - 3.0 >= avail.top() + 2.0
+                && r.top() - tag_h - 3.0 >= stage_rect.top();
             let tag_pos = if above {
                 Pos2::new(r.left(), r.top() - tag_h - 3.0)
             } else {

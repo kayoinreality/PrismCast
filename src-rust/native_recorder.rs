@@ -15,6 +15,7 @@
 //!
 //! O áudio chega ao FFmpeg pela bridge TCP loopback usada na transmissão (uma por processo).
 
+use crate::child_pipes::{PipeReader, PipeWriter};
 use crate::encoder::{
     audio_output_args, audio_output_notes, av_encoder_args_video, fps_string, video_filter_chain,
     AudioCodec, AudioSink, AudioTarget,
@@ -32,7 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStderr, ChildStdin, Command};
+use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -50,8 +51,12 @@ pub const DEFAULT_FILENAME_PATTERN: &str = "PrismCast_%Y-%m-%d_%H-%M-%S";
 const SEGMENT_DIGITS: usize = 3;
 /// Intervalo em que o monitor verifica o tamanho do arquivo atual.
 const SPLIT_CHECK_INTERVAL: Duration = Duration::from_millis(500);
-/// Reamostragem assíncrona: estica ou encurta o áudio para acompanhar o vídeo.
-const AUDIO_RESAMPLE_FILTER: &str = "aresample=async=1000";
+/// Reamostragem assíncrona: estica ou encurta o áudio para acompanhar o vídeo. Depois rebaseia
+/// o áudio para começar em zero: a entrada TCP ainda não tem dados quando o FFmpeg sonda as
+/// entradas, então o deslocamento de início não é aplicado e o áudio sairia com carimbos de
+/// relógio de parede (~10^13 em 1/48000). O MP4 descarta esses pacotes e o arquivo ficava
+/// praticamente sem som; o MKV tolerava.
+pub(crate) const AUDIO_RESAMPLE_FILTER: &str = "aresample=async=1000,asetpts=PTS-STARTPTS";
 const MP4_FRAGMENT_FLAGS: &str = "+frag_keyframe+empty_moov+default_base_moof";
 const NO_ACTIVE_SESSION: &str = "Nenhuma gravação ativa";
 
@@ -380,6 +385,19 @@ pub fn build_recorder_args(
                     &fps,
                     "-g",
                     &gop.to_string(),
+                    // Sem isto o libvpx usa o modo "good"/cpu-used 0, feito para codificar
+                    // offline: em 1080p60 rodava a ~0,09x do tempo real, a fila estourava e o
+                    // arquivo saía truncado. Em tempo real: ~1,8x num Core i5 com GPU Intel UHD.
+                    "-deadline",
+                    "realtime",
+                    "-cpu-used",
+                    "8",
+                    "-row-mt",
+                    "1",
+                    "-tile-columns",
+                    "2",
+                    "-lag-in-frames",
+                    "0",
                 ]
                 .iter()
                 .map(|s| s.to_string()),
@@ -706,15 +724,16 @@ async fn spawn_segment(
     }
 
     let mut cmd = Command::new(&bin);
-    cmd.args(&args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    cmd.args(&args).stdout(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let mut child = match cmd.spawn() {
+    let in_and_err = crate::child_pipes::Pipes {
+        stdin: true,
+        stdout: false,
+        stderr: true,
+    };
+    let (mut child, pipes) = match crate::child_pipes::spawn(&mut cmd, in_and_err).await {
         Ok(c) => c,
         Err(e) => {
             audio_tasks.iter().for_each(JoinHandle::abort);
@@ -725,7 +744,7 @@ async fn spawn_segment(
             });
         }
     };
-    let (Some(stdin), Some(stderr)) = (child.stdin.take(), child.stderr.take()) else {
+    let (Some(stdin), Some(stderr)) = (pipes.stdin, pipes.stderr) else {
         let _ = child.start_kill();
         audio_tasks.iter().for_each(JoinHandle::abort);
         return Err("Falha ao abrir a entrada do FFmpeg".to_string());
@@ -1066,7 +1085,7 @@ impl RecordingSession {
     }
 }
 
-fn spawn_frame_writer(mut stdin: ChildStdin, mut rx: mpsc::Receiver<Vec<u8>>) -> JoinHandle<()> {
+fn spawn_frame_writer(mut stdin: PipeWriter, mut rx: mpsc::Receiver<Vec<u8>>) -> JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(frame) = rx.recv().await {
             if stdin.write_all(&frame).await.is_err() {
@@ -1077,7 +1096,7 @@ fn spawn_frame_writer(mut stdin: ChildStdin, mut rx: mpsc::Receiver<Vec<u8>>) ->
     })
 }
 
-fn spawn_stderr_reader(stderr: ChildStderr, tail: Arc<Mutex<VecDeque<String>>>) -> JoinHandle<()> {
+fn spawn_stderr_reader(stderr: PipeReader, tail: Arc<Mutex<VecDeque<String>>>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut lines = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
@@ -1176,6 +1195,10 @@ mod tests {
         assert!(has_pair(&args, "-c:a", "libopus"));
         assert!(!args.iter().any(|a| a == "libx264" || a == "aac"));
         assert!(!args.iter().any(|a| a == "-movflags"));
+        // VP9 em tempo real: o modo padrão do libvpx não acompanha 1080p60 ao vivo.
+        assert!(has_pair(&args, "-deadline", "realtime"));
+        assert!(has_pair(&args, "-cpu-used", "8"));
+        assert!(has_pair(&args, "-row-mt", "1"));
     }
 
     #[test]
@@ -1195,7 +1218,7 @@ mod tests {
             .count();
         assert_eq!(wallclock, 2, "vídeo e áudio precisam de carimbo de relógio");
         assert!(has_pair(&args, "-fps_mode", "cfr"));
-        assert!(has_pair(&args, "-af", "aresample=async=1000"));
+        assert!(has_pair(&args, "-af", AUDIO_RESAMPLE_FILTER));
     }
 
     #[test]
@@ -1407,6 +1430,38 @@ mod tests {
         ))
     }
 
+    /// Software H.264 que o `ffmpeg` do PATH tem de fato: libx264 (build GPL) ou
+    /// libopenh264 (build LGPL, o que o PrismCast empacota).
+    fn software_encoder_in_path() -> String {
+        // Permite rodar a suíte de gravação contra qualquer encoder (ex.: h264_qsv).
+        if let Ok(forced) = std::env::var("PRISMCAST_TEST_ENCODER") {
+            if !forced.trim().is_empty() {
+                return forced.trim().to_string();
+            }
+        }
+        let listed = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-encoders"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        if listed.contains("libx264") || !listed.contains("libopenh264") {
+            String::new()
+        } else {
+            "libopenh264".to_string()
+        }
+    }
+
+    /// O OpenH264 escolhe o nível H.264 pela resolução; em 64x64 o nível não comporta 6 Mbps
+    /// de ruído e o encoder aborta. Em resoluções reais (≥320) isso não ocorre.
+    fn test_encoder_settings() -> EncoderSettings {
+        let mut enc = EncoderSettings::default();
+        if software_encoder_in_path() == "libopenh264" {
+            enc.bitrate_kbps = 300;
+            enc.max_bitrate_kbps = 300;
+        }
+        enc
+    }
+
     fn test_config(
         dir: PathBuf,
         format: RecordingFormat,
@@ -1417,8 +1472,8 @@ mod tests {
         NativeRecorderConfig {
             output_dir: dir,
             format,
-            encoder: EncoderSettings::default(),
-            detected_encoder: String::new(),
+            encoder: test_encoder_settings(),
+            detected_encoder: software_encoder_in_path(),
             ffmpeg_path: None,
             width: size,
             height: size,
@@ -1508,7 +1563,10 @@ mod tests {
         }
         let dir = case_dir(recording_extension(format));
         let mut rec = NativeRecorder::new();
-        rec.start(test_config(dir, format, 64, 0, 0))
+        let mut cfg = test_config(dir, format, 64, 0, 0);
+        // Como o app: usa o encoder que o probe achou (o FFmpeg LGPL não tem libx264).
+        cfg.detected_encoder = crate::multistream::probe_encoder(None).await.encoder;
+        rec.start(cfg)
             .await
             .expect("start deve funcionar com ffmpeg");
         feed(&rec, 64, Duration::from_millis(1000), false).await;
@@ -1525,6 +1583,80 @@ mod tests {
         if let Some(path) = record_roundtrip(RecordingFormat::Mp4).await {
             assert!(path.exists());
         }
+    }
+
+    /// Fluxo real do app: probe de encoder + gravação MP4 com o padrão de gravação (CQP).
+    /// Com o FFmpeg LGPL empacotado (sem libx264) isso falhava com "Unknown encoder 'libx264'".
+    async fn record_with_detected(detected: String) -> PathBuf {
+        let dir = case_dir("mp4");
+        let mut cfg = test_config(dir, RecordingFormat::Mp4, 64, 0, 0);
+        cfg.encoder = EncoderSettings::recording_default();
+        cfg.detected_encoder = detected.clone();
+        let mut rec = NativeRecorder::new();
+        rec.start(cfg)
+            .await
+            .unwrap_or_else(|e| panic!("start com {detected}: {e}"));
+        feed(&rec, 64, Duration::from_millis(1000), false).await;
+        let session = rec.take_session().expect("sessão ativa");
+        let files = session
+            .finish()
+            .await
+            .unwrap_or_else(|e| panic!("gravação com {detected} falhou: {e}"));
+        let path = files.last().cloned().expect("ao menos um arquivo");
+        let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        assert!(size > 0, "arquivo vazio com {detected}: {}", path.display());
+        path
+    }
+
+    #[tokio::test]
+    async fn integration_records_mp4_with_probed_encoder() {
+        if !ffmpeg_ready().await {
+            eprintln!("ffmpeg ausente no PATH: teste de integração ignorado");
+            return;
+        }
+        let probe = crate::multistream::probe_encoder(None).await;
+        assert!(probe.ffmpeg_found);
+        assert_ne!(probe.encoder, "nenhum", "nenhum encoder H.264 utilizável");
+        eprintln!("encoder detectado: {}", probe.encoder);
+        record_with_detected(probe.encoder).await;
+    }
+
+    #[tokio::test]
+    async fn integration_records_mp4_with_software_fallback() {
+        if !ffmpeg_ready().await {
+            eprintln!("ffmpeg ausente no PATH: teste de integração ignorado");
+            return;
+        }
+        // O mesmo software que o probe escolheria sem GPU.
+        let mut chosen = None;
+        for enc in crate::multistream::SOFTWARE_H264_FALLBACKS {
+            let args = [
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x240:r=30",
+                "-frames:v",
+                "1",
+                "-c:v",
+                enc,
+                "-f",
+                "null",
+                "-",
+            ];
+            if matches!(
+                crate::multistream::run_ffmpeg_probe("ffmpeg", &args, Duration::from_secs(8)).await,
+                Ok(true)
+            ) {
+                chosen = Some(enc.to_string());
+                break;
+            }
+        }
+        let enc = chosen.expect("nenhum encoder H.264 de software no ffmpeg");
+        eprintln!("software escolhido: {enc}");
+        record_with_detected(enc).await;
     }
 
     #[tokio::test]
@@ -1608,16 +1740,11 @@ mod tests {
         }
         let dir = case_dir("split-size");
         let mut rec = NativeRecorder::new();
-        rec.start(test_config(
-            dir.clone(),
-            RecordingFormat::Mp4,
-            64,
-            0,
-            40_000,
-        ))
-        .await
-        .expect("start");
-        feed(&rec, 64, Duration::from_millis(3000), true).await;
+        // 320x320: em 64x64 o OpenH264 não comporta a taxa padrão (ver test_encoder_settings).
+        let mut cfg = test_config(dir.clone(), RecordingFormat::Mp4, 320, 0, 40_000);
+        cfg.encoder = EncoderSettings::default();
+        rec.start(cfg).await.expect("start");
+        feed(&rec, 320, Duration::from_millis(3000), true).await;
         let files = rec
             .take_session()
             .expect("sessão ativa")
@@ -1884,7 +2011,7 @@ mod audio_output_recorder_tests {
         assert_eq!(value(&args, "-mapping_family"), Some("1"));
         assert_eq!(
             value(&args, "-af"),
-            Some(format!("aresample=async=1000,{PAN_5_1}").as_str())
+            Some(format!("{AUDIO_RESAMPLE_FILTER},{PAN_5_1}").as_str())
         );
     }
 
@@ -1902,7 +2029,7 @@ mod audio_output_recorder_tests {
         assert!(value(&args, "-mapping_family").is_none());
         assert_eq!(
             value(&args, "-af"),
-            Some(format!("aresample=async=1000,{PAN_5_1}").as_str())
+            Some(format!("{AUDIO_RESAMPLE_FILTER},{PAN_5_1}").as_str())
         );
     }
 
@@ -1913,7 +2040,7 @@ mod audio_output_recorder_tests {
         assert_eq!(value(&args, "-ar"), Some("48000"));
         assert_eq!(value(&args, "-ac"), Some("2"));
         assert_eq!(value(&args, "-b:a"), Some("160k"));
-        assert_eq!(value(&args, "-af"), Some("aresample=async=1000"));
+        assert_eq!(value(&args, "-af"), Some(AUDIO_RESAMPLE_FILTER));
     }
 
     #[test]
@@ -1922,7 +2049,7 @@ mod audio_output_recorder_tests {
         assert_eq!(value(&args, "-ac"), Some("1"));
         assert_eq!(
             value(&args, "-af"),
-            Some("aresample=async=1000,pan=mono|c0=0.5*c0+0.5*c1")
+            Some(format!("{AUDIO_RESAMPLE_FILTER},pan=mono|c0=0.5*c0+0.5*c1").as_str())
         );
     }
 

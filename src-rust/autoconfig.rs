@@ -145,6 +145,11 @@ pub fn pick_encoder_name(available: &[String]) -> &'static str {
             return name;
         }
     }
+    // FFmpeg LGPL (o empacotado) não tem libx264, só libopenh264.
+    let has = |n: &str| available.iter().any(|a| a == n);
+    if !has("libx264") && has("libopenh264") {
+        return "libopenh264";
+    }
     "libx264"
 }
 
@@ -1128,6 +1133,10 @@ mod tests {
             "libx264"
         );
         assert_eq!(pick_encoder_name(&[]), "libx264");
+        assert_eq!(
+            pick_encoder_name(&["libopenh264".into(), "libsvtav1".into()]),
+            "libopenh264"
+        );
     }
 
     #[test]

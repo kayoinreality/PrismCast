@@ -34,6 +34,7 @@ pub mod audio_runtime;
 pub mod auth_twitch;
 pub mod autoconfig;
 pub mod capture;
+pub mod child_pipes;
 pub mod compositor;
 pub mod discovery;
 pub mod encoder;

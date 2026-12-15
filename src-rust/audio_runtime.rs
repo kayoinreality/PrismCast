@@ -629,13 +629,16 @@ async fn run_app_capture_worker(
         let mut cmd = Command::new(&helper_bin);
         cmd.args(["capture", "--exe", &exe])
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
-        let mut child = match cmd.spawn() {
+        let out_and_err = crate::child_pipes::Pipes {
+            stdin: false,
+            stdout: true,
+            stderr: true,
+        };
+        let (mut child, pipes) = match crate::child_pipes::spawn(&mut cmd, out_and_err).await {
             Ok(c) => c,
             Err(e) => {
                 update_channel_status(
@@ -654,11 +657,11 @@ async fn run_app_capture_worker(
             }
         };
 
-        let Some(mut stdout) = child.stdout.take() else {
+        let Some(mut stdout) = pipes.stdout else {
             let _ = child.kill().await;
             break;
         };
-        let stderr = child.stderr.take();
+        let stderr = pipes.stderr;
 
         let last_err_msg = Arc::new(Mutex::new(None::<String>));
         let ready_flag = Arc::new(AtomicBool::new(false));
