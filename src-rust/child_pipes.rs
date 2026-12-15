@@ -218,7 +218,7 @@ mod tests {
         #[cfg(not(windows))]
         {
             let mut c = Command::new("sh");
-            c.args(["-c", "echo err-ok >&2; cat"]);
+            c.args(["-c", "echo err-ok >&2; exec cat"]);
             c
         }
     }
