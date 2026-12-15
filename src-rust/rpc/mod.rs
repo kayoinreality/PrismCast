@@ -28,6 +28,7 @@ use crate::multichat::MultiChatHub;
 use crate::multistream::MultistreamEngine;
 use crate::native_capture::NativePreviewHub;
 use crate::native_recorder::{NativeRecorder, NativeRecorderConfig};
+use crate::native_replay::NativeReplay;
 use crate::net;
 use crate::obs_ws::{
     audio_channel_kind_to_obs_input_kind, obs_name_to_transition_type,
@@ -335,6 +336,7 @@ fn spawn_track_feed(
     mut rx: broadcast::Receiver<Arc<Vec<f32>>>,
     cancel: CancellationToken,
     recorder: Arc<AsyncMutex<NativeRecorder>>,
+    replay: Arc<AsyncMutex<NativeReplay>>,
     multistream: Arc<AsyncMutex<MultistreamEngine>>,
     stream_track: Arc<AtomicU8>,
 ) {
@@ -348,6 +350,9 @@ fn spawn_track_feed(
                 Ok(pcm) => {
                     if let Ok(nr) = recorder.try_lock() {
                         nr.push_track_pcm(track, &pcm);
+                    }
+                    if let Ok(rp) = replay.try_lock() {
+                        rp.push_track_pcm(track, &pcm);
                     }
                     if stream_track.load(Ordering::Relaxed) == track {
                         if let Ok(mut ms) = multistream.try_lock() {
@@ -374,6 +379,10 @@ pub struct AppEngine {
     pub recorder: Arc<Mutex<RecorderEngine>>,
     /// Gravador nativo (FFmpeg direto no arquivo final) alimentado pelo compositor.
     pub native_recorder: Arc<AsyncMutex<NativeRecorder>>,
+    /// Replay Buffer nativo (FFmpeg em segmentos) alimentado pelo compositor; ver `native_replay`.
+    pub native_replay: Arc<AsyncMutex<NativeReplay>>,
+    /// Ligado enquanto o pump do compositor nativo roda: sem quadros, o replay não é iniciado.
+    pub(crate) native_pump_live: AtomicBool,
     pub audio_mixer: Arc<Mutex<AudioMixerEngine>>,
     pub audio_runtime: Arc<AudioRuntime>,
     /// Uma tarefa de encaminhamento por faixa de áudio em uso (gravação ou transmissão).
@@ -524,6 +533,8 @@ impl AppEngine {
             multistream: Arc::new(AsyncMutex::new(multistream)),
             recorder: Arc::new(Mutex::new(recorder)),
             native_recorder: Arc::new(AsyncMutex::new(NativeRecorder::new())),
+            native_replay: Arc::new(AsyncMutex::new(NativeReplay::new())),
+            native_pump_live: AtomicBool::new(false),
             audio_mixer,
             audio_runtime,
             audio_feeds: Mutex::new(vec![None; AUDIO_TRACKS]),
@@ -578,6 +589,7 @@ impl AppEngine {
                 let Some(eng) = eng_feed.upgrade() else {
                     break;
                 };
+                eng.reconcile_native_replay().await;
                 eng.reconcile_audio_feeds().await;
             }
         });
@@ -1044,6 +1056,12 @@ impl AppEngine {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .status();
+        {
+            let replay = self.native_replay.lock().await;
+            if replay.is_active() {
+                st.replayBufferedSeconds = replay.buffered_seconds();
+            }
+        }
         let native = self.native_recorder.lock().await.status();
         if native.recording {
             st.recording = true;
@@ -1057,7 +1075,8 @@ impl AppEngine {
     /// Liga e desliga as tarefas de encaminhamento de áudio conforme a gravação e a transmissão
     /// precisam de cada faixa. Faixa sem uso não é mais mixada (sem custo de CPU).
     pub async fn reconcile_audio_feeds(&self) {
-        let rec_mask = self.native_recorder.lock().await.audio_track_mask();
+        let rec_mask = self.native_recorder.lock().await.audio_track_mask()
+            | self.native_replay.lock().await.audio_track_mask();
         let (stream_mask, stream_track) = {
             let ms = self.multistream.lock().await;
             if ms.is_native_mode() && ms.engine_status().active {
@@ -1088,6 +1107,7 @@ impl AppEngine {
                         self.audio_runtime.subscribe_track_pcm(track),
                         cancel.clone(),
                         self.native_recorder.clone(),
+                        self.native_replay.clone(),
                         self.multistream.clone(),
                         self.stream_audio_track.clone(),
                     );
@@ -1123,6 +1143,98 @@ impl AppEngine {
     }
 
     /// Dimensões e fps atuais para uma nova gravação nativa, com o encoder já detectado.
+    /// Liga, troca ou para o Replay Buffer nativo conforme o estado do `RecorderEngine`, as
+    /// configurações e o pump do compositor. Barato quando nada mudou: chamado a cada 250 ms.
+    pub async fn reconcile_native_replay(&self) {
+        let snap = self.store.snapshot();
+        let seconds = snap.studio.replay_buffer_seconds.clamp(10, 180);
+        let active = {
+            let mut rec = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
+            // O tamanho do buffer segue a configuração (o controle de Saída só grava no store).
+            if rec.replay_active() && rec.replay_seconds() != seconds {
+                rec.set_replay_buffer(true, seconds);
+            }
+            rec.replay_active()
+        };
+        let pump = self.native_pump_live.load(Ordering::Acquire);
+        if !active || !pump {
+            let mut replay = self.native_replay.lock().await;
+            if replay.is_active() {
+                replay.stop().await;
+            }
+            return;
+        }
+        let (width, height) = {
+            let comp = self.compositor.lock().unwrap_or_else(|e| e.into_inner());
+            (comp.program.width, comp.program.height)
+        };
+        let key = serde_json::to_string(&(
+            seconds,
+            width,
+            height,
+            &snap.recording,
+            &snap.stream_encoder,
+            &snap.video,
+            &snap.audio_output,
+            &snap.ffmpeg_path,
+            &snap.recording_dir,
+        ))
+        .unwrap_or_default();
+        {
+            let replay = self.native_replay.lock().await;
+            if replay.key() == Some(key.as_str())
+                || replay.recently_failed(&key, Duration::from_secs(15))
+            {
+                return;
+            }
+        }
+        // Fora do lock do replay: a detecção do encoder pode levar alguns segundos.
+        let cfg = match self.native_recording_config().await {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                log::warn!("[native_replay] configuração indisponível: {e}");
+                return;
+            }
+        };
+        let _ = self
+            .native_replay
+            .lock()
+            .await
+            .start(cfg, seconds, key)
+            .await;
+    }
+
+    /// Salva o Replay Buffer nativo, quando ele está ativo, no formato das gravações.
+    /// `None` quando ele não está rodando (o chamador cai no buffer WebM antigo).
+    pub(crate) async fn save_native_replay(&self) -> Option<Result<PathBuf, String>> {
+        let plan = match self.native_replay.lock().await.save_plan()? {
+            Ok(plan) => plan,
+            Err(e) => return Some(Err(e)),
+        };
+        let format = self.store.snapshot().recording.format;
+        let out_format = crate::native_replay::replay_output_format(format);
+        let dir = self
+            .recorder
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .recording_dir()
+            .to_path_buf();
+        let path = dir.join(format!(
+            "PrismCast_Replay_{}s_{}.{}",
+            plan.seconds,
+            crate::recorder::unique_timestamp_stamp(),
+            crate::recorder::recording_extension(out_format)
+        ));
+        let res = crate::native_replay::save_replay(&plan, &path, format).await;
+        if let Ok(saved) = &res {
+            self.recorder
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .mark_saved_replay_path(saved.clone());
+        }
+        Some(res)
+    }
+
     async fn native_recording_config(&self) -> Result<NativeRecorderConfig, String> {
         let snap = self.store.snapshot();
         let (width, height) = {
@@ -3159,6 +3271,8 @@ impl AppEngine {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .set_replay_buffer(enabled, seconds);
+                self.reconcile_native_replay().await;
+                self.reconcile_audio_feeds().await;
                 self.emit_serializable("recorder:status", &status);
                 serde_json::to_value(status).unwrap_or(Value::Null)
             }
@@ -3181,6 +3295,19 @@ impl AppEngine {
                 json!({ "ok": true })
             }
             "recorder.saveReplay" | "recorder_save_replay" => {
+                // App nativo: o replay vem do FFmpeg em segmentos (ver `native_replay`).
+                if let Some(res) = self.save_native_replay().await {
+                    let status = self.recorder_status_snapshot().await;
+                    self.emit_serializable("recorder:status", &status);
+                    return match res {
+                        Ok(path) => json!({
+                            "ok": true,
+                            "path": path.to_string_lossy(),
+                            "status": status,
+                        }),
+                        Err(error) => json!({ "ok": false, "error": error }),
+                    };
+                }
                 // CORREÇÃO CRÍTICA DO DEADLOCK: o MutexGuard é dropado antes do match/remux!
                 let save_res = {
                     let mut guard = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
@@ -3473,6 +3600,9 @@ impl AppEngine {
                 let _ = session.finish().await;
             }
         }
+        // Encerra o FFmpeg do replay e apaga os segmentos temporários.
+        self.native_pump_live.store(false, Ordering::Release);
+        self.native_replay.lock().await.stop().await;
         self.viewer_client.lock().await.disconnect();
         self.signaling.lock().await.stop().await;
         self.discovery.lock().await.dispose().await;

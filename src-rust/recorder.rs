@@ -310,6 +310,16 @@ impl RecorderEngine {
         self.status()
     }
 
+    /// Replay Buffer ligado (no app nativo, quem guarda o vídeo é `native_replay`).
+    pub fn replay_active(&self) -> bool {
+        self.replay_active
+    }
+
+    /// Duração do Replay Buffer, em segundos (10 a 180).
+    pub fn replay_seconds(&self) -> u32 {
+        self.replay_max_seconds
+    }
+
     fn current_replay_elapsed_ms(&self) -> u64 {
         self.replay_started
             .map(|s| s.elapsed().as_millis() as u64)

@@ -758,6 +758,8 @@ impl ObsControlHost for AppEngine {
                 }
                 rec.set_replay_buffer(true, secs)
             };
+            self.reconcile_native_replay().await;
+            self.reconcile_audio_feeds().await;
             self.emit_serializable("recorder:status", &st);
             self.emit_obs_event(ObsEvent::ReplayBufferStateChanged {
                 output_active: true,
@@ -779,6 +781,8 @@ impl ObsControlHost for AppEngine {
                 }
                 rec.set_replay_buffer(false, secs)
             };
+            self.reconcile_native_replay().await;
+            self.reconcile_audio_feeds().await;
             self.emit_serializable("recorder:status", &st);
             self.emit_obs_event(ObsEvent::ReplayBufferStateChanged {
                 output_active: false,
@@ -790,15 +794,30 @@ impl ObsControlHost for AppEngine {
 
     fn save_replay_buffer(&self) -> ObsFuture<'_, ObsResult<Option<String>>> {
         Box::pin(async move {
-            let save_res = {
-                let mut guard = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
-                if !guard.status().replayBufferActive {
-                    return Err(ObsRequestError::output_not_running(
-                        "Replay buffer is not active",
-                    ));
-                }
-                guard.save_replay_webm()
-            };
+            let active = self
+                .recorder
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .status()
+                .replayBufferActive;
+            if !active {
+                return Err(ObsRequestError::output_not_running(
+                    "Replay buffer is not active",
+                ));
+            }
+            if let Some(res) = self.save_native_replay().await {
+                let status = self.recorder_status_snapshot().await;
+                self.emit_serializable("recorder:status", &status);
+                return match res {
+                    Ok(path) => Ok(Some(path.to_string_lossy().into_owned())),
+                    Err(err) => Err(ObsRequestError::action_failed(err)),
+                };
+            }
+            let save_res = self
+                .recorder
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .save_replay_webm();
             match save_res {
                 Ok((webm_path, _)) => {
                     let snap = self.store.snapshot();
