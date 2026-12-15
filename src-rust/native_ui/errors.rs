@@ -62,6 +62,20 @@ pub fn humanize(raw: &str) -> FriendlyError {
         );
     }
 
+    // Antes do "FFmpeg não encontrado": "Encoder not found" também contém "not found",
+    // mas aqui o FFmpeg existe e rodou; o que falta é o encoder escolhido.
+    if has(&[
+        "unknown encoder",
+        "encoder not found",
+        "error selecting an encoder",
+    ]) {
+        return err(
+            "Encoder de vídeo indisponível",
+            "O FFmpeg não tem o encoder escolhido. Nas configurações do encoder, escolha \"Automático\".",
+            Some(FriendlyAction::OpenSettings),
+        );
+    }
+
     let ffmpeg_missing = (has(&["ffmpeg"])
         && has(&[
             "not found",
@@ -226,6 +240,17 @@ mod tests {
         assert_eq!(e.action, Some(FriendlyAction::OpenSettings));
         let e = humanize("spawn ffmpeg: NotFound");
         assert_eq!(e.title, "FFmpeg não encontrado");
+    }
+
+    #[test]
+    fn missing_encoder_is_not_missing_ffmpeg() {
+        let e = humanize(
+            "o FFmpeg encerrou com erro durante a gravação: [vost#0:0 @ 0000027ec8e5a280] \
+             Unknown encoder 'libx264' | Error selecting an encoder | \
+             Error opening output files: Encoder not found",
+        );
+        assert_eq!(e.title, "Encoder de vídeo indisponível");
+        assert_eq!(e.action, Some(FriendlyAction::OpenSettings));
     }
 
     #[test]

@@ -401,8 +401,9 @@ pub(crate) fn show_properties_panel(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                                         format!(
                                             "{} {}×{}",
                                             tr("px em"),
-                                            base_w as i32,
-                                            base_h as i32
+                                            // Canvas em edição: no 9:16 é o vertical (ex.: 1080×1920).
+                                            cw as i32,
+                                            ch as i32
                                         ),
                                         10.5,
                                         FontWeight::Regular,

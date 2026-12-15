@@ -1131,7 +1131,9 @@ impl AppEngine {
         };
         let detected = {
             let mut ms = self.multistream.lock().await;
-            if ms.detected_encoder().is_empty() {
+            // Mesmo FFmpeg que a gravação vai usar (caminho customizado das Configurações).
+            ms.set_ffmpeg_path(snap.ffmpeg_path.clone());
+            if ms.detected_encoder().is_empty() || ms.detected_encoder() == "nenhum" {
                 ms.refresh_probe().await;
             }
             ms.detected_encoder().to_string()

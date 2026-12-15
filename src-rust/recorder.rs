@@ -409,6 +409,13 @@ impl RecorderEngine {
                     .to_string(),
             );
         };
+        // Só o cabeçalho, sem nenhum quadro: o arquivo sairia com ~12 bytes e nada para ver.
+        if self.replay_chunks.is_empty() {
+            return Err(
+                "O Replay Buffer ainda não tem vídeo para salvar; nenhum arquivo foi criado."
+                    .to_string(),
+            );
+        }
         fs::create_dir_all(&self.output_dir).map_err(|e| format!("Falha ao criar pasta: {e}"))?;
         let path = self.output_dir.join(format!(
             "PrismCast_Replay_{}s_{}.webm",
@@ -623,6 +630,21 @@ mod tests {
         assert_eq!(recording_extension(RecordingFormat::Mkv), "mkv");
         assert_eq!(recording_extension(RecordingFormat::Mov), "mov");
         assert_eq!(recording_extension(RecordingFormat::Webm), "webm");
+    }
+
+    #[test]
+    fn replay_with_only_header_is_not_saved() {
+        // No app nativo nada alimentava o buffer: o "replay" saía com o cabeçalho (~12 bytes).
+        let dir = temp_dir("header-only");
+        let mut rec = RecorderEngine::new();
+        rec.set_recording_dir(Some(dir.to_str().unwrap()));
+        rec.set_replay_buffer(true, 10);
+        rec.push_media_chunk_at(&[0x1A, 0x45, 0xDF, 0xA3, 0x9F], Some(0));
+        let err = rec.save_replay().expect_err("sem quadros não deve salvar");
+        assert!(err.contains("não tem vídeo"), "{err}");
+        let files = fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
+        assert_eq!(files, 0, "nenhum arquivo deve ser criado");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

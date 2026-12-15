@@ -14,6 +14,26 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Encoder H.264 de software que o `ffmpeg` do PATH tem de fato. O FFmpeg empacotado é LGPL
+/// (sem libx264, só libopenh264); `PRISMCAST_TEST_ENCODER` força outro (ex.: `h264_qsv`).
+fn test_encoder() -> String {
+    if let Ok(forced) = std::env::var("PRISMCAST_TEST_ENCODER") {
+        if !forced.trim().is_empty() {
+            return forced.trim().to_string();
+        }
+    }
+    let listed = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    if listed.contains("libx264") || !listed.contains("libopenh264") {
+        "libx264".to_string()
+    } else {
+        "libopenh264".to_string()
+    }
+}
+
 const W: u32 = 320;
 const H: u32 = 240;
 
@@ -54,7 +74,7 @@ fn record(format: RecordingFormat, audio: &AudioOutputSettings, out: &Path) -> b
     let args = build_recorder_args(
         format,
         &EncoderSettings::default(),
-        "libx264",
+        &test_encoder(),
         W,
         H,
         &video,
@@ -248,7 +268,7 @@ fn stream_flv_clamps_5_1_to_stereo_at_44k() {
     let pcm = temp_file("stream-pcm", "f32le");
     std::fs::write(&pcm, vec![0u8; 48_000 * 2 * 4]).expect("pcm de teste");
     let args = build_ffmpeg_native_args(
-        "libx264",
+        &test_encoder(),
         &EncoderSettings::default(),
         W,
         H,

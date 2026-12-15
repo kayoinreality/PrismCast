@@ -41,6 +41,7 @@ pub(crate) fn show_scripts_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
         ui.add_space(10.0);
 
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             if ui
                 .add(GlassButton::accent(tr("Adicionar script…")).pill(true))
                 .clicked()

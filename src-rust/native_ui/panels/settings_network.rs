@@ -15,7 +15,14 @@ const STREAM_DELAY_RANGE: RangeInclusive<f32> = 0.0..=1800.0;
 /// Devolve `true` quando o valor deve ser persistido nesta rodada.
 fn commit_slider(ui: &mut Ui, value: &mut u32, range: RangeInclusive<f32>, suffix: &str) -> bool {
     let mut v = *value as f32;
-    let resp = ui.add(GlassSlider::new(&mut v, range).suffix(suffix).decimals(0));
+    // O GlassSlider só desenha o valor quando tem rótulo; o título fica na linha acima,
+    // então um rótulo vazio basta para mostrar o número escolhido à direita.
+    let resp = ui.add(
+        GlassSlider::new(&mut v, range)
+            .label("")
+            .suffix(suffix)
+            .decimals(0),
+    );
     if resp.changed() {
         *value = v.round() as u32;
     }
