@@ -647,6 +647,31 @@ impl PrismCastNativeApp {
         }
     }
 
+    /// Atualiza o estado do login da Twitch. Quando chega um código novo, abre a página de
+    /// ativação no navegador uma única vez (o código continua visível em Destinos).
+    pub fn set_twitch_login(&mut self, st: TwitchLoginState) {
+        if let TwitchLoginState::Code {
+            user_code,
+            verification_uri,
+            ..
+        } = &st
+        {
+            let already = matches!(
+                &self.twitch_login,
+                TwitchLoginState::Code { user_code: prev, .. } if prev == user_code
+            );
+            if !already && crate::auth_twitch::validate_https_url(verification_uri).is_ok() {
+                if let Err(e) = open::that(verification_uri) {
+                    crate::startup_log::log_line(
+                        "native-ui",
+                        &format!("Não foi possível abrir o navegador para a Twitch: {e}"),
+                    );
+                }
+            }
+        }
+        self.twitch_login = st;
+    }
+
     pub fn persist_destinations(&self) {
         if let Ok(val) = serde_json::to_value(&self.settings.destinations) {
             self.persist_settings(json!({ "destinations": val }));
@@ -2429,7 +2454,7 @@ impl PrismCastNativeApp {
                 }
                 "dest:twitch-state" => {
                     if let Ok(st) = serde_json::from_value::<TwitchLoginState>(ev.payload) {
-                        self.twitch_login = st;
+                        self.set_twitch_login(st);
                     }
                 }
                 "multistream:status" => {
@@ -2515,7 +2540,7 @@ impl PrismCastNativeApp {
                 BgUiMsg::ExternalControlStatus(st) => self.external_ctrl = st,
                 BgUiMsg::UpdateStatus(st) => self.updater = st,
                 BgUiMsg::TwitchCapabilities(caps) => self.twitch_caps = caps,
-                BgUiMsg::TwitchLogin(st) => self.twitch_login = st,
+                BgUiMsg::TwitchLogin(st) => self.set_twitch_login(st),
                 BgUiMsg::KitLoaded(k) => self.loaded_kit = k,
                 BgUiMsg::LanHostStarted { ip, port, pin } => {
                     self.lan_hosting = true;

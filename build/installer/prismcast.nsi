@@ -2,7 +2,7 @@
 !include "MUI2.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "5.0.0"
+  !define APP_VERSION "5.1.0"
 !endif
 
 Name "PrismCast Studio ${APP_VERSION}"
@@ -37,6 +37,9 @@ Section "PrismCast Studio" SecMain
   File "..\..\target\release\prismcast.exe"
   File "..\..\target\release\prismcast-audio.exe"
   File "..\icon.ico"
+  ; FFmpeg LGPL empacotado (baixado e verificado por scripts/fetch-ffmpeg.sh no CI).
+  File "..\..\target\ffmpeg\ffmpeg.exe"
+  File "..\..\target\ffmpeg\FFMPEG-LICENSE"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "Software\PrismCast Studio" "InstallDir" "$INSTDIR"
@@ -61,6 +64,8 @@ Section "Uninstall"
   Delete "$INSTDIR\prismcast.exe"
   Delete "$INSTDIR\prismcast-audio.exe"
   Delete "$INSTDIR\icon.ico"
+  Delete "$INSTDIR\ffmpeg.exe"
+  Delete "$INSTDIR\FFMPEG-LICENSE"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 

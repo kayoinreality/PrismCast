@@ -2,13 +2,19 @@
   <img src="build/icon.svg" alt="PrismCast Studio" width="64" height="64" />
 </p>
 
-# PrismCast Studio (`v5.0.0`)
+# PrismCast Studio (`v5.1.0`)
 
 Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 30`)** para **Windows e Linux** — **sem Tauri, sem WebView2, sem Electron e sem popups de navegador**. Monta cenas com captura nativa direta de telas, janelas e imagens em saída dupla (**16:9 + 9:16**), transmite simultaneamente para **Twitch, YouTube, Kick, TikTok e RTMP/RTMPS próprio** com controle dinâmico de bitrate (ABR), compartilha a tela em **LAN P2P de baixíssima latência** e entrega recursos de produção profissional — GPU zero-copy, isolamento de áudio por aplicativo, plugins VST3/CLAP, câmera virtual nativa, transições personalizadas e servidor `obs-websocket` v5 para Stream Deck.
 
 ---
 
 ![PrismCast Studio v5.0 — Estúdio](docs/screenshots/studio.png)
+
+## O que mudou na `v5.1.0`
+
+- **FFmpeg já vem junto** no instalador, nos pacotes portáteis e no `.deb`; o `.exe` avulso traz o FFmpeg dentro dele.
+- **Destinos**: "Conectar" abre o login da Twitch (com o código na tela) ou a página da chave no YouTube, Kick e TikTok; destinos RTMP próprios podem ser removidos; a chave colada volta a ser salva.
+- **Paleta e menus foscos**: o palco não aparece mais atrás do texto.
 
 ## O que mudou na `v5.0.0` — redesign completo
 
@@ -137,7 +143,7 @@ Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 30`)** para **Win
 
 ## Requisitos de runtime
 
-- **FFmpeg no PATH** para multistream e remux MP4 (`winget install ffmpeg` no Windows; `sudo apt install ffmpeg` no Linux).
+- **FFmpeg já vem junto** no instalador, nos pacotes portáteis e no `.deb` (build LGPL 8.1, ver `THIRD_PARTY_NOTICES.md`). Só quem compila do código-fonte precisa dele no PATH (`winget install ffmpeg` / `sudo apt install ffmpeg`) ou de `scripts/fetch-ffmpeg.sh`.
 - **Linux — Câmera Virtual**: módulo `v4l2loopback` carregado (`sudo modprobe v4l2loopback exclusive_caps=1 card_label="PrismCast Virtual Camera"`).
 - **Linux — Isolamento de áudio**: PipeWire (`pipewire-pulse`) ou PulseAudio com `pactl`, `parec` e `pacat`.
 
