@@ -16,6 +16,9 @@ native-ui = [
     "dep:egui-prismglass",
     "dep:rfd",
 ]
+# Embute o binário do FFmpeg no executável (usado no .exe portátil avulso). Exige a variável
+# de ambiente PRISMCAST_FFMPEG_EMBED apontando para o binário no momento do build.
+embed-ffmpeg = []
 
 [[bin]]
 name = "prismcast"

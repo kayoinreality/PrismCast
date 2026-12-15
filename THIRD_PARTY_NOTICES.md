@@ -26,7 +26,11 @@ substituir o binário empacotado por outro de sua escolha pela configuração de
 
 O código-fonte do FFmpeg correspondente ao binário distribuído está disponível em:
 `https://ffmpeg.org/download.html` e na tag indicada em `scripts/fetch-ffmpeg.sh`.
-TODO: colocar o link direto para a tag fixada (ex.: `https://github.com/FFmpeg/FFmpeg/tree/<tag>`).
+Versão distribuída: FFmpeg 8.1.3 (`n8.1.3-1018-g945159fc5b`), código-fonte em
+`https://github.com/FFmpeg/FFmpeg/tree/945159fc5b`.
+
+No `.exe` portátil avulso do Windows o mesmo binário vai embutido no executável e é extraído,
+sem modificação, para `%LOCALAPPDATA%\PrismCast\ffmpeg\` na primeira execução.
 
 Builds usados: BtbN/FFmpeg-Builds (Windows e Linux, variante `lgpl`).
 TODO: confirmar a fonte para macOS (ainda não definida).

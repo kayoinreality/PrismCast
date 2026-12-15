@@ -137,7 +137,7 @@ Estúdio de transmissão **100% nativo em Rust (`egui` + `wgpu 30`)** para **Win
 
 ## Requisitos de runtime
 
-- **FFmpeg no PATH** para multistream e remux MP4 (`winget install ffmpeg` no Windows; `sudo apt install ffmpeg` no Linux).
+- **FFmpeg já vem junto** no instalador, nos pacotes portáteis e no `.deb` (build LGPL 8.1, ver `THIRD_PARTY_NOTICES.md`). Só quem compila do código-fonte precisa dele no PATH (`winget install ffmpeg` / `sudo apt install ffmpeg`) ou de `scripts/fetch-ffmpeg.sh`.
 - **Linux — Câmera Virtual**: módulo `v4l2loopback` carregado (`sudo modprobe v4l2loopback exclusive_caps=1 card_label="PrismCast Virtual Camera"`).
 - **Linux — Isolamento de áudio**: PipeWire (`pipewire-pulse`) ou PulseAudio com `pactl`, `parec` e `pacat`.
 

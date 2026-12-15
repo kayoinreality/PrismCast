@@ -7,25 +7,26 @@
 #
 # Funciona em runners Linux/macOS e no Git Bash do Windows. Nunca commite os binários gerados.
 #
-# ATENÇÃO: os valores marcados com TODO ainda não foram verificados. Enquanto houver
-# placeholders, o script recusa rodar (falha fechada) em vez de baixar algo não verificado.
+# Windows e Linux estão fixados e verificados. macOS ainda é TODO: o script recusa rodar
+# (falha fechada) para esse alvo em vez de baixar algo não verificado.
 set -euo pipefail
 
 # --- Versão fixada -----------------------------------------------------------------------
 # Build BtbN/FFmpeg-Builds (licença LGPL, sem --enable-gpl/--enable-nonfree).
-# TODO: trocar pela tag autobuild datada exata (ex.: autobuild-AAAA-MM-DD-HH-MM) escolhida
-#       a partir de https://github.com/BtbN/FFmpeg-Builds/releases e confirmar os nomes dos assets.
-FFMPEG_TAG="TODO-pin-autobuild-tag"
-FFMPEG_VERSION_LABEL="TODO-ffmpeg-version"   # ex.: 7.1.x (apenas informativo)
+# Tag de fim de mês (o BtbN mantém essas; as diárias são apagadas). Hashes tirados do
+# checksums.sha256 da própria release. Para atualizar: escolha outra tag autobuild-AAAA-MM-último-dia,
+# baixe checksums.sha256 dela e troque nomes + hashes abaixo.
+FFMPEG_TAG="autobuild-2026-11-30-12-45"
+FFMPEG_VERSION_LABEL="8.1.3 (n8.1.3-1018-g945159fc5b)"
 FFMPEG_RELEASE_BASE="https://github.com/BtbN/FFmpeg-Builds/releases/download/${FFMPEG_TAG}"
 
-# Nome exato do asset por alvo e seu SHA-256 (ambos TODO até verificação).
-FFMPEG_ASSET_WIN64="TODO-ffmpeg-win64-lgpl.zip"
-FFMPEG_SHA256_WIN64="TODO-sha256-win64"
-FFMPEG_ASSET_LINUX64="TODO-ffmpeg-linux64-lgpl.tar.xz"
-FFMPEG_SHA256_LINUX64="TODO-sha256-linux64"
-FFMPEG_ASSET_LINUXARM64="TODO-ffmpeg-linuxarm64-lgpl.tar.xz"
-FFMPEG_SHA256_LINUXARM64="TODO-sha256-linuxarm64"
+# Nome exato do asset por alvo e seu SHA-256.
+FFMPEG_ASSET_WIN64="ffmpeg-n8.1.3-1018-g945159fc5b-win64-lgpl-8.1.zip"
+FFMPEG_SHA256_WIN64="a38f0e8a61686838186ac51e7b81afe3e23a5950b5e9346b38114689da8e02bc"
+FFMPEG_ASSET_LINUX64="ffmpeg-n8.1.3-1018-g945159fc5b-linux64-lgpl-8.1.tar.xz"
+FFMPEG_SHA256_LINUX64="254dbd9798cfd2248168239121a3385f06c6d41919051ebe11a5317c2ac2af5e"
+FFMPEG_ASSET_LINUXARM64="ffmpeg-n8.1.3-1018-g945159fc5b-linuxarm64-lgpl-8.1.tar.xz"
+FFMPEG_SHA256_LINUXARM64="7bb6b61d7b6883f65ad77a674872e2884cbac6de4537bea9d7c99c99642c207c"
 
 # macOS: não há build LGPL oficial pronto e verificado aqui. Para fixar, informe uma URL
 # de build LGPL (ex.: compilado com --disable-gpl --disable-nonfree) e seu SHA-256.
@@ -34,7 +35,7 @@ FFMPEG_MACOS_URL="TODO-macos-lgpl-url"
 FFMPEG_SHA256_MACOS="TODO-sha256-macos"
 
 # Código-fonte exato da versão fixada (para a licença LGPL): preencher junto com a tag.
-FFMPEG_SOURCE_URL="https://github.com/FFmpeg/FFmpeg/tree/TODO-ffmpeg-version-tag"
+FFMPEG_SOURCE_URL="https://github.com/FFmpeg/FFmpeg/tree/945159fc5b"
 
 die() { echo "fetch-ffmpeg: $*" >&2; exit 1; }
 

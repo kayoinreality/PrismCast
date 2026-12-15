@@ -84,15 +84,18 @@ jobs:
       - name: Compilar binários nativos Windows (Release)
         run: cargo build --release --bins
 
-      - name: Gerar Portable .exe e Instalador NSIS
+      - name: Baixar FFmpeg LGPL fixado (SHA-256 verificado)
+        shell: bash
+        run: bash scripts/fetch-ffmpeg.sh windows x64 target/ffmpeg
+
+      - name: Gerar zip portátil e Instalador NSIS
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           New-Item -ItemType Directory -Force -Path release-windows | Out-Null
 
-          Copy-Item "target/release/prismcast.exe" "release-windows/PrismCast-Studio-$version-windows-x64-portable.exe"
-          Compress-Archive -Path "target/release/prismcast.exe","target/release/prismcast-audio.exe" -DestinationPath "release-windows/PrismCast-Studio-$version-windows-x64-portable.zip" -Force
+          Compress-Archive -Path "target/release/prismcast.exe","target/release/prismcast-audio.exe","target/ffmpeg/ffmpeg.exe","target/ffmpeg/FFMPEG-LICENSE" -DestinationPath "release-windows/PrismCast-Studio-$version-windows-x64-portable.zip" -Force
 
           $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
           if (-not $makensis -and (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
@@ -104,6 +107,18 @@ jobs:
           }
           & $makensis "/DAPP_VERSION=$version" "build/installer/prismcast.nsi"
           if ($LASTEXITCODE -ne 0) { throw "makensis falhou com código $LASTEXITCODE" }
+
+      # Feito depois do zip e do instalador: recompila só o binário principal com o FFmpeg dentro.
+      - name: Gerar Portable .exe avulso com FFmpeg embutido
+        shell: pwsh
+        env:
+          PRISMCAST_FFMPEG_EMBED: target/ffmpeg/ffmpeg.exe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          cargo build --release --bin prismcast --features embed-ffmpeg
+          if ($LASTEXITCODE -ne 0) { throw "cargo build (embed-ffmpeg) falhou com código $LASTEXITCODE" }
+          Copy-Item "target/release/prismcast.exe" "release-windows/PrismCast-Studio-$version-windows-x64-portable.exe"
           Get-ChildItem release-windows/
 
       - name: Publicar artefatos Windows
@@ -136,6 +151,9 @@ jobs:
       - name: Compilar binários nativos Linux (Release)
         run: cargo build --release --bins
 
+      - name: Baixar FFmpeg LGPL fixado (SHA-256 verificado)
+        run: bash scripts/fetch-ffmpeg.sh linux x64 target/ffmpeg
+
       - name: Empacotar .deb e .tar.gz
         run: |
           set -euo pipefail
@@ -143,7 +161,10 @@ jobs:
           mkdir -p release-linux
 
           # Pacote .tar.gz portátil
-          tar -czf "release-linux/PrismCast-Studio-${VERSION}-linux-x64.tar.gz" -C target/release prismcast prismcast-audio
+          STAGE="target/tar-stage"
+          rm -rf "${STAGE}" && mkdir -p "${STAGE}"
+          cp target/release/prismcast target/release/prismcast-audio target/ffmpeg/ffmpeg target/ffmpeg/FFMPEG-LICENSE "${STAGE}/"
+          tar -czf "release-linux/PrismCast-Studio-${VERSION}-linux-x64.tar.gz" -C "${STAGE}" .
 
           # Pacote .deb nativo com ícone e atalho de menu
           PKG_DIR="target/deb-pkg"
@@ -151,10 +172,14 @@ jobs:
           mkdir -p "${PKG_DIR}/DEBIAN" \
                    "${PKG_DIR}/usr/bin" \
                    "${PKG_DIR}/usr/share/applications" \
-                   "${PKG_DIR}/usr/share/icons/hicolor/256x256/apps"
+                   "${PKG_DIR}/usr/share/icons/hicolor/256x256/apps" \
+                   "${PKG_DIR}/usr/lib/prismcast" \
+                   "${PKG_DIR}/usr/share/doc/prismcast-studio"
 
           install -m 755 target/release/prismcast "${PKG_DIR}/usr/bin/prismcast"
           install -m 755 target/release/prismcast-audio "${PKG_DIR}/usr/bin/prismcast-audio"
+          install -m 755 target/ffmpeg/ffmpeg "${PKG_DIR}/usr/lib/prismcast/ffmpeg"
+          install -m 644 target/ffmpeg/FFMPEG-LICENSE "${PKG_DIR}/usr/share/doc/prismcast-studio/FFMPEG-LICENSE"
           install -m 644 build/128x128@2x.png "${PKG_DIR}/usr/share/icons/hicolor/256x256/apps/prismcast.png"
 
           cat > "${PKG_DIR}/usr/share/applications/prismcast-studio.desktop" <<'EOF'

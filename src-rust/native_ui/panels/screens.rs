@@ -35,6 +35,22 @@ fn destination_connected(dest: &Destination, twitch_linked: bool) -> bool {
     }
 }
 
+/// Página da plataforma onde o usuário encontra a stream key (sem OAuth no PrismCast).
+fn platform_key_url(platform: PlatformId) -> Option<&'static str> {
+    match platform {
+        PlatformId::Youtube => Some("https://studio.youtube.com/channel/UC/livestreaming"),
+        PlatformId::Kick => Some("https://kick.com/dashboard/settings/stream"),
+        PlatformId::Tiktok => Some("https://livecenter.tiktok.com/producer"),
+        _ => None,
+    }
+}
+
+fn open_external(url: &str) {
+    if let Err(e) = open::that(url) {
+        crate::startup_log::log_line("native-ui", &format!("Não foi possível abrir {url}: {e}"));
+    }
+}
+
 pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     let p = pal(ui);
     let add_id = Id::unique("destinations_adding");
@@ -56,7 +72,11 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
     let mut dirty = false;
     let mut save_key_req: Option<(String, String)> = None;
     let mut twitch_start = false;
+    let mut twitch_cancel = false;
     let mut add_request = false;
+    let mut remove_req: Option<String> = None;
+    let mut unlink_req: Option<String> = None;
+    let twitch_busy = matches!(app.twitch_login, TwitchLoginState::Code { .. });
 
     egui::CentralPanel::default()
         .frame(Frame::NONE)
@@ -108,40 +128,101 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                                 dirty = true;
                             }
                             let needs_login = dest.platform == PlatformId::Twitch && !twitch_linked;
-                            let label = if connected { tr("Editar") } else { tr("Conectar") };
+                            let label = if connected {
+                                if open { tr("Fechar") } else { tr("Editar") }
+                            } else {
+                                tr("Conectar")
+                            };
                             if theme::button(ui, label, BtnOpts::new(Btn::Secondary).small()).clicked() {
-                                if needs_login {
-                                    twitch_start = true;
-                                } else {
+                                if connected {
                                     open = !open;
+                                } else {
+                                    // "Conectar" sempre abre o painel e leva o usuário à plataforma:
+                                    // Twitch pelo login (código + navegador), as outras pela página
+                                    // onde a stream key aparece.
+                                    open = true;
+                                    if needs_login {
+                                        if !twitch_busy {
+                                            twitch_start = true;
+                                        }
+                                    } else if let Some(url) = platform_key_url(dest.platform) {
+                                        open_external(url);
+                                    }
                                 }
                             }
                         });
+                        // Login da Twitch em andamento ou com erro: o painel fica aberto para o código aparecer.
+                        if dest.platform == PlatformId::Twitch && twitch_busy {
+                            open = true;
+                        }
                         ui.data_mut(|d| d.insert_temp(open_id, open));
 
                         if open {
                             g.block(ui, |ui| {
                                 if dest.platform == PlatformId::Twitch {
-                                    if let TwitchLoginState::Code {
-                                        user_code,
-                                        verification_uri,
-                                        ..
-                                    } = &app.twitch_login
-                                    {
-                                        ui.horizontal(|ui| {
-                                            ui.label(theme::text(ui, tr("Código:"), 12.0, FontWeight::Regular, p.fg_2));
-                                            ui.label(theme::num_text(ui, user_code, 14.0, FontWeight::Semibold, p.fg));
-                                            if theme::button(
+                                    match &app.twitch_login {
+                                        TwitchLoginState::Code {
+                                            user_code,
+                                            verification_uri,
+                                            ..
+                                        } => {
+                                            ui.label(theme::text(
                                                 ui,
-                                                tr("Abrir twitch.tv/activate"),
-                                                BtnOpts::new(Btn::Secondary).small(),
-                                            )
-                                            .clicked()
-                                            {
-                                                let _ = open::that(verification_uri);
+                                                tr("Abrimos a Twitch no navegador. Confirme este código lá para conectar:"),
+                                                12.0,
+                                                FontWeight::Regular,
+                                                p.fg_2,
+                                            ));
+                                            ui.horizontal(|ui| {
+                                                ui.label(theme::num_text(ui, user_code, 16.0, FontWeight::Semibold, p.fg));
+                                                if theme::button(
+                                                    ui,
+                                                    tr("Abrir twitch.tv/activate"),
+                                                    BtnOpts::new(Btn::Secondary).small(),
+                                                )
+                                                .clicked()
+                                                {
+                                                    open_external(verification_uri);
+                                                }
+                                                if theme::button(ui, tr("Cancelar"), BtnOpts::new(Btn::Ghost).small()).clicked() {
+                                                    twitch_cancel = true;
+                                                }
+                                            });
+                                        }
+                                        TwitchLoginState::Error { message } => {
+                                            ui.label(theme::text(ui, message, 12.0, FontWeight::Regular, p.fg_2));
+                                            if theme::button(ui, tr("Tentar de novo"), BtnOpts::new(Btn::Secondary).small()).clicked() {
+                                                twitch_start = true;
                                             }
-                                        });
+                                        }
+                                        TwitchLoginState::Idle if !twitch_linked => {
+                                            if theme::button(ui, tr("Entrar com a Twitch"), BtnOpts::new(Btn::Secondary).small()).clicked() {
+                                                twitch_start = true;
+                                            }
+                                        }
+                                        _ => {}
                                     }
+                                    ui.add_space(4.0);
+                                }
+                                if let Some(url) = platform_key_url(dest.platform) {
+                                    ui.horizontal(|ui| {
+                                        ui.label(theme::text(
+                                            ui,
+                                            tr("Copie a chave de transmissão na página da plataforma e cole abaixo."),
+                                            12.0,
+                                            FontWeight::Regular,
+                                            p.fg_2,
+                                        ));
+                                        if theme::button(
+                                            ui,
+                                            tr("Abrir página da chave"),
+                                            BtnOpts::new(Btn::Secondary).small(),
+                                        )
+                                        .clicked()
+                                        {
+                                            open_external(url);
+                                        }
+                                    });
                                 }
                                 ui.horizontal(|ui| {
                                     ui.label(theme::text(ui, tr("Servidor"), 12.0, FontWeight::Regular, p.fg_2));
@@ -188,6 +269,47 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
                                     {
                                         save_key_req = Some((dest.id.clone(), key_buf.trim().to_string()));
                                         key_buf.clear();
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if dest.platform == PlatformId::Custom {
+                                        let confirm_id = Id::unique(("dest_remove_confirm", dest.id.clone()));
+                                        let mut confirm: bool = ui.data(|d| d.get_temp(confirm_id)).unwrap_or(false);
+                                        if confirm {
+                                            ui.label(theme::text(
+                                                ui,
+                                                tr("Remover este destino?"),
+                                                12.0,
+                                                FontWeight::Regular,
+                                                p.fg_2,
+                                            ));
+                                            if theme::button(ui, tr("Remover"), BtnOpts::new(Btn::Danger).small()).clicked() {
+                                                remove_req = Some(dest.id.clone());
+                                                confirm = false;
+                                            }
+                                            if theme::button(ui, tr("Cancelar"), BtnOpts::new(Btn::Ghost).small()).clicked() {
+                                                confirm = false;
+                                            }
+                                        } else if theme::button(
+                                            ui,
+                                            tr("Remover destino"),
+                                            BtnOpts::new(Btn::Ghost).icon(Icon::Trash).small(),
+                                        )
+                                        .clicked()
+                                        {
+                                            confirm = true;
+                                        }
+                                        ui.data_mut(|d| d.insert_temp(confirm_id, confirm));
+                                    } else if connected
+                                        && theme::button(
+                                            ui,
+                                            tr("Desconectar"),
+                                            BtnOpts::new(Btn::Ghost).small(),
+                                        )
+                                        .clicked()
+                                    {
+                                        unlink_req = Some(dest.id.clone());
                                     }
                                 });
                             });
@@ -275,17 +397,68 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
     }
 
     if twitch_start {
+        // O código chega pelo evento `dest:twitch-state` (ver `set_twitch_login`, que abre o navegador).
+        let engine = app.engine.clone();
+        let tx = app.bg_tx.clone();
+        let id = app
+            .settings
+            .destinations
+            .iter()
+            .find(|d| d.platform == PlatformId::Twitch)
+            .map(|d| d.id.clone())
+            .unwrap_or_else(|| "twitch-main".to_string());
+        app.rt.spawn(async move {
+            let res = engine
+                .handle_command("dest_twitch_login", json!({ "id": id }))
+                .await;
+            if let Some(err) = crate::native_ui::errors::check_response(&res) {
+                let _ = tx.send(BgUiMsg::Error(err));
+            }
+        });
+    }
+
+    if twitch_cancel {
+        let engine = app.engine.clone();
+        app.rt.spawn(async move {
+            let _ = engine
+                .handle_command("dest_twitch_cancel", Value::Null)
+                .await;
+        });
+    }
+
+    if let Some(id) = remove_req {
+        app.settings.destinations.retain(|d| d.id != id);
+        app.dest_key_inputs.remove(&id);
         let engine = app.engine.clone();
         let tx = app.bg_tx.clone();
         app.rt.spawn(async move {
             let res = engine
-                .handle_command("dest_twitch_login", json!({ "id": "twitch-main" }))
+                .handle_command("dest_remove", json!({ "id": id }))
                 .await;
-            if let Some(err) = crate::native_ui::errors::check_response(&res) {
-                let _ = tx.send(BgUiMsg::Error(err));
-            } else if let Ok(st) = serde_json::from_value::<TwitchLoginState>(res) {
-                let _ = tx.send(BgUiMsg::TwitchLogin(st));
-            }
+            let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            let _ = tx.send(BgUiMsg::SettingsRefreshed(engine.store.snapshot()));
+            let _ = tx.send(BgUiMsg::Toast {
+                message: if ok {
+                    tr("Destino removido.").to_string()
+                } else {
+                    res.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(tr("Não foi possível remover o destino."))
+                        .to_string()
+                },
+                is_error: !ok,
+            });
+        });
+    }
+
+    if let Some(id) = unlink_req {
+        let engine = app.engine.clone();
+        let tx = app.bg_tx.clone();
+        app.rt.spawn(async move {
+            let _ = engine
+                .handle_command("dest_unlink", json!({ "id": id }))
+                .await;
+            let _ = tx.send(BgUiMsg::SettingsRefreshed(engine.store.snapshot()));
         });
     }
 
@@ -298,10 +471,7 @@ pub(crate) fn show_destinations_screen(app: &mut PrismCastNativeApp, ui: &mut Ui
         let tx = app.bg_tx.clone();
         app.rt.spawn(async move {
             let res = engine
-                .handle_command(
-                    "dest_set_key",
-                    json!({ "destinationId": dest_id, "key": key }),
-                )
+                .handle_command("dest_set_key", json!({ "id": dest_id, "key": key }))
                 .await;
             let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
             let snap = engine.store.snapshot();

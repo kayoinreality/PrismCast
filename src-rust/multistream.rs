@@ -454,10 +454,26 @@ pub fn bundled_ffmpeg_candidates(exe_path: &Path, os: &str) -> Vec<std::path::Pa
     out
 }
 
-/// Resolve o binário do FFmpeg: caminho customizado > binário empacotado > `"ffmpeg"` no PATH.
+/// Resolve o binário do FFmpeg: caminho customizado > binário empacotado ao lado do executável >
+/// FFmpeg embutido no executável (extraído na primeira vez) > `"ffmpeg"` no PATH.
 pub fn resolve_ffmpeg_bin(custom_path: Option<&str>) -> String {
     let exe = std::env::current_exe().ok();
-    resolve_ffmpeg_bin_with(custom_path, exe.as_deref(), std::env::consts::OS)
+    let resolved = resolve_ffmpeg_bin_with(custom_path, exe.as_deref(), std::env::consts::OS);
+    prefer_embedded(resolved, crate::ffmpeg_embed::ensure_extracted)
+}
+
+/// Troca o fallback `"ffmpeg"` (PATH) pelo FFmpeg embutido, quando houver. Só consulta o
+/// embutido quando nada melhor foi achado, para não extrair à toa.
+pub fn prefer_embedded(
+    resolved: String,
+    embedded: impl FnOnce() -> Option<std::path::PathBuf>,
+) -> String {
+    if resolved != "ffmpeg" {
+        return resolved;
+    }
+    embedded()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or(resolved)
 }
 
 /// Variante pura de [`resolve_ffmpeg_bin`] com executável e SO explícitos (para testes).
@@ -3641,6 +3657,26 @@ mod tests {
 
         // Caminho sem diretório pai não produz candidatos.
         assert!(bundled_ffmpeg_candidates(Path::new("/"), "linux").is_empty());
+    }
+
+    #[test]
+    fn embedded_ffmpeg_only_replaces_path_fallback() {
+        let emb = || Some(std::path::PathBuf::from("/data/PrismCast/ffmpeg/ffmpeg"));
+        assert_eq!(
+            prefer_embedded("ffmpeg".into(), emb),
+            "/data/PrismCast/ffmpeg/ffmpeg"
+        );
+        assert_eq!(
+            prefer_embedded("/custom/ffmpeg".into(), emb),
+            "/custom/ffmpeg"
+        );
+        assert_eq!(prefer_embedded("ffmpeg".into(), || None), "ffmpeg");
+        let mut called = false;
+        let _ = prefer_embedded("/opt/ffmpeg".into(), || {
+            called = true;
+            None
+        });
+        assert!(!called, "não deve extrair quando já há um binário melhor");
     }
 
     #[test]

@@ -242,6 +242,9 @@ pub fn paint_spectrum_stroke(painter: &Painter, rect: Rect, radius: f32, phase: 
 
 // ------------------------------------------------------------------ Construção de Temas
 
+/// Opacidade das camadas flutuantes (popups, menus, paleta, modais): fosco, sem ver o palco atrás.
+pub const FLOATING_ALPHA: u8 = 250;
+
 /// Superfície sólida (conteúdo do material Layered): preenchimento chapado + hairline.
 fn solid_surface(fill: Color32, border: Color32, radius: f32) -> GlassSurfaceTokens {
     GlassSurfaceTokens {
@@ -266,17 +269,21 @@ fn solid_surface(fill: Color32, border: Color32, radius: f32) -> GlassSurfaceTok
     }
 }
 
-/// Camada flutuante (popups, menus, modais, toasts): vidro fosco quase preto + sombra longa.
+/// Camada flutuante (popups, menus, modais, toasts): superfície fosca quase opaca + sombra longa.
+///
+/// Fica praticamente sólida (alpha 250) de propósito: o desfoque do `blur-wgpu` só borra o fundo
+/// sintético da biblioteca, não o palco ao vivo, então qualquer translucidez deixava o vídeo nítido
+/// atrás do texto e atrapalhava a leitura.
 fn floating_surface(dark: bool) -> GlassSurfaceTokens {
     let (tint, border, shadow) = if dark {
         (
-            rgba(14, 14, 16, 235),
+            rgba(14, 14, 16, FLOATING_ALPHA),
             rgba(255, 255, 255, 33),
             Color32::from_black_alpha(179),
         )
     } else {
         (
-            rgba(250, 250, 251, 235),
+            rgba(250, 250, 251, FLOATING_ALPHA),
             rgba(0, 0, 0, 36),
             Color32::from_black_alpha(46),
         )
@@ -284,8 +291,8 @@ fn floating_surface(dark: bool) -> GlassSurfaceTokens {
     let mut t = solid_surface(tint, border, 16.0);
     t.gradient_top = tint;
     t.gradient_bottom = tint;
-    t.blur_radius = 24.0;
-    t.blur_tint_alpha = 0.92;
+    t.blur_radius = 40.0;
+    t.blur_tint_alpha = 1.0;
     t.shadow = Shadow {
         offset: [0, 30],
         blur: 80,
@@ -1865,7 +1872,8 @@ fn glass_open_progress(ctx: &Context, id: egui::Id, secs: f32) -> f32 {
 
 /// Shapes do vidro em `rect`: usa o desfoque real do provedor `blur-wgpu` quando o tema o permite
 /// e há provedor instalado (como `GlassCard`/`GlassPanel`); cai no vidro puro-egui senão.
-/// `overlay` deixa o conteúdo vivo atrás aparecer (popovers); modais passam `false`.
+/// `overlay` marca camadas sobre conteúdo vivo (popovers, menus): sempre pintadas foscas e quase
+/// opacas pelo caminho puro-egui; modais passam `false` e podem usar o desfoque real.
 /// Pinte em um slot reservado com `ui.painter().add(Shape::Noop)` antes do conteúdo.
 pub fn glass_shapes_ui(
     ui: &Ui,
@@ -1875,11 +1883,17 @@ pub fn glass_shapes_ui(
     presence: f32,
 ) -> Vec<Shape> {
     let theme = ui.ctx().prism_theme();
-    if theme.real_blur_enabled && theme.surface_style.uses_backdrop() && tokens.blur_radius > 0.1 {
+    // Camadas sobre conteúdo vivo (popups, menus, paleta) nunca passam pelo provedor GPU: no modo
+    // "overlay" ele deixa o conteúdo de trás aparecer sem desfoque. Ficam no preenchimento fosco.
+    if !overlay
+        && theme.real_blur_enabled
+        && theme.surface_style.uses_backdrop()
+        && tokens.blur_radius > 0.1
+    {
         if let Some(provider) = egui_prismglass::blur_provider(ui.ctx()) {
             let mut req =
                 egui_prismglass::BackdropRequest::from_tokens_with_mode(rect, tokens, theme.mode)
-                    .with_translucent_overlay(overlay);
+                    .with_translucent_overlay(false);
             req.presence = presence.clamp(0.0, 1.0);
             let id = ui.make_persistent_id((
                 "prismcast_glass_surface",

@@ -1923,7 +1923,12 @@ impl AppEngine {
 
             // ------------------------------------------------ Destinos & Twitch OAuth/Helix
             "destinations.setKey" | "dest_set_key" => {
-                let id = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                // `destinationId` é aceito como alias (a UI nativa usava esse nome).
+                let id = params
+                    .get("id")
+                    .or_else(|| params.get("destinationId"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 let raw_key = params.get("key").and_then(|v| v.as_str()).unwrap_or("");
                 let settings = self.store.snapshot();
                 let Some(dest) = settings.destinations.iter().find(|d| d.id == id) else {
@@ -1971,6 +1976,25 @@ impl AppEngine {
                 });
                 self.emit_serializable("settings:changed", &next);
                 json!({ "ok": true })
+            }
+            "destinations.remove" | "dest_remove" => {
+                let id = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let is_custom = self
+                    .store
+                    .snapshot()
+                    .destinations
+                    .iter()
+                    .any(|d| d.id == id && d.platform == PlatformId::Custom);
+                if !is_custom {
+                    return json!({ "ok": false, "error": "Só destinos RTMP personalizados podem ser removidos." });
+                }
+                match self.store.remove_destination(id) {
+                    Some(next) => {
+                        self.emit_serializable("settings:changed", &next);
+                        json!({ "ok": true })
+                    }
+                    None => json!({ "ok": false, "error": "Destino não encontrado." }),
+                }
             }
             "destinations.twitchLogin" | "dest_twitch_login" => {
                 let id = params
@@ -3834,6 +3858,57 @@ mod tests {
         // Verifica telemetria enriquecida
         let tel = engine.collect_telemetry().await;
         assert!(!tel.compositor_backend.is_empty());
+
+        engine.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[tokio::test]
+    async fn test_destination_set_key_alias_and_remove() {
+        let (engine, dir) = test_engine("dest-remove");
+        let mut dests = engine.store.snapshot().destinations;
+        let mut custom = crate::store::make_destination(PlatformId::Custom, Some("custom-x"));
+        custom.server = "rtmp://example.invalid/live".to_string();
+        dests.push(custom);
+        engine
+            .handle_command(
+                "settings_set",
+                json!({ "patch": { "destinations": serde_json::to_value(&dests).unwrap() } }),
+            )
+            .await;
+        assert!(engine
+            .store
+            .snapshot()
+            .destinations
+            .iter()
+            .any(|d| d.id == "custom-x"));
+
+        // A UI nativa envia `destinationId`.
+        let res = engine
+            .handle_command(
+                "dest_set_key",
+                json!({ "destinationId": "custom-x", "key": "abcDEF123456" }),
+            )
+            .await;
+        assert_eq!(res.get("ok").and_then(|v| v.as_bool()), Some(true), "{res}");
+        assert!(engine.store.destination_stream_key("custom-x").is_some());
+
+        // Destinos padrão não podem ser removidos.
+        let refused = engine
+            .handle_command("dest_remove", json!({ "id": "twitch-main" }))
+            .await;
+        assert_eq!(refused.get("ok").and_then(|v| v.as_bool()), Some(false));
+
+        let removed = engine
+            .handle_command("dest_remove", json!({ "id": "custom-x" }))
+            .await;
+        assert_eq!(removed.get("ok").and_then(|v| v.as_bool()), Some(true));
+        assert!(!engine
+            .store
+            .snapshot()
+            .destinations
+            .iter()
+            .any(|d| d.id == "custom-x"));
+        assert!(engine.store.destination_stream_key("custom-x").is_none());
 
         engine.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);

@@ -37,6 +37,7 @@ pub mod capture;
 pub mod compositor;
 pub mod discovery;
 pub mod encoder;
+pub mod ffmpeg_embed;
 pub mod firewall;
 pub mod gpu_capture;
 pub mod gpu_compositor;

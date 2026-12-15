@@ -908,6 +908,25 @@ impl SettingsStore {
         next
     }
 
+    /// Remove um destino e a chave dele no cofre do perfil ativo. Devolve `None` se o id não existe.
+    pub fn remove_destination(&self, id: &str) -> Option<AppSettings> {
+        let mut guard = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        let before = guard.destinations.len();
+        guard.destinations.retain(|d| d.id != id);
+        if guard.destinations.len() == before {
+            return None;
+        }
+        let pid = self.library.active_profile_id();
+        let _ = self.vault.set(&stream_key_secret(&pid, id), None);
+        let next = validate_and_normalize(guard.clone(), &self.vault, &pid);
+        *guard = next.clone();
+        if let Ok(bytes) = serde_json::to_vec_pretty(&*guard) {
+            let _ = atomic_write(&self.path, &bytes);
+        }
+        self.sync_active_files(&guard);
+        Some(next)
+    }
+
     /// Chave de transmissão de um destino no perfil ativo (cofre).
     pub fn destination_stream_key(&self, destination_id: &str) -> Option<String> {
         self.vault.get(&stream_key_secret(

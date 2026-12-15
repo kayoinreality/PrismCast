@@ -22,6 +22,12 @@ async fn main() -> ExitCode {
     let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
     // Log de sessão com arquivo rotativo em `logs/` (stderr incluso); substitui o env_logger.
     startup_log::init_session_logging();
+    // .exe portátil com FFmpeg embutido: extrai em segundo plano para o primeiro probe não esperar.
+    if prismcast_core::ffmpeg_embed::is_embedded() {
+        std::thread::spawn(|| {
+            let _ = prismcast_core::ffmpeg_embed::ensure_extracted();
+        });
+    }
 
     let port = std::env::var("PRISMCAST_RPC_PORT")
         .ok()
