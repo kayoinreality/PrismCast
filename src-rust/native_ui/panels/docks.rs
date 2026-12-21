@@ -1121,34 +1121,28 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             .find(|g| g.id == gid)
             .map(|g| g.name.clone())
             .unwrap_or_default();
-        let mut open = true;
-        // `None` = cancelar; `Some(b)` = remover o grupo (com `b` para os membros).
+        // `None` = esperando; `Some(None)` = cancelar; `Some(Some(b))` = remover o grupo (com `b`
+        // para os membros).
         let mut decision: Option<Option<bool>> = None;
-        theme::glass_modal_scrim(ui.ctx(), "remove_group");
-        egui::Window::new(tr("Remover grupo"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .frame(theme::glass_modal_frame())
-            .open(&mut open)
-            .show(ui.ctx(), |ui| {
-                theme::glass_window_bg(ui);
-                ui.label(format!("“{name}”"));
-                ui.label(tr("Os itens do grupo devem ser removidos também?"));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(tr("Só desagrupar")).clicked() {
-                        decision = Some(Some(false));
+        let body = format!(
+            "“{name}” · {}",
+            tr("Os itens do grupo devem ser removidos também?")
+        );
+        let dismissed = theme::dialog(ui.ctx(), "remove_group", 460.0, |ui| {
+            theme::dialog_title(ui, tr("Remover grupo"), Some(&body));
+            theme::dialog_actions(ui, |ui| {
+                for (label, kind, value) in [
+                    (tr("Remover itens também"), Btn::Danger, Some(true)),
+                    (tr("Só desagrupar"), Btn::Secondary, Some(false)),
+                    (tr("Cancelar"), Btn::Ghost, None),
+                ] {
+                    if theme::button(ui, label, BtnOpts::new(kind).small()).clicked() {
+                        decision = Some(value);
                     }
-                    if ui.button(tr("Remover itens também")).clicked() {
-                        decision = Some(Some(true));
-                    }
-                    if ui.button(tr("Cancelar")).clicked() {
-                        decision = Some(None);
-                    }
-                });
+                }
             });
-        match decision {
+        });
+        match decision.or(dismissed.then_some(None)) {
             Some(Some(delete_members)) => {
                 app.pending_group_delete = None;
                 app.apply_group_actions(vec![GroupAction::Delete {
@@ -1157,7 +1151,6 @@ pub(crate) fn show_sources_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 }]);
             }
             Some(None) => app.pending_group_delete = None,
-            None if !open => app.pending_group_delete = None,
             None => {}
         }
     }
@@ -1582,403 +1575,298 @@ pub(crate) fn show_mixer_dock(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     }
 }
 
+/// Filtros e roteamento de um canal do mixer (botão de filtros do canal).
 pub(crate) fn show_audio_filters_modal(app: &mut PrismCastNativeApp, ctx: &Context, ch_id: &str) {
-    let prism = ctx.prism_theme();
-    let mut open = true;
+    let mut close = false;
     let mut dirty = false;
     let audio_before = app.settings.audio_mixer.channels.clone();
     let audio_options = super::settings_plugins::audio_filter_options(app);
 
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        open = false;
-    }
+    let dismissed = theme::dialog(ctx, "audio_filters", 580.0, |ui| {
+        let p = theme::palette(ui.ctx());
+        let Some(ch) = app
+            .settings
+            .audio_mixer
+            .channels
+            .iter_mut()
+            .find(|c| c.id == ch_id)
+        else {
+            close = true;
+            return;
+        };
 
-    let screen_rect = ctx.content_rect();
-    egui::Area::new(egui::Id::unique("audio_dsp_backdrop"))
-        .fixed_pos(screen_rect.min)
-        .order(egui::Order::Middle)
-        .show(ctx, |ui| {
-            let (_, resp) = ui.allocate_exact_size(screen_rect.size(), egui::Sense::click());
-            let scrim = match prism.mode {
-                ThemeMode::Dark => Color32::from_black_alpha(128),
-                ThemeMode::Light => Color32::from_rgba_unmultiplied(15, 18, 26, 76),
-            };
-            ui.painter().rect_filled(screen_rect, 0.0, scrim);
-            if resp.clicked() {
-                open = false;
-            }
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.set_max_width(ui.available_width() - 40.0);
+                ui.add(
+                    egui::Label::new(theme::text(ui, &ch.name, 16.0, FontWeight::Semibold, p.fg))
+                        .truncate(),
+                );
+                ui.label(theme::text(
+                    ui,
+                    tr("Roteamento e filtros · vale na hora"),
+                    12.0,
+                    FontWeight::Regular,
+                    p.fg_3,
+                ));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::icon_button_ex(ui, Icon::Close, tr("Fechar (Esc)"), false, 28.0).clicked()
+                {
+                    close = true;
+                }
+            });
         });
+        ui.add_space(14.0);
 
-    egui::Window::new("audio_dsp_modal")
-        .title_bar(false)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .order(egui::Order::Foreground)
-        .default_width(430.0)
-        .frame(Frame::NONE.inner_margin(Margin::same(18)))
-        .show(ctx, |ui| {
-            let modal_bg = ui.painter().add(egui::Shape::Noop);
-
-            let Some(ch) = app
-                .settings
-                .audio_mixer
-                .channels
-                .iter_mut()
-                .find(|c| c.id == ch_id)
-            else {
-                ui.label(tr("Canal não encontrado."));
-                return;
-            };
-
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(&ch.name)
-                                .size(16.5)
-                                .semibold()
-                                .color(prism.palette.text_primary),
+        egui::ScrollArea::vertical()
+            .max_height(theme::dialog_body_max_height(ui.ctx()))
+            .show(ui, |ui| {
+                // Folga para a barra de rolagem não cobrir os controles.
+                ui.set_width(ui.available_width() - 10.0);
+                dirty |= filter_routing_group(ui, ch);
+                dirty |= filter_dynamics_group(ui, ch);
+                dirty |= filter_eq_group(ui, ch);
+                theme::list_group(ui, Some(tr("Filtros de plugin")), |g, ui| {
+                    g.block(ui, |ui| {
+                        let action = super::settings_plugins::plugin_filter_menu(
+                            ui,
+                            &format!("dsp-{ch_id}"),
+                            &ch.plugin_filters,
+                            &audio_options,
+                            tr("Nenhum plugin com filtros de áudio ativo."),
                         );
-                        ui.add(GlassBadge::new("48 kHz DSP").variant(BadgeVariant::Accent));
+                        if let Some(a) = action {
+                            a.apply(&mut ch.plugin_filters);
+                            dirty = true;
+                        }
                     });
-                    ui.label(
-                        RichText::new(tr(tr(
-                            "Filtros em tempo real · Passa-alta, Gate, Compressor e EQ 3 bandas",
-                        )))
-                        .size(11.0)
-                        .color(prism.palette.text_muted),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::icon_button_ex(
-                        ui,
-                        crate::native_ui::icons::Icon::Close,
-                        tr("Fechar (Esc)"),
-                        false,
-                        30.0,
-                    )
-                    .clicked()
-                    {
-                        open = false;
-                    }
                 });
             });
-            ui.add_space(10.0);
-
-            egui::ScrollArea::vertical()
-                .max_height(460.0)
-                .show(ui, |ui| {
-                    // Pré-estágio & Roteamento
-                    GlassCard::new()
-                        .elevation(GlassElevation::Subtle)
-                        .padding(Margin::same(12))
-                        .fill_width(true)
-                        .show(ui, |ui| {
-                            theme::section_heading(ui, tr("ROTEAMENTO & GANHO"), &prism);
-                            ui.add_space(6.0);
-
-                            if ch.kind == AudioChannelKind::App {
-                                let mut exe = ch.app_exe.clone().unwrap_or_default();
-                                ui.horizontal(|ui| {
-                                    ui.label(tr("Executável:"));
-                                    if ui.text_edit_singleline(&mut exe).changed() {
-                                        ch.app_exe = Some(exe);
-                                        dirty = true;
-                                    }
-                                });
-                                ui.add_space(4.0);
-                            }
-
-                            ui.horizontal(|ui| {
-                                ui.label(tr("Monitoramento:"));
-                                theme::GlassCombo::from_id_salt("audio_monitor_cb")
-                                    .selected_text(match ch.monitor {
-                                        AudioMonitorMode::Off => tr("Desligado"),
-                                        AudioMonitorMode::Monitor => tr("Monitorar e enviar"),
-                                        AudioMonitorMode::MonitorOnly => tr("Apenas monitorar"),
-                                    })
-                                    .show_ui(ui, |ui| {
-                                        for (m, lbl) in [
-                                            (AudioMonitorMode::Off, tr("Desligado")),
-                                            (AudioMonitorMode::Monitor, tr("Monitorar e enviar")),
-                                            (AudioMonitorMode::MonitorOnly, tr("Apenas monitorar")),
-                                        ] {
-                                            if ui
-                                                .selectable_value(&mut ch.monitor, m, lbl)
-                                                .clicked()
-                                            {
-                                                dirty = true;
-                                            }
-                                        }
-                                    });
-                            });
-                            ui.add_space(6.0);
-
-                            ui.horizontal(|ui| {
-                                ui.label(tr("Faixas de áudio:"));
-                                for track in 0..6u8 {
-                                    let bit = 1u8 << track;
-                                    let on = ch.tracks & bit != 0;
-                                    let resp = ui
-                                        .selectable_label(on, (track + 1).to_string())
-                                        .on_hover_text(format!(
-                                            "{} {}",
-                                            tr("Incluir na faixa"),
-                                            track + 1
-                                        ));
-                                    if resp.clicked() {
-                                        ch.tracks ^= bit;
-                                        dirty = true;
-                                    }
-                                }
-                            });
-                            ui.add_space(6.0);
-
-                            if ui
-                                .add(
-                                    GlassSlider::new(&mut ch.filters.highpass_hz, 0.0..=300.0)
-                                        .label(tr("Passa-alta"))
-                                        .suffix(" Hz")
-                                        .decimals(0),
-                                )
-                                .changed()
-                            {
-                                dirty = true;
-                            }
-                            if ui
-                                .add(
-                                    GlassSlider::new(&mut ch.filters.gain_db, -24.0..=24.0)
-                                        .label(tr("Ganho"))
-                                        .suffix(" dB")
-                                        .decimals(1),
-                                )
-                                .changed()
-                            {
-                                dirty = true;
-                            }
-                            let mut sync_f = ch.sync_offset_ms as f32;
-                            if ui
-                                .add(
-                                    GlassSlider::new(&mut sync_f, -950.0..=20_000.0)
-                                        .label(tr("Atraso de sincronia"))
-                                        .suffix(" ms")
-                                        .decimals(0),
-                                )
-                                .changed()
-                            {
-                                ch.sync_offset_ms = sync_f.round() as i32;
-                                dirty = true;
-                            }
-                            ui.add_space(6.0);
-
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add(GlassToggle::new(&mut ch.mono).label(tr("Mono")))
-                                    .on_hover_text(tr("Mistura L e R em mono antes do balanço"))
-                                    .changed()
-                                {
-                                    dirty = true;
-                                }
-                            });
-                            let balance_resp = ui.add(
-                                GlassSlider::new(&mut ch.balance, -1.0..=1.0)
-                                    .label(tr("Balanço"))
-                                    .decimals(2),
-                            );
-                            if balance_resp.double_clicked() {
-                                ch.balance = 0.0;
-                                dirty = true;
-                            } else if balance_resp.changed() {
-                                dirty = true;
-                            }
-                            balance_resp.on_hover_text(tr("Duplo clique centraliza o balanço"));
-                        });
-
-                    ui.add_space(8.0);
-
-                    // Dinâmica: Gate, Compressor e Limitador
-                    GlassCard::new()
-                        .elevation(GlassElevation::Subtle)
-                        .padding(Margin::same(12))
-                        .fill_width(true)
-                        .show(ui, |ui| {
-                            theme::section_heading(ui, tr("DINÂMICA"), &prism);
-                            ui.add_space(6.0);
-
-                            if ui
-                                .add(
-                                    GlassToggle::new(&mut ch.filters.gate.enabled)
-                                        .label(tr("Noise Gate")),
-                                )
-                                .changed()
-                            {
-                                dirty = true;
-                            }
-                            if ch.filters.gate.enabled
-                                && ui
-                                    .add(
-                                        GlassSlider::new(
-                                            &mut ch.filters.gate.threshold_db,
-                                            -80.0..=0.0,
-                                        )
-                                        .label(tr("Limiar Gate"))
-                                        .suffix(" dB")
-                                        .decimals(1),
-                                    )
-                                    .changed()
-                            {
-                                dirty = true;
-                            }
-
-                            ui.add_space(4.0);
-                            if ui
-                                .add(
-                                    GlassToggle::new(&mut ch.filters.compressor.enabled)
-                                        .label(tr("Compressor")),
-                                )
-                                .changed()
-                            {
-                                dirty = true;
-                            }
-                            if ch.filters.compressor.enabled {
-                                if ui
-                                    .add(
-                                        GlassSlider::new(
-                                            &mut ch.filters.compressor.threshold_db,
-                                            -60.0..=0.0,
-                                        )
-                                        .label(tr("Threshold"))
-                                        .suffix(" dB")
-                                        .decimals(1),
-                                    )
-                                    .changed()
-                                {
-                                    dirty = true;
-                                }
-                                if ui
-                                    .add(
-                                        GlassSlider::new(
-                                            &mut ch.filters.compressor.ratio,
-                                            1.0..=16.0,
-                                        )
-                                        .label(tr("Ratio"))
-                                        .suffix(":1")
-                                        .decimals(1),
-                                    )
-                                    .changed()
-                                {
-                                    dirty = true;
-                                }
-                            }
-
-                            ui.add_space(4.0);
-                            if ui
-                                .add(
-                                    GlassToggle::new(&mut ch.filters.limiter.enabled)
-                                        .label(tr("Limitador de pico")),
-                                )
-                                .changed()
-                            {
-                                dirty = true;
-                            }
-                        });
-
-                    ui.add_space(8.0);
-
-                    // Equalizador 3 bandas
-                    GlassCard::new()
-                        .elevation(GlassElevation::Subtle)
-                        .padding(Margin::same(12))
-                        .fill_width(true)
-                        .show(ui, |ui| {
-                            theme::section_heading(ui, tr("EQUALIZADOR 3 BANDAS"), &prism);
-                            ui.add_space(6.0);
-                            if ui
-                                .add(
-                                    GlassToggle::new(&mut ch.filters.eq_enabled)
-                                        .label(tr("Ativar EQ paramétrico")),
-                                )
-                                .changed()
-                            {
-                                dirty = true;
-                            }
-                            if ch.filters.eq_enabled {
-                                ui.add_space(4.0);
-                                if ui
-                                    .add(
-                                        GlassSlider::new(&mut ch.filters.eq_low_db, -12.0..=12.0)
-                                            .label(tr("Graves"))
-                                            .suffix(" dB")
-                                            .decimals(1),
-                                    )
-                                    .changed()
-                                {
-                                    dirty = true;
-                                }
-                                if ui
-                                    .add(
-                                        GlassSlider::new(&mut ch.filters.eq_mid_db, -12.0..=12.0)
-                                            .label(tr("Médios"))
-                                            .suffix(" dB")
-                                            .decimals(1),
-                                    )
-                                    .changed()
-                                {
-                                    dirty = true;
-                                }
-                                if ui
-                                    .add(
-                                        GlassSlider::new(&mut ch.filters.eq_high_db, -12.0..=12.0)
-                                            .label(tr("Agudos"))
-                                            .suffix(" dB")
-                                            .decimals(1),
-                                    )
-                                    .changed()
-                                {
-                                    dirty = true;
-                                }
-                            }
-                        });
-                    ui.add_space(10.0);
-                    GlassCard::new()
-                        .elevation(GlassElevation::Subtle)
-                        .padding(Margin::same(12))
-                        .fill_width(true)
-                        .show(ui, |ui| {
-                            theme::section_heading(ui, tr("FILTROS DE PLUGIN"), &prism);
-                            ui.add_space(6.0);
-                            let action = super::settings_plugins::plugin_filter_menu(
-                                ui,
-                                &format!("dsp-{ch_id}"),
-                                &ch.plugin_filters,
-                                &audio_options,
-                                tr("Nenhum plugin com filtros de áudio ativo."),
-                            );
-                            if let Some(a) = action {
-                                a.apply(&mut ch.plugin_filters);
-                                dirty = true;
-                            }
-                        });
-                });
-            let card = ui.min_rect().expand(18.0);
-            ui.painter().set(
-                modal_bg,
-                egui::Shape::Vec(theme::glass_shapes_ui(
-                    ui,
-                    card,
-                    &prism.surface(GlassElevation::Floating),
-                    false,
-                    1.0,
-                )),
-            );
-        });
+    });
 
     app.commit_audio_undo(&audio_before);
     if dirty {
         app.persist_audio();
     }
-    if !open {
+    if close || dismissed {
         app.filter_channel_id = None;
     }
+}
+
+/// Linha de slider dos filtros: devolve `true` a cada mudança (o DSP acompanha o arraste).
+fn filter_slider(
+    g: &mut theme::ListGroup,
+    ui: &mut Ui,
+    title: &str,
+    value: &mut f32,
+    spec: theme::SliderSpec<'_>,
+) -> bool {
+    let mut changed = false;
+    g.row(ui, title, None, |ui| {
+        changed = theme::value_slider(ui, value, spec).0;
+    });
+    changed
+}
+
+/// Linha com interruptor.
+fn filter_toggle(
+    g: &mut theme::ListGroup,
+    ui: &mut Ui,
+    title: &str,
+    desc: &str,
+    on: &mut bool,
+) -> bool {
+    let mut changed = false;
+    g.row(ui, title, Some(desc), |ui| {
+        changed = theme::toggle(ui, on).changed();
+    });
+    changed
+}
+
+fn filter_routing_group(ui: &mut Ui, ch: &mut crate::protocol::AudioChannel) -> bool {
+    use theme::SliderSpec;
+    let mut dirty = false;
+    theme::list_group(ui, Some(tr("Roteamento e ganho")), |g, ui| {
+        if ch.kind == AudioChannelKind::App {
+            let mut exe = ch.app_exe.clone().unwrap_or_default();
+            g.row(ui, tr("Executável"), None, |ui| {
+                if ui
+                    .add(egui::TextEdit::singleline(&mut exe).desired_width(230.0))
+                    .changed()
+                {
+                    ch.app_exe = Some(exe.clone());
+                    dirty = true;
+                }
+            });
+        }
+        let monitor_label = |m: AudioMonitorMode| match m {
+            AudioMonitorMode::Off => tr("Desligado"),
+            AudioMonitorMode::Monitor => tr("Monitorar e enviar"),
+            AudioMonitorMode::MonitorOnly => tr("Apenas monitorar"),
+        };
+        g.row(
+            ui,
+            tr("Monitoramento"),
+            Some(tr("Ouvir este canal no seu fone")),
+            |ui| {
+                theme::GlassCombo::from_id_salt("audio_monitor_cb")
+                    .width(190.0)
+                    .selected_text(monitor_label(ch.monitor))
+                    .show_ui(ui, |ui| {
+                        for m in [
+                            AudioMonitorMode::Off,
+                            AudioMonitorMode::Monitor,
+                            AudioMonitorMode::MonitorOnly,
+                        ] {
+                            dirty |= ui
+                                .selectable_value(&mut ch.monitor, m, monitor_label(m))
+                                .clicked();
+                        }
+                    });
+            },
+        );
+        g.row(
+            ui,
+            tr("Faixas de áudio"),
+            Some(tr("Em quais faixas este canal entra")),
+            |ui| {
+                // Área da direita para a esquerda: desenha de 6 a 1 para ler 1…6.
+                ui.spacing_mut().item_spacing.x = 3.0;
+                for track in (0..6u8).rev() {
+                    let bit = 1u8 << track;
+                    if ui
+                        .selectable_label(ch.tracks & bit != 0, (track + 1).to_string())
+                        .on_hover_text(format!("{} {}", tr("Incluir na faixa"), track + 1))
+                        .clicked()
+                    {
+                        ch.tracks ^= bit;
+                        dirty = true;
+                    }
+                }
+            },
+        );
+        dirty |= filter_slider(
+            g,
+            ui,
+            tr("Ganho"),
+            &mut ch.filters.gain_db,
+            SliderSpec::new(-24.0..=24.0, " dB", 1),
+        );
+        dirty |= filter_slider(
+            g,
+            ui,
+            tr("Passa-alta"),
+            &mut ch.filters.highpass_hz,
+            SliderSpec::new(0.0..=300.0, " Hz", 0),
+        );
+        let mut sync = ch.sync_offset_ms as f32;
+        if filter_slider(
+            g,
+            ui,
+            tr("Atraso de sincronia"),
+            &mut sync,
+            SliderSpec::new(-950.0..=20_000.0, " ms", 0),
+        ) {
+            ch.sync_offset_ms = sync.round() as i32;
+            dirty = true;
+        }
+        dirty |= filter_slider(
+            g,
+            ui,
+            tr("Balanço"),
+            &mut ch.balance,
+            SliderSpec::new(-1.0..=1.0, "", 2),
+        );
+        dirty |= filter_toggle(
+            g,
+            ui,
+            tr("Mono"),
+            tr("Mistura L e R em mono antes do balanço"),
+            &mut ch.mono,
+        );
+    });
+    dirty
+}
+
+fn filter_dynamics_group(ui: &mut Ui, ch: &mut crate::protocol::AudioChannel) -> bool {
+    use theme::SliderSpec;
+    let mut dirty = false;
+    let f = &mut ch.filters;
+    theme::list_group(ui, Some(tr("Dinâmica")), |g, ui| {
+        dirty |= filter_toggle(
+            g,
+            ui,
+            tr("Noise Gate"),
+            tr("Corta o ruído de fundo no silêncio"),
+            &mut f.gate.enabled,
+        );
+        if f.gate.enabled {
+            dirty |= filter_slider(
+                g,
+                ui,
+                tr("Limiar Gate"),
+                &mut f.gate.threshold_db,
+                SliderSpec::new(-80.0..=0.0, " dB", 1),
+            );
+        }
+        dirty |= filter_toggle(
+            g,
+            ui,
+            tr("Compressor"),
+            tr("Aproxima sons altos e baixos"),
+            &mut f.compressor.enabled,
+        );
+        if f.compressor.enabled {
+            dirty |= filter_slider(
+                g,
+                ui,
+                tr("Threshold"),
+                &mut f.compressor.threshold_db,
+                SliderSpec::new(-60.0..=0.0, " dB", 1),
+            );
+            dirty |= filter_slider(
+                g,
+                ui,
+                tr("Ratio"),
+                &mut f.compressor.ratio,
+                SliderSpec::new(1.0..=16.0, ":1", 1),
+            );
+        }
+        dirty |= filter_toggle(
+            g,
+            ui,
+            tr("Limitador de pico"),
+            tr("Segura picos para o canal não estourar"),
+            &mut f.limiter.enabled,
+        );
+    });
+    dirty
+}
+
+fn filter_eq_group(ui: &mut Ui, ch: &mut crate::protocol::AudioChannel) -> bool {
+    use theme::SliderSpec;
+    let mut dirty = false;
+    let f = &mut ch.filters;
+    theme::list_group(ui, Some(tr("Equalizador")), |g, ui| {
+        dirty |= filter_toggle(
+            g,
+            ui,
+            tr("Equalizador de 3 bandas"),
+            tr("Realça ou corta graves, médios e agudos"),
+            &mut f.eq_enabled,
+        );
+        if f.eq_enabled {
+            for (title, value) in [
+                (tr("Graves"), &mut f.eq_low_db),
+                (tr("Médios"), &mut f.eq_mid_db),
+                (tr("Agudos"), &mut f.eq_high_db),
+            ] {
+                dirty |=
+                    filter_slider(g, ui, title, value, SliderSpec::new(-12.0..=12.0, " dB", 1));
+            }
+        }
+    });
+    dirty
 }

@@ -2564,6 +2564,46 @@ pub enum EncoderProfile {
     High,
 }
 
+/// Ajuste fino do encoder para o tipo de conteúdo ou de entrega (`-tune`, `-usage`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum EncoderTune {
+    /// O PrismCast escolhe conforme o preset e o controle de taxa.
+    #[default]
+    Auto,
+    Quality,
+    LowLatency,
+    UltraLowLatency,
+    /// Filme e câmera (x264).
+    Film,
+    /// Desenho e jogos com áreas lisas (x264/x265).
+    Animation,
+}
+
+/// Passagens por quadro do NVENC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Multipass {
+    #[default]
+    Off,
+    /// Primeira passagem em 1/4 da resolução.
+    Quarter,
+    Full,
+}
+
+/// Prioridade do processo no Windows (Avançado → Geral do OBS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProcessPriority {
+    #[default]
+    Normal,
+    AboveNormal,
+    High,
+}
+
+/// Tamanho máximo do texto de opções personalizadas do encoder.
+const MAX_CUSTOM_OPTIONS_LEN: usize = 500;
+
 /// Ajustes completos de um encoder (equivalente ao modo Avançado de Saída do OBS).
 /// Na transmissão o bitrate efetivo vem do grupo/ABR; `bitrate_kbps` vale para a gravação.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2585,6 +2625,16 @@ pub struct EncoderSettings {
     /// Faixa de áudio (1–6) enviada na transmissão. Padrão: faixa 1.
     #[serde(default = "default_stream_audio_track")]
     pub audio_track: u8,
+    pub tune: EncoderTune,
+    /// Buffer do controle de taxa (VBV), em kbps. 0 = automático (2× o pico).
+    pub buffer_kbps: u32,
+    /// Analisa quadros à frente para distribuir melhor o bitrate (custa latência e GPU).
+    pub lookahead: bool,
+    /// Quantização adaptativa ("ajuste psicovisual" do OBS).
+    pub adaptive_quantization: bool,
+    pub multipass: Multipass,
+    /// Opções extras do encoder, no formato `chave=valor chave=valor`.
+    pub custom_options: String,
 }
 
 pub fn default_stream_audio_track() -> u8 {
@@ -2606,6 +2656,12 @@ impl Default for EncoderSettings {
             bframes: 2,
             audio_bitrate_kbps: 160,
             audio_track: 1,
+            tune: EncoderTune::Auto,
+            buffer_kbps: 0,
+            lookahead: false,
+            adaptive_quantization: false,
+            multipass: Multipass::Off,
+            custom_options: String::new(),
         }
     }
 }
@@ -2632,6 +2688,16 @@ impl EncoderSettings {
         self.bframes = self.bframes.min(4);
         self.audio_bitrate_kbps = self.audio_bitrate_kbps.clamp(64, 320);
         self.audio_track = self.audio_track.clamp(1, 6);
+        if self.buffer_kbps > 0 {
+            self.buffer_kbps = self.buffer_kbps.clamp(100, 400_000);
+        }
+        if self.custom_options.chars().count() > MAX_CUSTOM_OPTIONS_LEN {
+            self.custom_options = self
+                .custom_options
+                .chars()
+                .take(MAX_CUSTOM_OPTIONS_LEN)
+                .collect();
+        }
     }
 }
 
@@ -2651,6 +2717,10 @@ pub struct RecordingSettings {
     pub split_mb: u32,
     /// Faixas de áudio gravadas no arquivo, como máscara de bits (bit 0 = faixa 1). Padrão: faixa 1.
     pub audio_tracks: u8,
+    /// Começa a gravar sozinho quando a transmissão começa.
+    pub auto_record_on_stream: bool,
+    /// Continua gravando quando a transmissão termina (só para gravação iniciada junto com ela).
+    pub keep_recording_after_stream: bool,
 }
 
 impl Default for RecordingSettings {
@@ -2663,6 +2733,8 @@ impl Default for RecordingSettings {
             split_minutes: 0,
             split_mb: 0,
             audio_tracks: default_audio_tracks(),
+            auto_record_on_stream: false,
+            keep_recording_after_stream: false,
         }
     }
 }
@@ -2971,6 +3043,7 @@ pub struct AppSettings {
     pub plugins: PluginSettings,
     pub scripts: ScriptSettings,
     pub ndi: NdiSettings,
+    pub process_priority: ProcessPriority,
 }
 
 impl Default for AppSettings {
@@ -3017,6 +3090,7 @@ impl Default for AppSettings {
             plugins: PluginSettings::default(),
             scripts: ScriptSettings::default(),
             ndi: NdiSettings::default(),
+            process_priority: ProcessPriority::default(),
         }
     }
 }

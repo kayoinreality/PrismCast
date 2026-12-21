@@ -8,7 +8,8 @@
 use crate::multistream::{run_ffmpeg_probe, PROBE_TIMEOUT};
 use crate::protocol::{
     AudioOutputSettings, ChannelLayout, ColorRange, ColorSpace, EncoderCodec, EncoderKind,
-    EncoderPreset, EncoderProfile, EncoderSettings, RateControl, ScaleFilter, VideoSettings,
+    EncoderPreset, EncoderProfile, EncoderSettings, EncoderTune, Multipass, RateControl,
+    ScaleFilter, VideoSettings,
 };
 use std::fmt::Write as _;
 
@@ -381,14 +382,27 @@ fn videotoolbox_quality(cq: u32) -> String {
         .to_string()
 }
 
+/// Qualidade constante na escala do encoder. No AV1 o índice vai de 0 a 255: como no OBS, o valor de
+/// 0 a 51 da tela é multiplicado por 4 (cru, 20 daria um arquivo quase sem perdas e enorme).
+fn constant_qp(backend: Backend, out: OutCodec, cq: u32) -> u32 {
+    let av1_index =
+        out == OutCodec::Av1 && matches!(backend, Backend::Nvenc | Backend::Amf | Backend::Vaapi);
+    if av1_index {
+        (cq * 4).clamp(1, 255)
+    } else {
+        cq
+    }
+}
+
 fn rate_control_args(
     backend: Backend,
+    out: OutCodec,
     rc: RateControl,
     cq: u32,
     kbps: u32,
     max_kbps: u32,
 ) -> Vec<String> {
-    let cq_str = cq.to_string();
+    let cq_str = constant_qp(backend, out, cq).to_string();
     let cbr = || bitrate_block(kbps, kbps);
     let vbr = || bitrate_block(kbps, max_kbps);
     let s = |v: &str| v.to_string();
@@ -446,6 +460,10 @@ fn rate_control_args(
             RateControl::Vbr => [vec![s("-rc"), s("vbr_peak")], vbr()].concat(),
         },
         Backend::Vaapi => match rc {
+            // O `av1_vaapi` não tem `-qp`: ele lê a qualidade global.
+            RateControl::Cqp if out == OutCodec::Av1 => {
+                vec![s("-rc_mode"), s("CQP"), s("-global_quality"), cq_str]
+            }
             RateControl::Cqp => vec![s("-rc_mode"), s("CQP"), s("-qp"), cq_str],
             RateControl::Cbr => [vec![s("-rc_mode"), s("CBR")], cbr()].concat(),
             RateControl::Vbr => [vec![s("-rc_mode"), s("VBR")], vbr()].concat(),
@@ -507,6 +525,265 @@ fn preset_args(backend: Backend, preset: EncoderPreset) -> Vec<String> {
         }
         Backend::OpenH264 | Backend::Vaapi | Backend::VideoToolbox => Vec::new(),
     }
+}
+
+/// Troca o valor de `flag`, ou acrescenta o par se ele não existe.
+fn set_arg(args: &mut Vec<String>, flag: &str, value: &str) {
+    match args.iter().position(|a| a == flag) {
+        Some(i) if i + 1 < args.len() => args[i + 1] = value.to_string(),
+        _ => args.extend([flag.to_string(), value.to_string()]),
+    }
+}
+
+fn remove_arg(args: &mut Vec<String>, flag: &str) {
+    if let Some(i) = args.iter().position(|a| a == flag) {
+        args.drain(i..(i + 2).min(args.len()));
+    }
+}
+
+/// `(flag, valor)` do ajuste fino em cada encoder. `None` = o encoder não tem esse ajuste.
+fn tune_arg(backend: Backend, tune: EncoderTune) -> Option<(&'static str, &'static str)> {
+    use EncoderTune as T;
+    match (backend, tune) {
+        (Backend::Nvenc, T::Quality) => Some(("-tune", "hq")),
+        (Backend::Nvenc, T::LowLatency) => Some(("-tune", "ll")),
+        (Backend::Nvenc, T::UltraLowLatency) => Some(("-tune", "ull")),
+        (Backend::Amf, T::Quality) => Some(("-usage", "transcoding")),
+        (Backend::Amf, T::LowLatency) => Some(("-usage", "lowlatency")),
+        (Backend::Amf, T::UltraLowLatency) => Some(("-usage", "ultralowlatency")),
+        (Backend::X264 | Backend::X265, T::LowLatency | T::UltraLowLatency) => {
+            Some(("-tune", "zerolatency"))
+        }
+        (Backend::X264, T::Film) => Some(("-tune", "film")),
+        (Backend::X264 | Backend::X265, T::Animation) => Some(("-tune", "animation")),
+        _ => None,
+    }
+}
+
+/// Recursos avançados que o encoder final aceita (a interface esconde os outros).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncoderFeatures {
+    pub tunes: Vec<EncoderTune>,
+    /// Aceita o tamanho do buffer (VBV) em CBR e VBR.
+    pub buffer: bool,
+    pub lookahead: bool,
+    pub adaptive_quantization: bool,
+    pub multipass: bool,
+}
+
+pub fn encoder_features(settings: &EncoderSettings, detected: &str) -> EncoderFeatures {
+    let (backend, out) = classify(&ffmpeg_encoder_name(settings, detected));
+    use EncoderTune as T;
+    let mut tunes = vec![T::Auto];
+    // No x264, "Qualidade" é tirar o `zerolatency` que o CBR liga por padrão.
+    if matches!(backend, Backend::X264 | Backend::X265) {
+        tunes.push(T::Quality);
+    }
+    for tune in [
+        T::Quality,
+        T::LowLatency,
+        T::UltraLowLatency,
+        T::Film,
+        T::Animation,
+    ] {
+        // x264/x265 têm um só modo de baixa latência.
+        let duplicate =
+            tune == T::UltraLowLatency && matches!(backend, Backend::X264 | Backend::X265);
+        if !duplicate && tune_arg(backend, tune).is_some() {
+            tunes.push(tune);
+        }
+    }
+    let x26x = matches!(backend, Backend::X264 | Backend::X265);
+    EncoderFeatures {
+        tunes,
+        buffer: settings.rate_control != RateControl::Cqp && backend != Backend::SvtAv1,
+        lookahead: x26x
+            || matches!(backend, Backend::Nvenc | Backend::Amf)
+            || (backend == Backend::Qsv && out == OutCodec::H264),
+        adaptive_quantization: x26x
+            || backend == Backend::Nvenc
+            || (backend == Backend::Amf && out != OutCodec::Av1),
+        multipass: backend == Backend::Nvenc,
+    }
+}
+
+/// Opções avançadas (estilo OBS). Com os valores padrão não muda nenhum argumento.
+fn apply_advanced(
+    args: &mut Vec<String>,
+    backend: Backend,
+    out: OutCodec,
+    settings: &EncoderSettings,
+) {
+    let x26x = matches!(backend, Backend::X264 | Backend::X265);
+    match (tune_arg(backend, settings.tune), settings.tune) {
+        (Some((flag, value)), _) => set_arg(args, flag, value),
+        (None, EncoderTune::Quality) if x26x => remove_arg(args, "-tune"),
+        _ => {}
+    }
+    // Só onde o modo atual já usa um buffer (CQP e SVT-AV1 não usam).
+    if settings.buffer_kbps > 0 && args.iter().any(|a| a == "-bufsize") {
+        set_arg(args, "-bufsize", &kbps_arg(settings.buffer_kbps));
+    }
+    if settings.lookahead {
+        match backend {
+            // `zerolatency` desliga a análise à frente; o valor explícito a religa.
+            Backend::X264 => set_arg(args, "-rc-lookahead", "40"),
+            Backend::X265 => add_codec_param(args, "-x265-params", "rc-lookahead=40"),
+            Backend::Nvenc => set_arg(args, "-rc-lookahead", "32"),
+            Backend::Amf => set_arg(args, "-preanalysis", "true"),
+            Backend::Qsv if out == OutCodec::H264 => {
+                set_arg(args, "-look_ahead", "1");
+                set_arg(args, "-look_ahead_depth", "40");
+            }
+            _ => {}
+        }
+    }
+    if settings.adaptive_quantization {
+        match backend {
+            // Modo 3: como o padrão, com mais bits nas áreas escuras, onde o bloco aparece.
+            Backend::X264 => set_arg(args, "-aq-mode", "3"),
+            Backend::X265 => add_codec_param(args, "-x265-params", "aq-mode=3"),
+            Backend::Nvenc => {
+                set_arg(args, "-spatial-aq", "1");
+                set_arg(args, "-temporal-aq", "1");
+            }
+            Backend::Amf if out != OutCodec::Av1 => set_arg(args, "-vbaq", "true"),
+            _ => {}
+        }
+    }
+    if backend == Backend::Nvenc {
+        match settings.multipass {
+            Multipass::Off => {}
+            Multipass::Quarter => set_arg(args, "-multipass", "qres"),
+            Multipass::Full => set_arg(args, "-multipass", "fullres"),
+        }
+    }
+    for (key, value) in parse_custom_options(backend, &settings.custom_options).accepted {
+        match codec_params_flag(backend) {
+            Some(flag) => add_codec_param(args, flag, &format!("{key}={value}")),
+            None => set_arg(args, &format!("-{key}"), &value),
+        }
+    }
+}
+
+/// Flag que leva `chave=valor:chave=valor` direto à biblioteca do encoder de software.
+fn codec_params_flag(backend: Backend) -> Option<&'static str> {
+    match backend {
+        Backend::X264 => Some("-x264-params"),
+        Backend::X265 => Some("-x265-params"),
+        Backend::SvtAv1 => Some("-svtav1-params"),
+        _ => None,
+    }
+}
+
+fn add_codec_param(args: &mut Vec<String>, flag: &str, pair: &str) {
+    match args.iter().position(|a| a == flag) {
+        Some(i) if i + 1 < args.len() => {
+            args[i + 1].push(':');
+            args[i + 1].push_str(pair);
+        }
+        _ => args.extend([flag.to_string(), pair.to_string()]),
+    }
+}
+
+/// Opções de encoder de hardware aceitas nas opções personalizadas. Lista fechada: estas viram
+/// argumentos do FFmpeg, e um nome livre poderia trocar a entrada, a saída ou o destino.
+const HW_CUSTOM_OPTIONS: &[&str] = &[
+    "aq-strength",
+    "aq_mode",
+    "async_depth",
+    "adaptive_b",
+    "adaptive_i",
+    "b_adapt",
+    "b_depth",
+    "b_ref_mode",
+    "b_strategy",
+    "bf_ref",
+    "blbrc",
+    "coder",
+    "constant_bit_rate",
+    "cq",
+    "delay",
+    "dpb_size",
+    "enforce_hrd",
+    "extbrc",
+    "filler_data",
+    "forced-idr",
+    "frame_skipping",
+    "gpu",
+    "idr_interval",
+    "init_qpB",
+    "init_qpI",
+    "init_qpP",
+    "level",
+    "look_ahead_depth",
+    "low_delay_brc",
+    "low_power",
+    "max_ref_frames",
+    "mbbrc",
+    "no-scenecut",
+    "nonref_p",
+    "prio_speed",
+    "qmax",
+    "qmin",
+    "rc-lookahead",
+    "realtime",
+    "refs",
+    "scenario",
+    "spatial-aq",
+    "strict_gop",
+    "surfaces",
+    "temporal-aq",
+    "tier",
+    "weighted_pred",
+    "zerolatency",
+];
+
+/// Trechos de nome que, nos encoders de software, leem ou gravam arquivos.
+const SW_FORBIDDEN_PARTS: &[&str] = &[
+    "file", "stats", "csv", "dump", "recon", "log", "analysis", "rpu", "clbin", "table", "input",
+    "output", "pass",
+];
+
+/// Resultado de ler as opções personalizadas.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct CustomOptions {
+    accepted: Vec<(String, String)>,
+    rejected: Vec<String>,
+}
+
+fn parse_custom_options(backend: Backend, text: &str) -> CustomOptions {
+    let mut out = CustomOptions::default();
+    for raw in text.split_whitespace() {
+        let parsed = raw.split_once('=').filter(|(key, value)| {
+            let safe = |s: &str, extra: &str| {
+                !s.is_empty()
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+            };
+            // Sem `:` (separa parâmetros) nem barras (caminhos).
+            let shape = safe(key, "-_") && !key.starts_with('-') && safe(value, "-_.,+");
+            let known = if codec_params_flag(backend).is_some() {
+                let lower = key.to_ascii_lowercase();
+                !SW_FORBIDDEN_PARTS.iter().any(|part| lower.contains(part))
+            } else {
+                backend != Backend::OpenH264 && HW_CUSTOM_OPTIONS.contains(key)
+            };
+            shape && known
+        });
+        match parsed {
+            Some((key, value)) => out.accepted.push((key.to_string(), value.to_string())),
+            None => out.rejected.push(raw.to_string()),
+        }
+    }
+    out
+}
+
+/// Opções personalizadas que não serão usadas com o encoder atual (nome desconhecido ou formato
+/// errado), para a interface avisar.
+pub fn rejected_custom_options(settings: &EncoderSettings, detected: &str) -> Vec<String> {
+    let (backend, _) = classify(&ffmpeg_encoder_name(settings, detected));
+    parse_custom_options(backend, &settings.custom_options).rejected
 }
 
 fn profile_args(
@@ -669,12 +946,14 @@ fn encoder_args_core(
     let mut args: Vec<String> = vec!["-c:v".into(), name.clone()];
     args.extend(rate_control_args(
         backend,
+        out,
         settings.rate_control,
         settings.cq,
         bitrate_kbps,
         max_kbps,
     ));
     args.extend(preset_args(backend, settings.preset));
+    apply_advanced(&mut args, backend, out, settings);
     args.extend(profile_args(backend, out, settings.profile, hdr));
 
     // Baseline e OpenH264 não suportam B-frames.
@@ -845,6 +1124,122 @@ mod tests {
             preset,
             ..EncoderSettings::default()
         }
+    }
+
+    #[test]
+    fn advanced_options_default_to_the_same_arguments() {
+        let base = EncoderSettings::default();
+        for enc in ENCODER_CANDIDATES {
+            let mut plain = vec!["-c:v".to_string()];
+            let (backend, out) = classify(enc);
+            let before = plain.clone();
+            apply_advanced(&mut plain, backend, out, &base);
+            assert_eq!(plain, before, "{enc}");
+        }
+    }
+
+    #[test]
+    fn advanced_options_map_to_each_encoder() {
+        let on = |kind, rc| EncoderSettings {
+            tune: EncoderTune::Quality,
+            buffer_kbps: 8000,
+            lookahead: true,
+            adaptive_quantization: true,
+            multipass: Multipass::Full,
+            ..settings(kind, EncoderCodec::H264, rc, EncoderPreset::Balanced)
+        };
+        let nv = args_for(&on(EncoderKind::Nvenc, RateControl::Cbr), "");
+        for (flag, value) in [
+            ("-tune", "hq"),
+            ("-bufsize", "8000k"),
+            ("-rc-lookahead", "32"),
+            ("-spatial-aq", "1"),
+            ("-temporal-aq", "1"),
+            ("-multipass", "fullres"),
+        ] {
+            assert_eq!(value_of(&nv, flag), Some(value), "{flag}");
+            assert_eq!(nv.iter().filter(|a| *a == flag).count(), 1, "{flag}");
+        }
+
+        let x = args_for(&on(EncoderKind::X264, RateControl::Cbr), "libx264");
+        assert_eq!(value_of(&x, "-tune"), None, "qualidade tira o zerolatency");
+        assert_eq!(value_of(&x, "-x264-params"), Some("nal-hrd=cbr"));
+        assert_eq!(value_of(&x, "-aq-mode"), Some("3"));
+        assert!(!x.iter().any(|a| a == "-multipass"));
+
+        // CQP não tem buffer: a opção não cria um.
+        let cqp = args_for(&on(EncoderKind::Nvenc, RateControl::Cqp), "");
+        assert_eq!(value_of(&cqp, "-bufsize"), None);
+        assert!(!encoder_features(&on(EncoderKind::Nvenc, RateControl::Cqp), "").buffer);
+    }
+
+    #[test]
+    fn custom_options_are_validated() {
+        let with = |kind, text: &str| EncoderSettings {
+            custom_options: text.to_string(),
+            ..settings(
+                kind,
+                EncoderCodec::H264,
+                RateControl::Cbr,
+                EncoderPreset::Balanced,
+            )
+        };
+        let x = with(
+            EncoderKind::X264,
+            "ref=4 bframes=3 stats=/tmp/x qpfile=a log-file=b deblock=1:1 solto",
+        );
+        let args = args_for(&x, "libx264");
+        assert_eq!(
+            value_of(&args, "-x264-params"),
+            Some("nal-hrd=cbr:ref=4:bframes=3")
+        );
+        assert_eq!(
+            rejected_custom_options(&x, "libx264"),
+            [
+                "stats=/tmp/x",
+                "qpfile=a",
+                "log-file=b",
+                "deblock=1:1",
+                "solto"
+            ]
+        );
+
+        // Hardware: vira argumento do FFmpeg, então só nomes conhecidos passam.
+        let nv = with(
+            EncoderKind::Nvenc,
+            "aq-strength=10 i=/etc/passwd f=null map=0 -y=1 surfaces=32",
+        );
+        let args = args_for(&nv, "");
+        assert_eq!(value_of(&args, "-aq-strength"), Some("10"));
+        assert_eq!(value_of(&args, "-surfaces"), Some("32"));
+        assert!(!args.iter().any(|a| a.contains("passwd") || a == "-map"));
+        assert_eq!(rejected_custom_options(&nv, "").len(), 4);
+    }
+
+    #[test]
+    fn features_match_what_the_encoder_accepts() {
+        let of = |kind, codec| {
+            encoder_features(
+                &settings(kind, codec, RateControl::Cbr, EncoderPreset::Balanced),
+                "",
+            )
+        };
+        let nv = of(EncoderKind::Nvenc, EncoderCodec::H264);
+        assert!(nv.multipass && nv.lookahead && nv.adaptive_quantization && nv.buffer);
+        assert!(!nv.tunes.contains(&EncoderTune::Film));
+        let x = of(EncoderKind::X264, EncoderCodec::H264);
+        assert!(x.tunes.contains(&EncoderTune::Film) && !x.multipass);
+        assert_eq!(
+            x.tunes
+                .iter()
+                .filter(|t| **t == EncoderTune::Quality)
+                .count(),
+            1
+        );
+        let open = of(EncoderKind::OpenH264, EncoderCodec::H264);
+        assert_eq!(open.tunes, [EncoderTune::Auto]);
+        assert!(!open.lookahead && !open.adaptive_quantization);
+        assert!(!of(EncoderKind::Amf, EncoderCodec::Av1).adaptive_quantization);
     }
 
     fn args_for(s: &EncoderSettings, detected: &str) -> Vec<String> {
@@ -1103,6 +1498,13 @@ mod tests {
         assert!(has_pair(&args, "-rc", "constqp"));
         assert!(has_pair(&args, "-qp", "18"));
         assert!(!has_token(&args, "-b:v"));
+        // AV1: índice de 0 a 255.
+        s.codec = EncoderCodec::Av1;
+        assert!(has_pair(&args_for(&s, ""), "-qp", "72"));
+        s.kind = EncoderKind::Vaapi;
+        let args = args_for(&s, "");
+        assert!(has_pair(&args, "-global_quality", "72"));
+        assert!(!has_token(&args, "-qp"));
     }
 
     #[test]

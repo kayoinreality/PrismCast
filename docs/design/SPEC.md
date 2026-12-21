@@ -52,7 +52,7 @@ Inversão simples: `BLACK→#FFFFFF`, `INK_1→#F5F5F7`, `INK_2→#EDEDF0`, `INK
   popups, menus, modais, toasts **16 px** (menu de contexto 12 px); chips/pílulas = totalmente arredondados.
 - Bordas: sempre 1 px `LINE` (ou `LINE_2` onde indicado). Sem bordas especulares, sem brilho, sem gradiente em superfícies sólidas.
 - Sombra: **apenas** em camadas flutuantes (popups, menus, modais, toasts): `0 30 80 rgba(0,0,0,.7)`.
-- Vidro fosco (desfoque) **apenas** em camadas flutuantes, com tinta quase preta `rgba(14,14,16,0.92)`.
+- Camadas flutuantes (popups, menus, modais, janelas, toasts) são **sólidas**, com tinta quase preta `rgb(14,14,16)`. Nada do palco aparece atrás do texto: sem transparência e sem desfoque.
 - Fundo do estúdio: **preto liso**. Sem auroras, sem gradientes de fundo, sem “luz do fundo”.
 
 ### 1.5 Tipografia
@@ -143,7 +143,7 @@ Tudo em Geist Mono 11, `FG_3`, valores em `FG_2`: ponto de saúde 6 px (verde; a
 
 ### 3.6 Camada flutuante
 
-Vidro fosco quase preto, borda `LINE_2`, raio 16, sombra longa. Abrir: escala 98→100% + opacidade em 160 ms; fechar 100 ms.
+Superfície sólida quase preta, borda `LINE_2`, raio 16, sombra longa. Abrir: escala 98→100% + opacidade em 160 ms; fechar 100 ms.
 
 - **Paleta Ctrl+K**: largura 640, campo 56 px com lupa e “Esc” à direita, resultados agrupados (Ações, Cenas, Fontes, Ajustes) com rótulo `FG_3` 11, linhas 38 px raio 9, ativa `INK_3`, trecho buscado em `FG` 600, atalho em kbd à direita; rodapé com “↑↓ navegar · ↵ executar · Tab mais opções”.
 - **Adicionar fonte**: modal 820×500 — categorias à esquerda (Janela, Tela inteira, Câmera, Vídeo e mídia, Imagem, Texto, Widget do kit, Outra cena, NDI), busca + grade 3 colunas de miniaturas reais (raio 8; selecionada com contorno 2 px `FG`; nome + resolução mono `FG_4`), rodapé com toggles (Mostrar cursor, Capturar áudio da janela) e “Cancelar” + primário “Adicionar “{nome}””.

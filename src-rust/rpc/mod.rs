@@ -24,10 +24,11 @@ use crate::gpu_capture::GpuCaptureEngine;
 use crate::hotkey_dispatch::HotkeyRuntime;
 use crate::hotkeys::{detect_conflicts, HotkeyEvent, HotkeyManager};
 use crate::kit;
+use crate::media_feed::pcm_to_bytes;
 use crate::multichat::MultiChatHub;
-use crate::multistream::MultistreamEngine;
+use crate::multistream::{MultistreamEngine, StreamTap};
 use crate::native_capture::NativePreviewHub;
-use crate::native_recorder::{NativeRecorder, NativeRecorderConfig};
+use crate::native_recorder::{NativeRecorder, NativeRecorderConfig, RecorderTap};
 use crate::net;
 use crate::obs_ws::{
     audio_channel_kind_to_obs_input_kind, obs_name_to_transition_type,
@@ -37,6 +38,7 @@ use crate::obs_ws::{
     ObsSceneInfo, ObsSceneItemInfo, ObsSceneList, ObsStats, ObsStreamStatus, ObsWsConfig,
     ObsWsServerHandle,
 };
+use crate::protocol::MultistreamEngineStatus;
 use crate::protocol::{
     AppSettings, AudioChannel, CanvasOrientation, Destination, ExternalControlStatus,
     GpuPipelineStatus, HostToViewer, HotkeyAction, HotkeyBindings, KitConfig, LiveInfo,
@@ -334,8 +336,8 @@ fn spawn_track_feed(
     track: u8,
     mut rx: broadcast::Receiver<Arc<Vec<f32>>>,
     cancel: CancellationToken,
-    recorder: Arc<AsyncMutex<NativeRecorder>>,
-    multistream: Arc<AsyncMutex<MultistreamEngine>>,
+    recorder: RecorderTap,
+    stream: StreamTap,
     stream_track: Arc<AtomicU8>,
 ) {
     tokio::spawn(async move {
@@ -346,18 +348,16 @@ fn spawn_track_feed(
             };
             match pkt {
                 Ok(pcm) => {
-                    if let Ok(nr) = recorder.try_lock() {
-                        nr.push_track_pcm(track, &pcm);
-                    }
+                    // Uma conversão só, dividida entre a gravação e todos os grupos.
+                    let bytes = pcm_to_bytes(&pcm);
+                    recorder.push_track_pcm(track, &bytes);
                     if stream_track.load(Ordering::Relaxed) == track {
-                        if let Ok(mut ms) = multistream.try_lock() {
-                            if ms.is_native_mode() {
-                                ms.push_native_audio_pcm(&pcm);
-                            }
-                        }
+                        stream.push_audio(&bytes);
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Lagged(lost)) => {
+                    log::warn!("[audio] faixa {track}: {lost} blocos de 10 ms perdidos (sistema sobrecarregado)");
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
@@ -374,6 +374,11 @@ pub struct AppEngine {
     pub recorder: Arc<Mutex<RecorderEngine>>,
     /// Gravador nativo (FFmpeg direto no arquivo final) alimentado pelo compositor.
     pub native_recorder: Arc<AsyncMutex<NativeRecorder>>,
+    /// Entradas de quadros e áudio que não dependem dos locks assíncronos acima.
+    pub(crate) recorder_tap: RecorderTap,
+    /// A gravação em curso foi iniciada pela transmissão.
+    recording_follows_stream: AtomicBool,
+    pub(crate) stream_tap: StreamTap,
     pub audio_mixer: Arc<Mutex<AudioMixerEngine>>,
     pub audio_runtime: Arc<AudioRuntime>,
     /// Uma tarefa de encaminhamento por faixa de áudio em uso (gravação ou transmissão).
@@ -516,14 +521,18 @@ impl AppEngine {
         let bg_cancel = CancellationToken::new();
 
         let (hotkey_tx, mut hotkey_rx) = mpsc::unbounded_channel::<HotkeyEvent>();
+        let native_recorder = NativeRecorder::new();
         let engine = Arc::new(Self {
+            recorder_tap: native_recorder.tap(),
+            recording_follows_stream: AtomicBool::new(false),
+            stream_tap: multistream.tap(),
             store,
             twitch_login,
             twitch_api,
             multichat,
             multistream: Arc::new(AsyncMutex::new(multistream)),
             recorder: Arc::new(Mutex::new(recorder)),
-            native_recorder: Arc::new(AsyncMutex::new(NativeRecorder::new())),
+            native_recorder: Arc::new(AsyncMutex::new(native_recorder)),
             audio_mixer,
             audio_runtime,
             audio_feeds: Mutex::new(vec![None; AUDIO_TRACKS]),
@@ -600,6 +609,10 @@ impl AppEngine {
                 let _ = hk_tx.send(ev);
             });
             *engine.hotkeys.lock().unwrap_or_else(|e| e.into_inner()) = Some(hk);
+
+            if initial.process_priority != crate::protocol::ProcessPriority::Normal {
+                crate::priority::apply_process_priority(initial.process_priority);
+            }
 
             // Inicia runtime de áudio em tempo real (10 ms DSP + captura isolada por aplicativo)
             engine.audio_runtime.start(&initial.audio_mixer);
@@ -1054,6 +1067,129 @@ impl AppEngine {
         st
     }
 
+    fn recorder_error(&self, message: &str, path: String) {
+        self.emit_serializable(
+            "recorder:notice",
+            &RecorderNotice {
+                message: message.to_string(),
+                is_error: true,
+                path,
+            },
+        );
+    }
+
+    /// Inicia a transmissão para os destinos configurados e, se pedido em Saída, a gravação junto.
+    pub(crate) async fn start_streaming(
+        &self,
+        video: crate::protocol::VideoSettings,
+    ) -> Result<MultistreamEngineStatus, (MultistreamEngineStatus, String)> {
+        let settings = self.store.snapshot();
+        let dests_with_keys: Vec<(Destination, Option<String>)> = settings
+            .destinations
+            .into_iter()
+            .map(|d| {
+                let key = self.store.destination_stream_key(&d.id);
+                (d, key)
+            })
+            .collect();
+        let res = self
+            .multistream
+            .lock()
+            .await
+            .start_destinations(&dests_with_keys, video, settings.ffmpeg_path)
+            .await;
+        match res {
+            Ok(status) => {
+                self.reconcile_audio_feeds().await;
+                self.emit_serializable("multistream:status", &status);
+                if settings.recording.auto_record_on_stream
+                    && !self.native_recorder.lock().await.is_active()
+                    && self.start_recording().await.is_ok()
+                {
+                    self.recording_follows_stream.store(true, Ordering::Release);
+                }
+                Ok(status)
+            }
+            Err(error) => {
+                let status = self.multistream.lock().await.engine_status();
+                self.emit_serializable("multistream:status", &status);
+                Err((status, error))
+            }
+        }
+    }
+
+    /// Encerra a transmissão. A gravação iniciada junto com ela para também, a menos que o
+    /// usuário tenha pedido para continuar.
+    pub(crate) async fn stop_streaming(&self) -> MultistreamEngineStatus {
+        let status = {
+            let mut ms = self.multistream.lock().await;
+            let _ = ms.stop_async().await;
+            ms.engine_status()
+        };
+        self.emit_serializable("multistream:status", &status);
+        let keep = self.store.snapshot().recording.keep_recording_after_stream;
+        if self.recording_follows_stream.swap(false, Ordering::AcqRel) && !keep {
+            let _ = self.stop_recording().await;
+        }
+        self.reconcile_audio_feeds().await;
+        status
+    }
+
+    /// Inicia a gravação nativa. Falhas também viram aviso na interface.
+    pub(crate) async fn start_recording(&self) -> Result<crate::protocol::RecorderStatus, String> {
+        let started = match self.native_recording_config().await {
+            Ok(cfg) => self.native_recorder.lock().await.start(cfg).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = started {
+            self.recorder_error(&error, String::new());
+            return Err(error);
+        }
+        self.reconcile_audio_feeds().await;
+        let status = self.recorder_status_snapshot().await;
+        self.emit_serializable("recorder:status", &status);
+        Ok(status)
+    }
+
+    /// Encerra a gravação nativa e devolve o último arquivo (`None` se não havia gravação).
+    pub(crate) async fn stop_recording(&self) -> Option<Result<PathBuf, String>> {
+        self.recording_follows_stream
+            .store(false, Ordering::Release);
+        // O lock é solto antes de esperar o FFmpeg finalizar (até 15 s).
+        let session = self.native_recorder.lock().await.take_session()?;
+        let path = session.path();
+        let status = self.recorder_status_snapshot().await;
+        self.emit_serializable("recorder:status", &status);
+        let files = match session.finish().await {
+            Ok(files) => files,
+            Err(message) => {
+                self.recorder_error(&message, path.to_string_lossy().into_owned());
+                return Some(Err(message));
+            }
+        };
+        let final_path = files.last().cloned().unwrap_or(path);
+        let name = final_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let message = if files.len() > 1 {
+            format!("Gravação salva em {name} ({} arquivos)", files.len())
+        } else {
+            format!("Gravação salva em {name}")
+        };
+        self.emit_serializable(
+            "recorder:notice",
+            &RecorderNotice {
+                message,
+                is_error: false,
+                path: final_path.to_string_lossy().into_owned(),
+            },
+        );
+        let status = self.recorder_status_snapshot().await;
+        self.emit_serializable("recorder:status", &status);
+        Some(Ok(final_path))
+    }
+
     /// Liga e desliga as tarefas de encaminhamento de áudio conforme a gravação e a transmissão
     /// precisam de cada faixa. Faixa sem uso não é mais mixada (sem custo de CPU).
     pub async fn reconcile_audio_feeds(&self) {
@@ -1087,8 +1223,8 @@ impl AppEngine {
                         track,
                         self.audio_runtime.subscribe_track_pcm(track),
                         cancel.clone(),
-                        self.native_recorder.clone(),
-                        self.multistream.clone(),
+                        self.recorder_tap.clone(),
+                        self.stream_tap.clone(),
                         self.stream_audio_track.clone(),
                     );
                     *feed = Some(cancel);
@@ -1339,6 +1475,9 @@ impl AppEngine {
                 .lock()
                 .await
                 .set_preferred_interface(next.preferred_interface.clone());
+        }
+        if next.process_priority != prev.process_priority {
+            crate::priority::apply_process_priority(next.process_priority);
         }
         if next.recording_dir != prev.recording_dir {
             self.recorder
@@ -2979,30 +3118,9 @@ impl AppEngine {
                     video.normalize();
                 }
 
-                let dests_with_keys: Vec<(Destination, Option<String>)> = settings
-                    .destinations
-                    .into_iter()
-                    .map(|d| {
-                        let key = self.store.destination_stream_key(&d.id);
-                        (d, key)
-                    })
-                    .collect();
-
-                let res = self
-                    .multistream
-                    .lock()
-                    .await
-                    .start_destinations(&dests_with_keys, video, settings.ffmpeg_path)
-                    .await;
-                match res {
-                    Ok(status) => {
-                        self.reconcile_audio_feeds().await;
-                        self.emit_serializable("multistream:status", &status);
-                        json!({ "ok": true, "status": status })
-                    }
-                    Err(error) => {
-                        let status = self.multistream.lock().await.engine_status();
-                        self.emit_serializable("multistream:status", &status);
+                match self.start_streaming(video).await {
+                    Ok(status) => json!({ "ok": true, "status": status }),
+                    Err((status, error)) => {
                         json!({ "ok": false, "status": status, "error": error })
                     }
                 }
@@ -3022,12 +3140,7 @@ impl AppEngine {
                 json!({ "ok": true })
             }
             "multistream.stop" | "multistream_stop" => {
-                let status = {
-                    let mut ms = self.multistream.lock().await;
-                    let _ = ms.stop_async().await;
-                    ms.engine_status()
-                };
-                self.emit_serializable("multistream:status", &status);
+                let status = self.stop_streaming().await;
                 serde_json::to_value(status).unwrap_or(Value::Null)
             }
 
@@ -3036,89 +3149,17 @@ impl AppEngine {
                 let st = self.recorder_status_snapshot().await;
                 serde_json::to_value(st).unwrap_or(Value::Null)
             }
-            "recorder.start" | "recorder_start" => {
-                let cfg = match self.native_recording_config().await {
-                    Ok(cfg) => cfg,
-                    Err(error) => {
-                        self.emit_serializable(
-                            "recorder:notice",
-                            &RecorderNotice {
-                                message: error.clone(),
-                                is_error: true,
-                                path: String::new(),
-                            },
-                        );
-                        return json!({ "ok": false, "error": error });
-                    }
-                };
-                let res = self.native_recorder.lock().await.start(cfg).await;
-                match res {
-                    Ok(_) => {
-                        self.reconcile_audio_feeds().await;
-                        let status = self.recorder_status_snapshot().await;
-                        self.emit_serializable("recorder:status", &status);
-                        json!({ "ok": true, "status": status })
-                    }
-                    Err(error) => {
-                        self.emit_serializable(
-                            "recorder:notice",
-                            &RecorderNotice {
-                                message: error.clone(),
-                                is_error: true,
-                                path: String::new(),
-                            },
-                        );
-                        json!({ "ok": false, "error": error })
-                    }
-                }
-            }
-            "recorder.stop" | "recorder_stop" => {
-                // O lock é solto antes de esperar o FFmpeg finalizar (até 15 s).
-                let session = self.native_recorder.lock().await.take_session();
-                let Some(session) = session else {
+            "recorder.start" | "recorder_start" => match self.start_recording().await {
+                Ok(status) => json!({ "ok": true, "status": status }),
+                Err(error) => json!({ "ok": false, "error": error }),
+            },
+            "recorder.stop" | "recorder_stop" => match self.stop_recording().await {
+                Some(Err(message)) => json!({ "ok": false, "error": message }),
+                Some(Ok(_)) | None => {
                     let status = self.recorder_status_snapshot().await;
-                    return serde_json::to_value(status).unwrap_or(Value::Null);
-                };
-                let path = session.path().to_path_buf();
-                let status = self.recorder_status_snapshot().await;
-                self.emit_serializable("recorder:status", &status);
-                match session.finish().await {
-                    Ok(files) => {
-                        let final_path = files.last().cloned().unwrap_or_else(|| path.clone());
-                        let name = final_path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let message = if files.len() > 1 {
-                            format!("Gravação salva em {name} ({} arquivos)", files.len())
-                        } else {
-                            format!("Gravação salva em {name}")
-                        };
-                        self.emit_serializable(
-                            "recorder:notice",
-                            &RecorderNotice {
-                                message,
-                                is_error: false,
-                                path: final_path.to_string_lossy().into_owned(),
-                            },
-                        );
-                        let status = self.recorder_status_snapshot().await;
-                        self.emit_serializable("recorder:status", &status);
-                        serde_json::to_value(status).unwrap_or(Value::Null)
-                    }
-                    Err(message) => {
-                        self.emit_serializable(
-                            "recorder:notice",
-                            &RecorderNotice {
-                                message: message.clone(),
-                                is_error: true,
-                                path: path.to_string_lossy().into_owned(),
-                            },
-                        );
-                        json!({ "ok": false, "error": message })
-                    }
+                    serde_json::to_value(status).unwrap_or(Value::Null)
                 }
-            }
+            },
             "recorder.pause" | "recorder_pause" | "recorder.resume" | "recorder_resume" => {
                 let pausing = matches!(method, "recorder.pause" | "recorder_pause");
                 let res = {
@@ -3569,6 +3610,72 @@ mod tests {
                 .0,
             http::StatusCode::FORBIDDEN
         );
+    }
+
+    /// "Gravar ao transmitir": a gravação nasce e termina com a live, a menos que o usuário peça
+    /// para continuar ou a gravação já existisse antes.
+    #[tokio::test]
+    async fn recording_follows_the_stream_when_asked() {
+        if std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            eprintln!("ffmpeg ausente: teste pulado");
+            return;
+        }
+        let (engine, dir) = test_engine("auto-record");
+        engine
+            .recorder
+            .lock()
+            .unwrap()
+            .set_recording_dir(dir.join("videos").to_str());
+        engine.multistream.lock().await.set_native_mode(true);
+        let recording = |auto: bool, keep: bool| {
+            engine.store.apply_patch(json!({
+                "destinations": [{
+                    "id": "teste", "platform": "custom", "name": "Teste", "enabled": true,
+                    "server": "srt://127.0.0.1:9", "bitrateKbps": 1000
+                }],
+                "recording": {
+                    "autoRecordOnStream": auto,
+                    "keepRecordingAfterStream": keep
+                }
+            }));
+        };
+        let video = || engine.store.snapshot().video.clone();
+        let is_recording = || async { engine.native_recorder.lock().await.is_active() };
+
+        // Desligado: transmitir não grava.
+        recording(false, false);
+        engine.start_streaming(video()).await.expect("transmitir");
+        assert!(!is_recording().await);
+        engine.stop_streaming().await;
+
+        // Ligado: começa e termina junto.
+        recording(true, false);
+        engine.start_streaming(video()).await.expect("transmitir");
+        assert!(is_recording().await);
+        engine.stop_streaming().await;
+        assert!(!is_recording().await);
+
+        // Continuar gravando: só para quando o usuário mandar.
+        recording(true, true);
+        engine.start_streaming(video()).await.expect("transmitir");
+        engine.stop_streaming().await;
+        assert!(is_recording().await);
+        let _ = engine.stop_recording().await;
+        assert!(!is_recording().await);
+
+        // Gravação que já existia não é encerrada pela live.
+        recording(true, false);
+        engine.start_recording().await.expect("gravar");
+        engine.start_streaming(video()).await.expect("transmitir");
+        engine.stop_streaming().await;
+        assert!(is_recording().await);
+        let _ = engine.stop_recording().await;
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Importação do OBS de ponta a ponta: o preview não grava nada; o apply grava cenas,

@@ -11,22 +11,37 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
+#[cfg(not(test))]
 static LANG: AtomicU8 = AtomicU8::new(0);
+
+// Nos testes o idioma é por thread: um teste que troca o idioma não muda os textos dos outros.
+#[cfg(test)]
+thread_local! {
+    static LANG: AtomicU8 = const { AtomicU8::new(0) };
+}
+
+#[cfg(not(test))]
+fn with_lang<R>(f: impl FnOnce(&AtomicU8) -> R) -> R {
+    f(&LANG)
+}
+
+#[cfg(test)]
+fn with_lang<R>(f: impl FnOnce(&AtomicU8) -> R) -> R {
+    LANG.with(f)
+}
 
 /// Define o idioma ativo da interface.
 pub fn set_language(lang: UiLanguage) {
-    LANG.store(
-        match lang {
-            UiLanguage::PtBr => 0,
-            UiLanguage::En => 1,
-        },
-        Ordering::Relaxed,
-    );
+    let code = match lang {
+        UiLanguage::PtBr => 0,
+        UiLanguage::En => 1,
+    };
+    with_lang(|l| l.store(code, Ordering::Relaxed));
 }
 
 /// Idioma ativo da interface.
 pub fn language() -> UiLanguage {
-    match LANG.load(Ordering::Relaxed) {
+    match with_lang(|l| l.load(Ordering::Relaxed)) {
         1 => UiLanguage::En,
         _ => UiLanguage::PtBr,
     }
@@ -170,8 +185,6 @@ pub const EN: &[(&str, &str)] = &[
     ),
     ("Prévia:", "Preview:"),
     ("Dividir a gravação", "Split the recording"),
-    ("Dividir a cada", "Split every"),
-    ("ou a cada", "or every"),
     (
         "0 desliga a divisão. Cada trecho é um arquivo; a divisão acontece em quadros-chave.",
         "0 turns splitting off. Each part is a file; splits happen on keyframes.",
@@ -295,32 +308,23 @@ pub const EN: &[(&str, &str)] = &[
     ("Loudness de curto prazo (3 s, ITU-R BS.1770). Alvo típico de live: −14 a −16 LUFS.", "Short-term loudness (3 s, ITU-R BS.1770). Typical live target: −14 to −16 LUFS."),
     ("Loudness momentânea (400 ms)", "Momentary loudness (400 ms)"),
     // Filtros DSP
-    ("Canal não encontrado.", "Channel not found."),
-    ("Filtros em tempo real · Passa-alta, Gate, Compressor e EQ 3 bandas", "Real-time filters · High-pass, Gate, Compressor and 3-band EQ"),
-    ("ROTEAMENTO & GANHO", "ROUTING & GAIN"),
-    ("Executável:", "Executable:"),
-    ("Monitoramento:", "Monitoring:"),
     ("Desligado", "Off"),
     ("Monitorar e enviar", "Monitor and output"),
     ("Apenas monitorar", "Monitor only"),
     ("Passa-alta", "High-pass"),
     ("Ganho", "Gain"),
     ("Atraso de sincronia", "Sync offset"),
-    ("Faixas de áudio:", "Audio tracks:"),
     ("Incluir na faixa", "Include in track"),
     ("Faixas de áudio no arquivo", "Audio tracks in file"),
-    ("Útil para editar depois: ex. faixa 1 = tudo, faixa 2 = só o microfone", "Useful for editing later: e.g. track 1 = everything, track 2 = microphone only"),
+    ("Separa os sons para editar depois", "Keeps sounds apart for editing later"),
     ("Faixa de áudio da transmissão", "Stream audio track"),
-    ("A faixa 1 é a mixagem padrão. Escolha outra para transmitir uma mix diferente.", "Track 1 is the default mix. Pick another to stream a different mix."),
-    ("DINÂMICA", "DYNAMICS"),
+    ("A faixa 1 é a mixagem padrão", "Track 1 is the default mix"),
     ("Noise Gate", "Noise gate"),
     ("Limiar Gate", "Gate threshold"),
     ("Compressor", "Compressor"),
     ("Threshold", "Threshold"),
     ("Ratio", "Ratio"),
     ("Limitador de pico", "Peak limiter"),
-    ("EQUALIZADOR 3 BANDAS", "3-BAND EQUALIZER"),
-    ("Ativar EQ paramétrico", "Enable parametric EQ"),
     ("Graves", "Low"),
     ("Médios", "Mid"),
     ("Agudos", "High"),
@@ -363,11 +367,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Enviar (Enter)", "Send (Enter)"),
     ("Conecte a Twitch em Destinos para enviar mensagens.", "Connect Twitch in Destinations to send messages."),
     // Modais
-    ("Encerrar PrismCast Studio?", "Quit PrismCast Studio?"),
-    ("TRANSMISSÃO / GRAVAÇÃO ATIVA", "STREAM / RECORDING ACTIVE"),
-    ("Você está transmitindo ou gravando no momento. Deseja realmente encerrar o estúdio?", "You are streaming or recording right now. Do you really want to quit the studio?"),
     ("Continuar no ar", "Stay live"),
-    ("Encerrar agora", "Quit now"),
     // Assistente de primeiro uso
     ("Boas-vindas ao PrismCast", "Welcome to PrismCast"),
     ("Três passos e você está pronto para entrar ao vivo.", "Three steps and you're ready to go live."),
@@ -505,7 +505,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Mostrar ajustes", "Show settings"),
     ("Desfoque real na GPU", "Real GPU blur"),
     // Vídeo (Ajustes → VÍDEO)
-    ("Resolução e FPS da saída ficam na aba Vídeo.", "Output resolution and FPS are in the Video tab."),
     ("Este PC não tem esse encoder para esse codec", "This PC lacks this encoder for this codec"),
     ("Escolha outro codec ou encoder; assim a gravação e a transmissão falham.", "Pick another codec or encoder; as is, recording and streaming fail."),
     ("Aplicado na próxima transmissão/gravação. A resolução base fica travada enquanto estiver no ar.", "Applied on the next stream/recording. The base resolution stays locked while live."),
@@ -709,7 +708,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Monitoramento", "Monitoring"),
     ("Faixas 1–6", "Tracks 1–6"),
     ("Mistura L e R em mono antes do balanço", "Mixes L and R to mono before the balance"),
-    ("Duplo clique centraliza o balanço", "Double-click to center the balance"),
     ("E", "L"),
     ("C", "C"),
     ("D", "R"),
@@ -771,7 +769,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Controle de taxa", "Rate control"),
     ("Copiar", "Copy"),
     ("Degrau", "Step"),
-    ("Deixe o PrismCast sugerir bitrate, resolução e encoder para sua conexão e seu computador.", "Let PrismCast suggest bitrate, resolution and encoder for your connection and computer."),
     ("Desempenho", "Performance"),
     ("Dispensar", "Dismiss"),
     ("Entendo o aviso e quero testar mesmo assim", "I understand the warning and want to test anyway"),
@@ -864,13 +861,11 @@ pub const EN: &[(&str, &str)] = &[
     ("Revise os itens marcados no Estúdio.", "Review the items flagged in the Studio."),
     ("Sugestão: exporte ou faça backup das suas cenas antes de continuar.", "Tip: export or back up your scenes before continuing."),
     ("Só o perfil de saída será alterado. Cenas e áudio atuais são mantidos.", "Only the output profile will change. Current scenes and audio are kept."),
-    ("Traga cenas, fontes, filtros, canais de áudio e o perfil de saída do OBS Studio em um passo. Nada muda até a confirmação final.", "Bring over scenes, sources, filters, audio channels and the output profile from OBS Studio in one step. Nothing changes until the final confirmation."),
     ("Transições", "Transitions"),
     ("Ver prévia", "Preview"),
     ("avisos — itens que pedem ajuste manual", "warnings — items that need manual adjustment"),
     ("coleções", "collections"),
     ("perfis", "profiles"),
-    ("FILTROS DE PLUGIN", "PLUGIN FILTERS"),
     ("Nenhum plugin com filtros de áudio ativo.", "No active plugin with audio filters."),
     ("Filtro indisponível (plugin desativado ou removido)", "Filter unavailable (plugin disabled or removed)"),
     ("Parâmetros", "Parameters"),
@@ -966,17 +961,16 @@ pub const EN: &[(&str, &str)] = &[
     ("Ciano", "Cyan"),
     ("Grafite", "Graphite"),
     ("MP4 abre em qualquer player e celular.", "MP4 opens in any player and phone."),
-    ("MKV sobrevive a falhas: se o app ou o sistema cair no meio da gravação, o vídeo continua válido.", "MKV survives crashes: if the app or the system goes down mid-recording, the video stays valid."),
+    ("Continua válido se o app ou o PC cair no meio", "Stays valid if the app or PC crashes midway"),
     ("MOV funciona bem no macOS e em editores de vídeo.", "MOV works well on macOS and in video editors."),
     ("WebM é o arquivo bruto do gravador, sem conversão.", "WebM is the recorder's raw file, with no conversion."),
-    ("H.264 funciona em todas as plataformas e em qualquer destino.", "H.264 works on all platforms and with any destination."),
-    ("HEVC comprime melhor, mas só funciona se o encoder e o destino aceitarem (nem todo serviço aceita).", "HEVC compresses better, but only works if the encoder and the destination support it (not every service does)."),
-    ("AV1 é o mais eficiente, mas exige encoder recente e poucas plataformas o aceitam ao vivo.", "AV1 is the most efficient, but needs a recent encoder and few platforms accept it live."),
-    ("Bitrate fixo. É o mais previsível para transmissão ao vivo.", "Fixed bitrate. The most predictable for live streaming."),
-    ("O bitrate oscila conforme a cena, até o pico. Pode dar mais qualidade, mas varia.", "The bitrate varies with the scene, up to the peak. Can give more quality, but fluctuates."),
-    ("Qualidade fixa, tamanho do arquivo varia. Ideal para gravar; ao vivo pode causar picos de banda.", "Fixed quality, file size varies. Ideal for recording; live it can cause bandwidth spikes."),
+    ("Funciona em todas as plataformas", "Works on every platform"),
+    ("Comprime melhor, mas nem todo serviço aceita", "Compresses better, but not every service accepts it"),
+    ("O mais eficiente; poucas plataformas aceitam ao vivo", "The most efficient; few platforms accept it live"),
+    ("Bitrate fixo: o mais previsível ao vivo", "Fixed bitrate: the most predictable live"),
+    ("O bitrate acompanha a cena, até o pico", "Bitrate follows the scene, up to the peak"),
+    ("Qualidade fixa; bom para gravar, instável ao vivo", "Fixed quality; good to record, unstable live"),
     ("Encoder de vídeo", "Video encoder"),
-    ("Automático escolhe o melhor encoder deste PC. Troque só se souber que o encoder existe aqui.", "Automatic picks the best encoder on this PC. Change it only if you know the encoder exists here."),
     ("Codec de vídeo", "Video codec"),
     ("Avançado", "Advanced"),
     ("Bitrate de vídeo", "Video bitrate"),
@@ -986,26 +980,21 @@ pub const EN: &[(&str, &str)] = &[
     ("Menor = melhor qualidade e arquivo maior. 18–23 é ótimo.", "Lower = better quality and larger file. 18–23 is great."),
     ("Intervalo de keyframe", "Keyframe interval"),
     ("A maioria das plataformas pede 2 s.", "Most platforms ask for 2 s."),
-    ("Qualidade gasta mais CPU/GPU para uma imagem melhor. Desempenho é mais leve.", "Quality uses more CPU/GPU for a better picture. Performance is lighter."),
-    ("High é o padrão atual. Baseline só se algum aparelho antigo exigir.", "High is the current default. Baseline only if an older device requires it."),
+    ("Qualidade usa mais CPU/GPU; Desempenho é mais leve", "Quality uses more CPU/GPU; Performance is lighter"),
+    ("Baseline só se algum aparelho antigo exigir", "Baseline only if an old device needs it"),
     ("Quadros B", "B-frames"),
-    ("Mais quadros B comprimem melhor, mas aumentam o atraso. 0 = menor atraso.", "More B-frames compress better but increase latency. 0 = lowest latency."),
+    ("Mais quadros comprimem melhor e somam atraso", "More frames compress better and add delay"),
     ("Bitrate do áudio", "Audio bitrate"),
-    ("160 kbps é bom para voz e música. Use 256 ou 320 para música com mais detalhe.", "160 kbps is good for voice and music. Use 256 or 320 for music with more detail."),
+    ("160 basta para voz; use 256 ou 320 para música", "160 is enough for voice; use 256 or 320 for music"),
     ("SAÍDA DE TRANSMISSÃO", "STREAM OUTPUT"),
     ("Bitrate máximo", "Maximum bitrate"),
-    ("Teto de bitrate enviado à plataforma. Para 1080p, 4000–6000 kbps costuma bastar.", "Bitrate ceiling sent to the platform. For 1080p, 4000–6000 kbps is usually enough."),
-    ("Prévia remota", "Remote preview"),
     ("Codec da prévia (WebRTC)", "Preview codec (WebRTC)"),
-    ("Só afeta a prévia enviada a outros aparelhos. A transmissão usa o encoder acima.", "Only affects the preview sent to other devices. The stream uses the encoder above."),
     ("Pasta da gravação", "Recording folder"),
     ("Abrir pasta", "Open folder"),
     ("Formato do arquivo", "File format"),
     ("Usar o mesmo encoder da transmissão", "Use the same encoder as the stream"),
-    ("A gravação usa as mesmas configurações de encoder da transmissão.", "The recording uses the same encoder settings as the stream."),
     ("REPLAY INSTANTÂNEO", "INSTANT REPLAY"),
     ("Duração do buffer de replay", "Replay buffer length"),
-    ("A tecla de replay salva os últimos segundos indicados acima, mesmo depois do momento.", "The replay key saves the last seconds set above, even after the moment has passed."),
     ("não encontrado neste PC", "not found on this PC"),
     ("Automático (recomendado)", "Automatic (recommended)"),
     ("ÁUDIO", "AUDIO"),
@@ -1190,7 +1179,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Reduzir movimento", "Reduce motion"),
     ("Para a linha de luz e os pulsos; as transições ficam instantâneas", "Stops the light line and pulses; transitions become instant"),
     ("FPS, render, perdidos e encoder na parte inferior", "FPS, render, dropped and encoder at the bottom"),
-    ("Desfoque verdadeiro em camadas flutuantes; desligue em GPUs fracas", "True blur on floating layers; turn off on weak GPUs"),
+    ("Desfoque verdadeiro nos painéis de vidro; desligue em GPUs fracas", "True blur on glass panels; turn off on weak GPUs"),
     ("Idioma da interface; vale na hora", "Interface language; applies immediately"),
     ("Frames enviados:", "Frames sent:"),
     ("Controle externo (obs-websocket v5 / Stream Deck)", "External control (obs-websocket v5 / Stream Deck)"),
@@ -1262,6 +1251,70 @@ pub const EN: &[(&str, &str)] = &[
     ("O chat está em outra janela", "The chat is in another window"),
     ("Trazer de volta", "Bring back"),
     ("Chat · PrismCast", "Chat · PrismCast"),
+    ("Você está ao vivo e gravando. Fechar encerra a transmissão e finaliza o arquivo da gravação.", "You are live and recording. Closing ends the stream and finalizes the recording file."),
+    ("Há uma gravação em andamento. Fechar para a gravação e finaliza o arquivo.", "A recording is in progress. Closing stops it and finalizes the file."),
+    ("Você está ao vivo. Fechar encerra a transmissão em todos os destinos.", "You are live. Closing ends the stream on every destination."),
+    ("Fechar o PrismCast?", "Close PrismCast?"),
+    ("Fechar agora", "Close now"),
+    ("Automático escolhe o melhor encoder deste PC", "Automatic picks the best encoder on this PC"),
+    ("Controle de taxa, preset, latência e opções do encoder", "Rate control, preset, latency and encoder options"),
+    ("0 = automático (duas vezes o bitrate de pico)", "0 = automatic (twice the peak bitrate)"),
+    ("Menor evita picos de rede; maior ajuda cenas difíceis", "Smaller avoids network spikes; larger helps hard scenes"),
+    ("Tamanho do buffer", "Buffer size"),
+    ("sem efeito neste encoder", "no effect on this encoder"),
+    ("Ajuste (tune)", "Tune"),
+    ("Prioriza qualidade, baixa latência ou um tipo de conteúdo", "Favors quality, low latency or a type of content"),
+    ("Passagens por quadro", "Passes per frame"),
+    ("Duas passagens distribuem melhor o bitrate e usam mais GPU", "Two passes spread the bitrate better and use more GPU"),
+    ("Análise antecipada (look-ahead)", "Look-ahead"),
+    ("Olha os próximos quadros para distribuir o bitrate; soma atraso", "Looks at upcoming frames to spread the bitrate; adds delay"),
+    ("Ajuste psicovisual", "Psycho-visual tuning"),
+    ("Gasta mais bits onde o olho percebe: rostos, céu, áreas lisas", "Spends more bits where the eye notices: faces, sky, flat areas"),
+    ("Opções personalizadas", "Custom options"),
+    ("Parâmetros extras do encoder, no formato chave=valor chave=valor", "Extra encoder parameters, as key=value key=value"),
+    ("ex.: rc-lookahead=20", "e.g. rc-lookahead=20"),
+    ("Este encoder não aceita, então serão ignoradas:", "This encoder does not accept these, so they are ignored:"),
+    ("Para 1080p, 4000–6000 kbps costuma bastar", "For 1080p, 4000–6000 kbps is usually enough"),
+    ("Gravar ao transmitir", "Record while streaming"),
+    ("A gravação começa junto com a transmissão", "Recording starts together with the stream"),
+    ("Continuar gravando depois", "Keep recording afterwards"),
+    ("Encerrar a transmissão não para a gravação", "Ending the stream does not stop the recording"),
+    ("Só para a prévia enviada a outros aparelhos", "Only for the preview sent to other devices"),
+    ("Abrir", "Open"),
+    ("Por tempo ou tamanho; 0 desliga", "By time or size; 0 turns it off"),
+    ("Desligue para gravar com outra qualidade ou codec", "Turn off to record with another quality or codec"),
+    ("A tecla de replay salva os últimos segundos do programa", "The replay key saves the last seconds of the program"),
+    ("Roteamento e filtros · vale na hora", "Routing and filters · applies immediately"),
+    ("Filtros de plugin", "Plugin filters"),
+    ("Roteamento e ganho", "Routing and gain"),
+    ("Executável", "Executable"),
+    ("Ouvir este canal no seu fone", "Hear this channel in your headphones"),
+    ("Faixas de áudio", "Audio tracks"),
+    ("Em quais faixas este canal entra", "Which tracks this channel goes to"),
+    ("Dinâmica", "Dynamics"),
+    ("Corta o ruído de fundo no silêncio", "Cuts background noise in silence"),
+    ("Aproxima sons altos e baixos", "Evens out loud and quiet sounds"),
+    ("Segura picos para o canal não estourar", "Holds peaks so the channel does not clip"),
+    ("Equalizador", "Equalizer"),
+    ("Equalizador de 3 bandas", "3-band equalizer"),
+    ("Realça ou corta graves, médios e agudos", "Boosts or cuts lows, mids and highs"),
+    ("Prioridade do processo", "Process priority"),
+    ("Suba se a live engasgar com um jogo pesado aberto", "Raise it if the stream stutters with a heavy game open"),
+    ("Alta qualidade", "High quality"),
+    ("Baixa latência", "Low latency"),
+    ("Latência mínima", "Ultra-low latency"),
+    ("Filme e câmera", "Film and camera"),
+    ("Animação e jogos", "Animation and games"),
+    ("Uma", "One"),
+    ("Duas, a primeira em 1/4 da resolução", "Two, first at 1/4 resolution"),
+    ("Duas, em resolução cheia", "Two, at full resolution"),
+    ("Acima do normal", "Above normal"),
+    ("Alta", "High"),
+    ("Sugere bitrate, resolução e encoder para este PC", "Suggests bitrate, resolution and encoder for this PC"),
+    ("Iniciar", "Start"),
+    ("Traz cenas, fontes, filtros, áudio e perfil de saída", "Brings scenes, sources, filters, audio and output profile"),
+    ("O que aconteceu nesta sessão, para achar problemas", "What happened in this session, to find problems"),
+    ("Envia o que está no ar para outros PCs da rede", "Sends what is live to other PCs on the network"),
 ];
 
 #[cfg(test)]

@@ -297,8 +297,11 @@ impl PrismCastNativeApp {
                 ),
             );
 
+            // `PRISMCAST_FORCE_REAL_BLUR=1` instala o provedor também em adaptador de software:
+            // só para capturas, que assim passam pelo mesmo caminho de uma placa de vídeo real.
+            let force_real_blur = std::env::var("PRISMCAST_FORCE_REAL_BLUR").as_deref() == Ok("1");
             let allow_real_blur = std::env::var("PRISMCAST_NO_REAL_BLUR").as_deref() != Ok("1")
-                && adapter_info.device_type != wgpu::DeviceType::Cpu
+                && (force_real_blur || adapter_info.device_type != wgpu::DeviceType::Cpu)
                 && adapter_info.backend != wgpu::Backend::Gl;
 
             let blur_flag = wgpu_blur_failed.clone();
@@ -716,6 +719,18 @@ impl PrismCastNativeApp {
             )));
             self.applied_appearance = Some(self.settings.ui_appearance.clone());
         }
+    }
+
+    /// De quanto em quanto tempo a janela se redesenha sem nada pedir antes (mouse, teclado,
+    /// animações e avisos do motor redesenham na hora). A GPU e a CPU poupadas aqui ficam para o
+    /// encoder e para o jogo.
+    fn idle_repaint_interval(&self, ctx: &Context) -> Duration {
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        repaint_interval(
+            minimized,
+            self.active_tab == NavTab::Studio,
+            !self.projectors.is_empty(),
+        )
     }
 
     /// Ajusta a janela inicial a ~90% do monitor (limitado a 1600×1000) e a centraliza.
@@ -1515,7 +1530,8 @@ impl PrismCastNativeApp {
     }
 
     /// Depuração de capturas (`PRISMCAST_DEBUG_OPEN`): abre um popup logo no primeiro quadro.
-    /// Valores: `palette`, `addsource[:categoria]`, `preflight`, `endconfirm`, `toast`.
+    /// Valores: `palette`, `addsource[:categoria]`, `preflight`, `endconfirm`, `quitconfirm`,
+    /// `filters` (filtros do 1º canal), `advaudio`, `settings:<n>[:advanced]` (categoria de Ajustes), `toast`.
     fn apply_debug_open(&mut self) {
         let Ok(spec) = std::env::var("PRISMCAST_DEBUG_OPEN") else {
             return;
@@ -1539,6 +1555,20 @@ impl PrismCastNativeApp {
                 }
             }
             "toast" => self.notify(tr("Gravação salva."), false),
+            "quitconfirm" => self.confirm_quit_open = true,
+            "filters" => {
+                self.filter_channel_id = self
+                    .settings
+                    .audio_mixer
+                    .channels
+                    .first()
+                    .map(|c| c.id.clone());
+            }
+            "advaudio" => self.audio_advanced_open = true,
+            "stats" => self.stats_open = true,
+            "logs" => self.log_viewer.open = true,
+            "autoconfig" => self.autoconfig_ui.open_wizard(),
+            "obsimport" => self.obs_import_open = true,
             "chatwindow" => self.chat_detached = true,
             "emptyscene" => {
                 // Só em memória: esvazia a cena em edição para ver o estado vazio do palco.
@@ -2803,6 +2833,15 @@ impl eframe::App for PrismCastNativeApp {
         }
         match std::env::var("PRISMCAST_DEBUG_OPEN").as_deref() {
             Ok("endconfirm") if self.debug_open_applied => self.debug_force_live(false),
+            Ok(spec) if spec.starts_with("settings:") => {
+                let mut parts = spec["settings:".len()..].split(':');
+                if let Some(n) = parts.next().and_then(|n| n.parse().ok()) {
+                    panels::open_settings_index(&ctx, n);
+                }
+                if parts.next() == Some("advanced") {
+                    panels::settings_output::open_advanced(&ctx);
+                }
+            }
             Ok("banners") if self.debug_open_applied => self.debug_force_live(true),
             _ => {}
         }
@@ -2891,9 +2930,22 @@ impl eframe::App for PrismCastNativeApp {
             self.perform_friendly_action(action);
         }
 
-        // Mantém 60fps fluídos no palco e medidores VU vivos
-        ctx.request_repaint_after(Duration::from_millis(16));
+        ctx.request_repaint_after(self.idle_repaint_interval(&ctx));
     }
+}
+
+/// Ver [`PrismCastNativeApp::idle_repaint_interval`]. Projetores são desenhados junto com a janela
+/// principal, então mantêm o ritmo cheio mesmo com ela minimizada.
+fn repaint_interval(minimized: bool, studio: bool, projectors: bool) -> Duration {
+    Duration::from_millis(match (projectors, minimized, studio) {
+        (true, _, _) => 16,
+        // Os eventos do motor continuam sendo lidos, sem encher a fila.
+        (false, true, _) => 100,
+        // Palco e medidores a 60 quadros por segundo.
+        (false, false, true) => 16,
+        // Telas de formulário: só relógio e indicadores de estado mudam sozinhos.
+        (false, false, false) => 50,
+    })
 }
 
 /// Intervalo da consulta de segurança de status (o caminho normal é por eventos).
@@ -3398,6 +3450,17 @@ pub fn ensure_window_audio_channel(settings: &mut AppSettings, item_name: &str) 
 #[cfg(test)]
 mod startup_tests {
     use super::*;
+
+    #[test]
+    fn hidden_window_repaints_less_but_projectors_keep_full_rate() {
+        let ms = |minimized, studio, projectors| {
+            repaint_interval(minimized, studio, projectors).as_millis()
+        };
+        assert_eq!(ms(false, true, false), 16);
+        assert!(ms(false, false, false) > 16);
+        assert!(ms(true, true, false) >= 100);
+        assert_eq!(ms(true, true, true), 16);
+    }
 
     #[test]
     fn initial_window_size_fits_monitor() {

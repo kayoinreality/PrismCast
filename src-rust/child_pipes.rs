@@ -37,6 +37,13 @@ impl PipeWriter {
     }
 }
 
+/// Buffer do stdin do filho. Um quadro 1080p BGRA tem ~8 MiB: com os 64 KiB de fábrica cada
+/// quadro custava ~130 trocas de contexto; com 1 MiB, cerca de 8.
+#[cfg(any(windows, target_os = "linux"))]
+const STDIN_BUFFER: u32 = 1024 * 1024;
+#[cfg(windows)]
+const READ_BUFFER: u32 = 256 * 1024;
+
 fn closed() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "pipe fechado")
 }
@@ -89,6 +96,16 @@ mod imp {
     use super::*;
     use std::process::Stdio;
 
+    /// Aumenta o buffer do pipe. Se o sistema recusar (limite do usuário), fica o de fábrica.
+    #[cfg(target_os = "linux")]
+    fn widen(pipe: &tokio::process::ChildStdin) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: o descritor é válido enquanto `pipe` existir, e F_SETPIPE_SZ só muda o buffer.
+        unsafe {
+            libc::fcntl(pipe.as_raw_fd(), libc::F_SETPIPE_SZ, STDIN_BUFFER as i32);
+        }
+    }
+
     pub async fn spawn(cmd: &mut Command, want: Pipes) -> io::Result<(Child, ChildPipes)> {
         if want.stdin {
             cmd.stdin(Stdio::piped());
@@ -100,6 +117,10 @@ mod imp {
             cmd.stderr(Stdio::piped());
         }
         let mut child = cmd.spawn()?;
+        #[cfg(target_os = "linux")]
+        if let Some(stdin) = &child.stdin {
+            widen(stdin);
+        }
         let pipes = ChildPipes {
             stdin: child
                 .stdin
@@ -141,6 +162,8 @@ mod imp {
             .pipe_mode(PipeMode::Byte)
             .access_inbound(parent_reads)
             .access_outbound(!parent_reads)
+            .in_buffer_size(READ_BUFFER)
+            .out_buffer_size(STDIN_BUFFER)
             .create(&name)?;
         // O filho usa a ponta cliente como um arquivo comum (síncrono): é o que ele espera.
         let client = OpenOptions::new()

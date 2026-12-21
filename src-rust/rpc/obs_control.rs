@@ -576,46 +576,20 @@ impl ObsControlHost for AppEngine {
                     return Err(ObsRequestError::output_running("Stream is already active"));
                 }
             }
-            let settings = self.store.snapshot();
-            let dests_with_keys: Vec<(Destination, Option<String>)> = settings
-                .destinations
-                .into_iter()
-                .map(|d| {
-                    let key = self.store.destination_stream_key(&d.id);
-                    (d, key)
-                })
-                .collect();
-            let res = self
-                .multistream
-                .lock()
+            let video = self.store.snapshot().video.clone();
+            self.start_streaming(video)
                 .await
-                .start_destinations(
-                    &dests_with_keys,
-                    settings.video.clone(),
-                    settings.ffmpeg_path,
-                )
-                .await;
-            match res {
-                Ok(status) => {
-                    self.emit_serializable("multistream:status", &status);
-                    Ok(())
-                }
-                Err(err) => Err(ObsRequestError::action_failed(err)),
-            }
+                .map(|_| ())
+                .map_err(|(_, err)| ObsRequestError::action_failed(err))
         })
     }
 
     fn stop_stream(&self) -> ObsFuture<'_, ObsResult<()>> {
         Box::pin(async move {
-            let status = {
-                let mut ms = self.multistream.lock().await;
-                if !ms.engine_status().active {
-                    return Err(ObsRequestError::output_not_running("Stream is not active"));
-                }
-                let _ = ms.stop_async().await;
-                ms.engine_status()
-            };
-            self.emit_serializable("multistream:status", &status);
+            if !self.multistream.lock().await.engine_status().active {
+                return Err(ObsRequestError::output_not_running("Stream is not active"));
+            }
+            self.stop_streaming().await;
             Ok(())
         })
     }
@@ -654,80 +628,21 @@ impl ObsControlHost for AppEngine {
                     "Recording is already active",
                 ));
             }
-            let cfg = self
-                .native_recording_config()
+            self.start_recording()
                 .await
-                .map_err(ObsRequestError::action_failed)?;
-            let res = self.native_recorder.lock().await.start(cfg).await;
-            match res {
-                Ok(_) => {
-                    self.reconcile_audio_feeds().await;
-                    let status = self.recorder_status_snapshot().await;
-                    self.emit_serializable("recorder:status", &status);
-                    Ok(())
-                }
-                Err(err) => {
-                    self.emit_serializable(
-                        "recorder:notice",
-                        &RecorderNotice {
-                            message: err.clone(),
-                            is_error: true,
-                            path: String::new(),
-                        },
-                    );
-                    Err(ObsRequestError::action_failed(err))
-                }
-            }
+                .map(|_| ())
+                .map_err(ObsRequestError::action_failed)
         })
     }
 
     fn stop_record(&self) -> ObsFuture<'_, ObsResult<Option<String>>> {
         Box::pin(async move {
-            // O lock é solto antes de esperar o FFmpeg finalizar (até 15 s).
-            let session = self.native_recorder.lock().await.take_session();
-            let Some(session) = session else {
-                return Err(ObsRequestError::output_not_running(
+            match self.stop_recording().await {
+                Some(Ok(path)) => Ok(Some(path.to_string_lossy().into_owned())),
+                Some(Err(message)) => Err(ObsRequestError::action_failed(message)),
+                None => Err(ObsRequestError::output_not_running(
                     "Recording is not active",
-                ));
-            };
-            let path = session.path().to_path_buf();
-            let status = self.recorder_status_snapshot().await;
-            self.emit_serializable("recorder:status", &status);
-            match session.finish().await {
-                Ok(files) => {
-                    let final_path = files.last().cloned().unwrap_or_else(|| path.clone());
-                    let name = final_path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let message = if files.len() > 1 {
-                        format!("Gravação salva em {name} ({} arquivos)", files.len())
-                    } else {
-                        format!("Gravação salva em {name}")
-                    };
-                    self.emit_serializable(
-                        "recorder:notice",
-                        &RecorderNotice {
-                            message,
-                            is_error: false,
-                            path: final_path.to_string_lossy().into_owned(),
-                        },
-                    );
-                    let status = self.recorder_status_snapshot().await;
-                    self.emit_serializable("recorder:status", &status);
-                    Ok(Some(final_path.to_string_lossy().into_owned()))
-                }
-                Err(message) => {
-                    self.emit_serializable(
-                        "recorder:notice",
-                        &RecorderNotice {
-                            message: message.clone(),
-                            is_error: true,
-                            path: path.to_string_lossy().into_owned(),
-                        },
-                    );
-                    Err(ObsRequestError::action_failed(message))
-                }
+                )),
             }
         })
     }

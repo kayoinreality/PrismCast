@@ -118,14 +118,6 @@ pub(crate) fn request_sources(app: &PrismCastNativeApp) {
     });
 }
 
-fn field_label(ui: &mut Ui, color: egui::Color32, text: &str) {
-    ui.label(RichText::new(text).size(12.5).semibold().color(color));
-}
-
-fn hint(ui: &mut Ui, color: egui::Color32, text: &str) {
-    ui.label(RichText::new(text).size(11.5).color(color));
-}
-
 /// Persiste um trecho de `ndi` (patch camelCase). O motor reaplica as saídas se algo mudou.
 fn persist_ndi(app: &PrismCastNativeApp, patch: Value) {
     app.persist_settings(json!({ "ndi": patch }));
@@ -133,153 +125,166 @@ fn persist_ndi(app: &PrismCastNativeApp, patch: Value) {
 
 pub(crate) fn show_ndi_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
     refresh_status(app);
-    let prism = ui.ctx().prism_theme();
-    let color = prism.palette.text_secondary;
     let st = snapshot();
     if st.found.is_none() || st.status_inflight || st.sources_inflight {
         ui.ctx().request_repaint_after(Duration::from_millis(200));
     }
 
-    theme::list_group(ui, Some(tr("NDI")), |_g, ui| {
-        ui.add_space(12.0);
-
-        // ---- Estado do NDI Runtime
-        match st.found {
-            None => hint(ui, color, tr("Verificando o NDI Runtime…")),
-            Some(true) => hint(
-                ui,
-                color,
-                &format!(
-                    "{}: {}",
-                    tr("NDI Runtime encontrado"),
-                    st.version.as_deref().unwrap_or("?")
-                ),
+    theme::list_group(ui, Some(tr("NDI")), |g, ui| {
+        let state = match st.found {
+            None => tr("Verificando o NDI Runtime…").to_string(),
+            Some(true) => format!(
+                "{}: {}",
+                tr("NDI Runtime encontrado"),
+                st.version.as_deref().unwrap_or("?")
             ),
-            Some(false) => {
-                hint(ui, color, tr(RUNTIME_NOT_FOUND));
-                ui.add_space(6.0);
-                if theme::button(
+            Some(false) => tr(RUNTIME_NOT_FOUND).to_string(),
+        };
+        g.row(ui, "NDI Runtime", Some(&state), |ui| {
+            if st.found == Some(false)
+                && theme::button(
                     ui,
                     tr("Baixar NDI Runtime"),
-                    BtnOpts::new(Btn::Secondary).icon(Icon::Globe),
+                    BtnOpts::new(Btn::Secondary).small().icon(Icon::Globe),
                 )
                 .clicked()
-                {
-                    let _ = open::that(INSTALL_URL);
-                }
+            {
+                let _ = open::that(INSTALL_URL);
             }
-        }
+        });
         if let Some(err) = st.outputs_error.as_deref() {
-            ui.add_space(4.0);
-            hint(ui, color, err);
+            g.block(ui, |ui| {
+                ui.add(
+                    egui::Label::new(theme::text(
+                        ui,
+                        err,
+                        12.0,
+                        FontWeight::Regular,
+                        theme::SPEC_YELLOW,
+                    ))
+                    .wrap(),
+                );
+            });
         }
-
-        ui.add_space(12.0);
 
         // ---- Saída do programa
         let mut prog_on = app.settings.ndi.program_output_enabled;
-        if ui
-            .add(GlassToggle::new(&mut prog_on).label(tr("Saída NDI do programa")))
-            .changed()
-        {
-            app.settings.ndi.program_output_enabled = prog_on;
-            persist_ndi(app, json!({ "programOutputEnabled": prog_on }));
-        }
+        g.row(
+            ui,
+            tr("Saída NDI do programa"),
+            Some(tr("Envia o que está no ar para outros PCs da rede")),
+            |ui| {
+                if theme::toggle(ui, &mut prog_on).changed() {
+                    app.settings.ndi.program_output_enabled = prog_on;
+                    persist_ndi(app, json!({ "programOutputEnabled": prog_on }));
+                }
+            },
+        );
         if prog_on {
-            field_label(ui, color, tr("Nome da saída"));
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut app.settings.ndi.program_output_name)
-                    .desired_width(f32::INFINITY),
-            );
-            if resp.lost_focus() {
-                let name = app.settings.ndi.program_output_name.clone();
+            let name = &mut app.settings.ndi.program_output_name;
+            if output_name_row(g, ui, "ndi_program_name", name) {
+                let name = name.clone();
                 persist_ndi(app, json!({ "programOutputName": name }));
             }
         }
 
-        ui.add_space(12.0);
-
         // ---- Saída da prévia
         let mut prev_on = app.settings.ndi.preview_output_enabled;
-        if ui
-            .add(GlassToggle::new(&mut prev_on).label(tr("Saída NDI da prévia")))
-            .changed()
-        {
-            app.settings.ndi.preview_output_enabled = prev_on;
-            persist_ndi(app, json!({ "previewOutputEnabled": prev_on }));
-        }
+        g.row(
+            ui,
+            tr("Saída NDI da prévia"),
+            Some(tr("A prévia só é enviada com o Modo Estúdio ligado.")),
+            |ui| {
+                if theme::toggle(ui, &mut prev_on).changed() {
+                    app.settings.ndi.preview_output_enabled = prev_on;
+                    persist_ndi(app, json!({ "previewOutputEnabled": prev_on }));
+                }
+            },
+        );
         if prev_on {
-            field_label(ui, color, tr("Nome da saída"));
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut app.settings.ndi.preview_output_name)
-                    .desired_width(f32::INFINITY),
-            );
-            if resp.lost_focus() {
-                let name = app.settings.ndi.preview_output_name.clone();
+            let name = &mut app.settings.ndi.preview_output_name;
+            if output_name_row(g, ui, "ndi_preview_name", name) {
+                let name = name.clone();
                 persist_ndi(app, json!({ "previewOutputName": name }));
             }
-            hint(
-                ui,
-                color,
-                tr("A prévia só é enviada com o Modo Estúdio ligado."),
-            );
         }
 
         if (prog_on || prev_on) && st.found == Some(true) {
-            ui.add_space(6.0);
-            hint(
+            let dropped = format!("{} / {}", st.program_dropped, st.preview_dropped);
+            g.row(
                 ui,
-                color,
-                &format!(
-                    "{}: {} / {}",
-                    tr("Quadros descartados (programa / prévia)"),
-                    st.program_dropped,
-                    st.preview_dropped
-                ),
+                tr("Quadros descartados (programa / prévia)"),
+                None,
+                |ui| {
+                    let fg = theme::pal(ui).fg_2;
+                    ui.label(theme::num_text(ui, dropped, 12.0, FontWeight::Medium, fg));
+                },
             );
         }
 
-        ui.add_space(12.0);
-
         // ---- Caminho manual do runtime
-        field_label(ui, color, tr("Caminho do NDI Runtime (opcional)"));
-        ui.horizontal(|ui| {
-            let resp = ui.add(
-                egui::TextEdit::singleline(
-                    app.settings
+        g.row(
+            ui,
+            tr("Caminho do NDI Runtime (opcional)"),
+            Some(tr(
+                "Vazio = procurar nos locais padrão da instalação do NDI.",
+            )),
+            |ui| {
+                // Da direita para a esquerda.
+                if theme::button(
+                    ui,
+                    tr("Escolher…"),
+                    BtnOpts::new(Btn::Secondary).small().icon(Icon::Folder),
+                )
+                .clicked()
+                {
+                    if let Some(file) = rfd::FileDialog::new().pick_file() {
+                        let p = file.to_string_lossy().to_string();
+                        app.settings.ndi.runtime_path = Some(p.clone());
+                        persist_ndi(app, json!({ "runtimePath": p }));
+                    }
+                }
+                let width = (ui.available_width() - 12.0).max(60.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(
+                        app.settings
+                            .ndi
+                            .runtime_path
+                            .get_or_insert_with(String::new),
+                    )
+                    .id_salt("ndi_runtime_path")
+                    .desired_width(width),
+                );
+                if resp.lost_focus() {
+                    let path = app
+                        .settings
                         .ndi
                         .runtime_path
-                        .get_or_insert_with(String::new),
-                )
-                .desired_width(ui.available_width() - 130.0),
-            );
-            if resp.lost_focus() {
-                let path = app
-                    .settings
-                    .ndi
-                    .runtime_path
-                    .clone()
-                    .filter(|p| !p.trim().is_empty());
-                persist_ndi(app, json!({ "runtimePath": path }));
-            }
-            if theme::button(
-                ui,
-                tr("Escolher…"),
-                BtnOpts::new(Btn::Secondary).icon(Icon::Folder),
-            )
-            .clicked()
-            {
-                if let Some(file) = rfd::FileDialog::new().pick_file() {
-                    let p = file.to_string_lossy().to_string();
-                    app.settings.ndi.runtime_path = Some(p.clone());
-                    persist_ndi(app, json!({ "runtimePath": p }));
+                        .clone()
+                        .filter(|p| !p.trim().is_empty());
+                    persist_ndi(app, json!({ "runtimePath": path }));
                 }
-            }
-        });
-        hint(
-            ui,
-            color,
-            tr("Vazio = procurar nos locais padrão da instalação do NDI."),
+            },
         );
     });
+}
+
+/// Nome com que uma saída aparece na rede. Devolve `true` ao terminar de digitar.
+fn output_name_row(
+    g: &mut theme::ListGroup,
+    ui: &mut Ui,
+    salt: &'static str,
+    name: &mut String,
+) -> bool {
+    let mut done = false;
+    g.row(ui, tr("Nome da saída"), None, |ui| {
+        done = ui
+            .add(
+                egui::TextEdit::singleline(name)
+                    .id_salt(salt)
+                    .desired_width(228.0),
+            )
+            .lost_focus();
+    });
+    done
 }

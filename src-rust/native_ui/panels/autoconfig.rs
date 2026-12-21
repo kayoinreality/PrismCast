@@ -187,15 +187,14 @@ pub(crate) fn show_autoconfig_wizard(app: &mut PrismCastNativeApp, ctx: &Context
     let mut action = WizardAction::None;
 
     theme::glass_modal_scrim(ctx, "autoconfig");
-    egui::Window::new(tr("Assistente de configuração"))
+    egui::Window::new(theme::window_title(ctx, tr("Assistente de configuração")))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .fixed_size(Vec2::new(620.0, 0.0))
-        .frame(theme::glass_modal_frame())
+        .frame(theme::glass_modal_frame(ctx))
         .show(ctx, |ui| {
-            theme::glass_window_bg(ui);
             let step = app.autoconfig_ui.step;
             muted(
                 ui,
@@ -718,45 +717,41 @@ fn footer(
     });
 }
 
-/// Cartão de ferramentas para a tela de Ajustes: abre o assistente e o visualizador de logs.
-pub(crate) fn show_settings_tools_card(app: &mut PrismCastNativeApp, ui: &mut Ui) {
-    let prism = ui.ctx().prism_theme();
-    Frame::NONE
-        .fill(prism.palette.text_primary.gamma_multiply(0.04))
-        .corner_radius(10.0)
-        .inner_margin(Margin::same(14))
-        .show(ui, |ui| {
-            ui.label(theme::text(
-                ui,
-                tr("Configuração e diagnóstico"),
-                14.0,
-                FontWeight::Semibold,
-                prism.palette.text_primary,
-            ));
-            muted(
-                ui,
-                tr("Deixe o PrismCast sugerir bitrate, resolução e encoder para sua conexão e seu computador."),
-            );
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if theme::button(
-                    ui,
-                    tr("Assistente de configuração"),
-                    BtnOpts::new(Btn::Accent).height(32.0),
-                )
-                .clicked()
+/// Ferramentas da tela de Ajustes: assistente, importação do OBS e visualizador de logs.
+pub(crate) fn show_settings_tools(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    theme::list_group(ui, Some(tr("Configuração e diagnóstico")), |g, ui| {
+        g.row(
+            ui,
+            tr("Assistente de configuração"),
+            Some(tr("Sugere bitrate, resolução e encoder para este PC")),
+            |ui| {
+                if theme::button(ui, tr("Iniciar"), BtnOpts::new(Btn::Secondary).small()).clicked()
                 {
                     app.autoconfig_ui.open_wizard();
                 }
-                if theme::button(
-                    ui,
-                    tr("Logs e relatórios"),
-                    BtnOpts::new(Btn::Secondary).height(32.0),
-                )
-                .clicked()
+            },
+        );
+        g.row(
+            ui,
+            tr("Migrar do OBS"),
+            Some(tr("Traz cenas, fontes, filtros, áudio e perfil de saída")),
+            |ui| {
+                if theme::button(ui, tr("Importar…"), BtnOpts::new(Btn::Secondary).small())
+                    .clicked()
                 {
+                    app.obs_import_open = true;
+                }
+            },
+        );
+        g.row(
+            ui,
+            tr("Logs e relatórios"),
+            Some(tr("O que aconteceu nesta sessão, para achar problemas")),
+            |ui| {
+                if theme::button(ui, tr("Abrir"), BtnOpts::new(Btn::Secondary).small()).clicked() {
                     app.log_viewer.open = true;
                 }
-            });
-        });
+            },
+        );
+    });
 }
