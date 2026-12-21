@@ -28,7 +28,7 @@ mod settings_audio;
 pub(crate) mod settings_hotkeys;
 mod settings_ndi;
 mod settings_network;
-mod settings_output;
+pub(crate) mod settings_output;
 pub(crate) mod settings_plugins;
 mod settings_scripts;
 mod settings_video;
@@ -46,13 +46,14 @@ pub(crate) use inspector::show_chat_window;
 #[allow(unused_imports)]
 use inspector::*;
 pub(crate) use log_viewer::{show_log_viewer, LogViewerState};
-pub(crate) use obs_import::{show_obs_import_card, show_obs_import_window, ObsImportState};
+pub(crate) use obs_import::{show_obs_import_window, ObsImportState};
 pub(crate) use onboarding::show_onboarding;
 pub(crate) use preflight::{show_preflight, PreflightState};
 pub(crate) use profiles_menu::show_profile_windows;
 pub(crate) use projectors::show_projectors;
 pub(crate) use screens::{
-    show_destinations_screen, show_lan_screen, show_settings_screen, show_widgets_screen,
+    open_settings_index, show_destinations_screen, show_lan_screen, show_settings_screen,
+    show_widgets_screen,
 };
 pub(crate) use studio::show_studio_workspace;
 

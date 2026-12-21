@@ -801,15 +801,6 @@ pub(crate) fn show_end_live_confirm(app: &mut PrismCastNativeApp, ctx: &Context)
         app.end_live_confirm_open = false;
         return;
     }
-    let p = theme::palette(ctx);
-    let screen = ctx.content_rect();
-    let fade =
-        crate::native_ui::motion::fade_scale_in(ctx, egui::Id::NULL.with("end_live_fade"), true);
-    let scrim_clicked = theme::glass_modal_scrim(ctx, "end_live");
-    let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    let mut cancel = esc || scrim_clicked;
-    let mut stop = false;
-
     let elapsed = live_uptime(app).unwrap_or(0);
     let n = app.multistream.destinations.len();
     let recording = app.recorder.recording;
@@ -827,150 +818,48 @@ pub(crate) fn show_end_live_confirm(app: &mut PrismCastNativeApp, ctx: &Context)
         .replace("{t}", &theme::format_hms(elapsed))
         .replace("{n}", &n.to_string());
 
-    egui::Area::new(egui::Id::NULL.with("end_live_confirm"))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .order(egui::Order::Foreground)
-        .show(ctx, |ui| {
-            ui.set_opacity(fade);
-            ui.set_width(420.0_f32.min(screen.width() * 0.92));
-            theme::glass_frame_show(ui, theme::GlassKind::Modal, Margin::same(22), |ui| {
-                ui.set_width(420.0_f32.min(screen.width() * 0.92) - 44.0);
-                ui.label(theme::text(
-                    ui,
-                    tr("Encerrar a transmissão?"),
-                    16.0,
-                    egui_prismglass::FontWeight::Semibold,
-                    p.fg,
-                ));
-                ui.add_space(8.0);
-                ui.label(theme::text(
-                    ui,
-                    &body,
-                    13.0,
-                    egui_prismglass::FontWeight::Regular,
-                    p.fg_2,
-                ));
-                ui.add_space(18.0);
-                // Largura exata do conteúdo do cartão: num `Area`, um layout da direita para a
-                // esquerda ancorava no retângulo máximo da área e o "Encerrar" saía do cartão.
-                let inner_w = 420.0_f32.min(screen.width() * 0.92) - 44.0;
-                ui.allocate_ui_with_layout(
-                    Vec2::new(inner_w, 30.0),
-                    Layout::right_to_left(Align::Center),
-                    |ui| {
-                        if theme::button(ui, tr("Encerrar"), BtnOpts::new(Btn::Danger).small())
-                            .clicked()
-                        {
-                            stop = true;
-                        }
-                        if theme::button(
-                            ui,
-                            tr("Continuar ao vivo"),
-                            BtnOpts::new(Btn::Secondary).small(),
-                        )
-                        .clicked()
-                        {
-                            cancel = true;
-                        }
-                    },
-                );
-            });
-        });
-
-    if stop {
-        app.end_live_confirm_open = false;
-        app.toggle_live();
-    } else if cancel {
-        app.end_live_confirm_open = false;
+    match theme::confirm_dialog(
+        ctx,
+        "end_live",
+        tr("Encerrar a transmissão?"),
+        &body,
+        tr("Continuar ao vivo"),
+        tr("Encerrar"),
+        Btn::Danger,
+    ) {
+        Some(true) => {
+            app.end_live_confirm_open = false;
+            app.toggle_live();
+        }
+        Some(false) => app.end_live_confirm_open = false,
+        None => {}
     }
 }
 
+/// Diálogo ao fechar a janela com transmissão ou gravação ativa: diz o que será interrompido.
 pub(crate) fn show_confirm_quit_modal(app: &mut PrismCastNativeApp, ctx: &Context) {
-    let prism = ctx.prism_theme();
-
-    // Scrim translúcido atrás do modal
-    let screen_rect = ctx.content_rect();
-    egui::Area::new(egui::Id::unique("confirm_quit_backdrop"))
-        .fixed_pos(screen_rect.min)
-        .order(egui::Order::Middle)
-        .show(ctx, |ui| {
-            let _ = ui.allocate_exact_size(screen_rect.size(), egui::Sense::click());
-            let scrim = match prism.mode {
-                ThemeMode::Dark => Color32::from_black_alpha(138),
-                ThemeMode::Light => Color32::from_rgba_unmultiplied(15, 18, 26, 82),
-            };
-            ui.painter().rect_filled(screen_rect, 0.0, scrim);
-        });
-
-    egui::Window::new("confirm_quit_modal")
-        .title_bar(false)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .order(egui::Order::Foreground)
-        .default_width(400.0)
-        .frame(Frame::NONE.inner_margin(Margin::same(20)))
-        .show(ctx, |ui| {
-            let modal_bg = ui.painter().add(egui::Shape::Noop);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(tr("Encerrar PrismCast Studio?"))
-                        .size(16.5)
-                        .semibold()
-                        .color(prism.palette.text_primary),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::icon_button_ex(ui, crate::native_ui::icons::Icon::Close, tr("Fechar (Esc)"), false, 30.0).clicked()
-                    {
-                        app.confirm_quit_open = false;
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            ui.add(
-                GlassBadge::new(tr("TRANSMISSÃO / GRAVAÇÃO ATIVA"))
-                    .variant(BadgeVariant::Warning)
-                    .dot(true),
-            );
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(
-                    tr("Você está transmitindo ou gravando no momento. Deseja realmente encerrar o estúdio?"),
-                )
-                .color(prism.palette.text_secondary),
-            );
-            ui.add_space(16.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        GlassButton::secondary(tr("Continuar no ar"))
-                            .pill(true)
-                            .min_size(Vec2::new(0.0, 32.0)),
-                    )
-                    .clicked()
-                {
-                    app.confirm_quit_open = false;
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::tally_button(ui, tr("Encerrar agora")).clicked() {
-                        app.force_close = true;
-                        app.confirm_quit_open = false;
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                    }
-                });
-            });
-            let card = ui.min_rect().expand(20.0);
-            ui.painter().set(
-                modal_bg,
-                egui::Shape::Vec(theme::glass_shapes_ui(
-                    ui,
-                    card,
-                    &prism.surface(GlassElevation::Floating),
-                    false,
-                    1.0,
-                )),
-            );
-        });
+    let body = match (app.multistream.active, app.recorder.recording) {
+        (true, true) => tr("Você está ao vivo e gravando. Fechar encerra a transmissão e finaliza o arquivo da gravação."),
+        (false, true) => tr("Há uma gravação em andamento. Fechar para a gravação e finaliza o arquivo."),
+        _ => tr("Você está ao vivo. Fechar encerra a transmissão em todos os destinos."),
+    };
+    match theme::confirm_dialog(
+        ctx,
+        "confirm_quit",
+        tr("Fechar o PrismCast?"),
+        body,
+        tr("Continuar no ar"),
+        tr("Fechar agora"),
+        Btn::Danger,
+    ) {
+        Some(true) => {
+            app.force_close = true;
+            app.confirm_quit_open = false;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        Some(false) => app.confirm_quit_open = false,
+        None => {}
+    }
 }
 
 /// Largura de um toast (SPEC §3.6).
@@ -1007,16 +896,14 @@ pub(crate) fn show_toast_overlay(
     clicked
 }
 
-/// Um toast: fundo de vidro com raio 14, conteúdo e a ação opcional.
+/// Um toast: fundo sólido com raio 14, conteúdo e a ação opcional.
 fn toast_card(
     ui: &mut egui::Ui,
     toast: &ToastNotice,
     p: &theme::Palette,
 ) -> Option<crate::native_ui::errors::FriendlyAction> {
     let prism = ui.ctx().prism_theme();
-    let tokens = prism
-        .surface(GlassElevation::Floating)
-        .with_corner_radius(14.0);
+    let tokens = theme::floating_tokens(&prism, 14.0);
     let bg = ui.painter().add(egui::Shape::Noop);
     let mut clicked = None;
     let resp = Frame::NONE
@@ -1076,7 +963,7 @@ fn toast_card(
         .response;
     ui.painter().set(
         bg,
-        egui::Shape::Vec(theme::glass_shapes_ui(ui, resp.rect, &tokens, true, 1.0)),
+        egui::Shape::Vec(theme::floating_shapes(ui, resp.rect, &tokens)),
     );
     clicked
 }

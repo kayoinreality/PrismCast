@@ -93,15 +93,15 @@ pub(crate) fn show_log_viewer(app: &mut PrismCastNativeApp, ctx: &Context) {
     let mut copy = false;
     let mut save = false;
     let mut open_dir = false;
-    egui::Window::new(tr("Logs da sessão"))
+    let size = Vec2::new(760.0, 460.0);
+    egui::Window::new(theme::window_title(ctx, tr("Logs da sessão")))
         .open(&mut open)
         .resizable(true)
         .collapsible(false)
-        .default_width(760.0)
-        .default_height(460.0)
-        .frame(theme::glass_modal_frame())
+        .default_size(size)
+        .default_pos(theme::centered_pos(ctx, size))
+        .frame(theme::glass_modal_frame(ctx))
         .show(ctx, |ui| {
-            theme::glass_window_bg(ui);
             let st = &mut app.log_viewer;
             ui.horizontal_wrapped(|ui| {
                 theme::GlassCombo::from_id_salt("log_level_filter")
@@ -223,14 +223,13 @@ fn show_crash_notice(app: &mut PrismCastNativeApp, ctx: &Context) {
     let mut close = false;
     let mut view = false;
     let mut dir = false;
-    egui::Window::new(tr("Relatório de falha"))
+    egui::Window::new(theme::window_title(ctx, tr("Relatório de falha")))
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -64.0))
         .fixed_size(Vec2::new(520.0, 0.0))
-        .frame(theme::glass_modal_frame())
+        .frame(theme::glass_modal_frame(ctx))
         .show(ctx, |ui| {
-            theme::glass_window_bg(ui);
             ui.label(theme::text(
                 ui,
                 tr("O PrismCast fechou inesperadamente da última vez"),

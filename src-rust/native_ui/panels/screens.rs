@@ -7,7 +7,7 @@
 use super::*;
 use crate::native_ui::layout::{LayoutMetrics, WidthClass};
 use crate::native_ui::theme::Palette;
-use crate::protocol::{KitOverlay, SpectrumLevel};
+use crate::protocol::{KitOverlay, ProcessPriority, SpectrumLevel};
 use egui::{pos2, vec2, CornerRadius, Id, Painter, Rect, Sense, Stroke, StrokeKind, UiBuilder};
 
 /// Cor de fundo das prévias de widget (quase preto).
@@ -1055,6 +1055,11 @@ pub(crate) fn open_settings_category(ctx: &egui::Context, cat: SettingsCat) {
     ctx.data_mut(|d| d.insert_temp(settings_cat_index_id(), idx));
 }
 
+/// Abre a n-ésima categoria (capturas com `PRISMCAST_DEBUG_OPEN=settings:<n>`).
+pub(crate) fn open_settings_index(ctx: &egui::Context, n: usize) {
+    ctx.data_mut(|d| d.insert_temp(settings_cat_index_id(), n.min(SETTINGS_CATS.len() - 1)));
+}
+
 fn settings_cat_label(cat: SettingsCat) -> &'static str {
     match cat {
         SettingsCat::Geral => tr("Geral"),
@@ -1302,9 +1307,46 @@ fn show_general(app: &mut PrismCastNativeApp, ui: &mut Ui) {
             },
         );
     });
-    super::autoconfig::show_settings_tools_card(app, ui);
-    ui.add_space(22.0);
-    super::show_obs_import_card(app, ui);
+    show_performance_group(app, ui);
+    super::autoconfig::show_settings_tools(app, ui);
+}
+
+/// Geral: prioridade do processo. O sistema só deixa um programa comum mudar isso no Windows.
+fn show_performance_group(app: &mut PrismCastNativeApp, ui: &mut Ui) {
+    if !cfg!(windows) {
+        return;
+    }
+    const CHOICES: [(ProcessPriority, &str); 3] = [
+        (ProcessPriority::Normal, "Normal"),
+        (ProcessPriority::AboveNormal, "Acima do normal"),
+        (ProcessPriority::High, "Alta"),
+    ];
+    theme::list_group(ui, Some(tr("Desempenho")), |g, ui| {
+        let mut priority = app.settings.process_priority;
+        let selected = CHOICES
+            .iter()
+            .find(|(value, _)| *value == priority)
+            .map_or("", |(_, label)| tr(label));
+        g.row(
+            ui,
+            tr("Prioridade do processo"),
+            Some(tr("Suba se a live engasgar com um jogo pesado aberto")),
+            |ui| {
+                theme::GlassCombo::from_id_salt("process_priority")
+                    .width(200.0)
+                    .selected_text(selected)
+                    .show_ui(ui, |ui| {
+                        for (value, label) in CHOICES {
+                            ui.selectable_value(&mut priority, value, tr(label));
+                        }
+                    });
+            },
+        );
+        if priority != app.settings.process_priority {
+            app.settings.process_priority = priority;
+            app.persist_settings(json!({ "processPriority": priority }));
+        }
+    });
 }
 
 /// Aparência: tema (Escuro, Claro, Sistema), espectro e interface (escala, densidade, movimento).
@@ -1490,7 +1532,7 @@ fn show_appearance(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 ui,
                 tr("Desfoque real na GPU"),
                 Some(tr(
-                    "Desfoque verdadeiro em camadas flutuantes; desligue em GPUs fracas",
+                    "Desfoque verdadeiro nos painéis de vidro; desligue em GPUs fracas",
                 )),
                 |ui| {
                     let mut on = appearance.real_blur;

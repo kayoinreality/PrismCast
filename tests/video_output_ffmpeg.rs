@@ -6,7 +6,7 @@
 use prismcast_core::native_recorder::{build_recorder_args, RecorderAudio};
 use prismcast_core::protocol::{
     AudioOutputSettings, ColorRange, ColorSpace, EncoderCodec, EncoderKind, EncoderSettings,
-    RecordingFormat, ScaleFilter, VideoSettings,
+    EncoderTune, Multipass, RateControl, RecordingFormat, ScaleFilter, VideoSettings,
 };
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -253,4 +253,145 @@ fn hdr_pq_hevc_recording_is_10_bit_and_bt2020() {
         "{info:?}"
     );
     let _ = std::fs::remove_file(&out);
+}
+
+fn listed_encoders() -> String {
+    Command::new("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+fn small_video() -> VideoSettings {
+    VideoSettings {
+        base_width: 320,
+        base_height: 240,
+        ..VideoSettings::default()
+    }
+}
+
+/// Todas as opções avançadas ligadas ao mesmo tempo.
+fn advanced(kind: EncoderKind, codec: EncoderCodec, rate_control: RateControl) -> EncoderSettings {
+    EncoderSettings {
+        kind,
+        codec,
+        rate_control,
+        bitrate_kbps: 3000,
+        max_bitrate_kbps: 4500,
+        buffer_kbps: 5000,
+        tune: EncoderTune::Quality,
+        lookahead: true,
+        adaptive_quantization: true,
+        multipass: Multipass::Full,
+        ..EncoderSettings::default()
+    }
+}
+
+#[test]
+fn advanced_x264_options_reach_the_encoder() {
+    if !tool_ok("ffmpeg") || !tool_ok("ffprobe") || !listed_encoders().contains(" libx264 ") {
+        eprintln!("ffmpeg com libx264 ausente: teste pulado");
+        return;
+    }
+    let mut encoder = advanced(EncoderKind::X264, EncoderCodec::H264, RateControl::Cbr);
+    encoder.custom_options = "me=dia".into();
+    let out = temp_file("advanced", "mp4");
+    record(&small_video(), &encoder, "libx264", &out);
+    let bytes = std::fs::read(&out).expect("ler a gravação");
+    let _ = std::fs::remove_file(&out);
+    // O x264 grava no arquivo os parâmetros que usou de fato.
+    let start = bytes
+        .windows(9)
+        .position(|w| w == b"options: ")
+        .expect("parâmetros do x264 no arquivo");
+    let used = String::from_utf8_lossy(&bytes[start..(start + 1200).min(bytes.len())]).into_owned();
+    for expected in ["vbv_bufsize=5000", "me=dia", "mbtree=1"] {
+        assert!(used.contains(expected), "falta {expected}: {used}");
+    }
+    assert!(!used.contains("aq=0"), "{used}");
+    assert!(!used.contains("rc_lookahead=0"), "{used}");
+}
+
+/// Sem a placa de vídeo o encoder não abre, mas o FFmpeg valida os nomes e os valores antes: erro de
+/// opção aqui quebraria a transmissão no PC de quem tem a placa.
+#[test]
+fn advanced_hardware_options_are_known_to_ffmpeg() {
+    let listed = listed_encoders();
+    let backends = [
+        (EncoderKind::Nvenc, "nvenc"),
+        (EncoderKind::Qsv, "qsv"),
+        (EncoderKind::Amf, "amf"),
+        (EncoderKind::Vaapi, "vaapi"),
+        (EncoderKind::VideoToolbox, "videotoolbox"),
+    ];
+    let codecs = [
+        (EncoderCodec::H264, "h264"),
+        (EncoderCodec::Hevc, "hevc"),
+        (EncoderCodec::Av1, "av1"),
+    ];
+    let video = small_video();
+    let frame = vec![255u8; (video.base_width * video.base_height * 4) as usize];
+    for (kind, suffix) in backends {
+        for (codec, prefix) in codecs {
+            let name = format!("{prefix}_{suffix}");
+            if !listed.contains(&format!(" {name} ")) {
+                continue;
+            }
+            for rate in [RateControl::Cbr, RateControl::Vbr, RateControl::Cqp] {
+                for tune in [
+                    EncoderTune::Quality,
+                    EncoderTune::LowLatency,
+                    EncoderTune::UltraLowLatency,
+                ] {
+                    let mut encoder = advanced(kind, codec, rate);
+                    encoder.tune = tune;
+                    let out = temp_file(&name, "mp4");
+                    let args = build_recorder_args(
+                        RecordingFormat::Mp4,
+                        &encoder,
+                        &name,
+                        video.base_width,
+                        video.base_height,
+                        &video,
+                        &[RecorderAudio {
+                            track: 1,
+                            source: None,
+                        }],
+                        &out,
+                        0,
+                        &AudioOutputSettings::default(),
+                    );
+                    assert!(args.contains(&name), "{name}: {args:?}");
+                    let mut child = Command::new("ffmpeg")
+                        .args(&args)
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .expect("iniciar o ffmpeg");
+                    // O FFmpeg pode sair antes de ler: o que importa é a mensagem.
+                    let _ = child.stdin.take().expect("stdin").write_all(&frame);
+                    let output = child.wait_with_output().expect("esperar o ffmpeg");
+                    let _ = std::fs::remove_file(&out);
+                    let log = String::from_utf8_lossy(&output.stderr);
+                    for bad in [
+                        "Unrecognized option",
+                        "Option not found",
+                        "has not been used",
+                        "Unable to parse",
+                        "Undefined constant",
+                        "Error setting option",
+                        "out of range",
+                        "Error applying encoder options",
+                    ] {
+                        assert!(
+                            !log.contains(bad),
+                            "{name} {rate:?} {tune:?}: {bad}\n{args:?}\n{log}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

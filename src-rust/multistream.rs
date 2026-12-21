@@ -3,6 +3,7 @@ use crate::encoder::{
     audio_output_notes, av_encoder_args, av_encoder_args_video, needs_vaapi_device,
     probe_available_encoders, AudioCodec, AudioSink, AudioTarget,
 };
+use crate::media_feed::pcm_to_bytes;
 use crate::protocol::{
     AbrDestinationTelemetry, AudioOutputSettings, CanvasOrientation, Destination,
     DestinationStatus, DynamicBitrateSettings, EncoderSettings, MultistreamEngineStatus,
@@ -11,9 +12,11 @@ use crate::protocol::{
 use crate::rtmp_publisher::{
     FlvDemuxer, FlvTag, PersistentRtmpSession, TimestampRebaser, FLV_TAG_SCRIPT_DATA, FLV_TAG_VIDEO,
 };
+use bytes::Bytes;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -23,9 +26,22 @@ use tokio::sync::{mpsc, watch, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 use url::Url;
 
+/// Pacotes WebM em espera por grupo (poucos KB cada).
 const CHUNK_QUEUE_CAP: usize = 64;
-const AUDIO_QUEUE_CAP: usize = 64;
-const ENCODER_STDIN_QUEUE_CAP: usize = 16;
+const CHUNK_STDIN_QUEUE_CAP: usize = 16;
+/// Quadros BGRA crus em espera por grupo. Cada quadro 1080p ocupa ~8 MiB: as filas de antes
+/// (64 + 16) deixavam um encoder atrasado segurar mais de 600 MiB e mandar imagem velha ao vivo.
+const RAW_FRAME_QUEUE_CAP: usize = 6;
+const RAW_FRAME_STDIN_QUEUE_CAP: usize = 3;
+/// Blocos de 10 ms de áudio em espera (~2,5 s; ~4 KB cada). Áudio é barato de guardar e um bloco
+/// perdido é um estalo, então a fila é bem mais longa que a de vídeo.
+const AUDIO_QUEUE_CAP: usize = 256;
+/// Blocos mantidos quando o FFmpeg conecta: o que se acumulou enquanto ele abria já é passado.
+const AUDIO_START_BACKLOG: usize = 2;
+/// `-thread_queue_size` do vídeo cru: o FFmpeg guarda os quadros inteiros, fora do PrismCast.
+pub(crate) const VIDEO_INPUT_QUEUE: &str = "8";
+/// `-thread_queue_size` do áudio PCM (blocos pequenos).
+pub(crate) const AUDIO_INPUT_QUEUE: &str = "1024";
 const FLV_TAG_QUEUE_CAP: usize = 128;
 const STDERR_RING_CAP: usize = 60;
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1190,7 +1206,7 @@ fn build_native_input_args(
     // em 60 a transmissão andava a ~0,3x do tempo real (2 min viravam 33 s), travando no player.
     args.extend([
         "-thread_queue_size".to_string(),
-        "64".to_string(),
+        VIDEO_INPUT_QUEUE.to_string(),
         "-use_wallclock_as_timestamps".to_string(),
         "1".to_string(),
         "-f".to_string(),
@@ -1210,7 +1226,7 @@ fn build_native_input_args(
     if let Some(src) = pcm_input {
         args.extend([
             "-thread_queue_size".to_string(),
-            "64".to_string(),
+            AUDIO_INPUT_QUEUE.to_string(),
             "-use_wallclock_as_timestamps".to_string(),
             "1".to_string(),
             "-f".to_string(),
@@ -1588,12 +1604,111 @@ struct PipelineGroup {
     orientation: CanvasOrientation,
     input_mode: MultistreamInputMode,
     canvas_size: (u32, u32),
-    tx: mpsc::Sender<Vec<u8>>,
-    audio_tx: Option<mpsc::Sender<Vec<u8>>>,
+    tx: mpsc::Sender<Bytes>,
+    audio_tx: Option<mpsc::Sender<Bytes>>,
     abr_settings_tx: watch::Sender<DynamicBitrateSettings>,
     stop_tx: watch::Sender<bool>,
     task: JoinHandle<()>,
     runtime: Arc<Mutex<GroupRuntimeState>>,
+}
+
+/// Destino de quadros e áudio de um grupo ativo. Guarda só referências fracas: quem mantém o
+/// pipeline vivo é o [`PipelineGroup`].
+struct StreamSink {
+    orientation: CanvasOrientation,
+    canvas_size: (u32, u32),
+    video: mpsc::WeakSender<Bytes>,
+    audio: Option<mpsc::WeakSender<Bytes>>,
+    runtime: Arc<Mutex<GroupRuntimeState>>,
+}
+
+/// Entrada de quadros e áudio da transmissão nativa, para as threads de tempo real.
+///
+/// O motor fica atrás de um mutex assíncrono, segurado por segundos quando a transmissão inicia
+/// ou para e por instantes a cada consulta de status. O compositor e o mixer usavam `try_lock` e
+/// perdiam o quadro ou os 10 ms de áudio quando ele estava ocupado. Por aqui não disputam esse lock.
+#[derive(Clone, Default)]
+pub struct StreamTap(Arc<Mutex<Vec<StreamSink>>>);
+
+impl StreamTap {
+    fn sinks(&self) -> std::sync::MutexGuard<'_, Vec<StreamSink>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn add(&self, group: &PipelineGroup) {
+        if group.input_mode != MultistreamInputMode::NativeRaw {
+            return;
+        }
+        self.sinks().push(StreamSink {
+            orientation: group.orientation,
+            canvas_size: group.canvas_size,
+            video: group.tx.downgrade(),
+            audio: group.audio_tx.as_ref().map(mpsc::Sender::downgrade),
+            runtime: group.runtime.clone(),
+        });
+    }
+
+    fn clear(&self) {
+        self.sinks().clear();
+    }
+
+    /// `(horizontal, vertical)`: quais canvas têm grupo no ar esperando quadros.
+    pub fn wants_frames(&self) -> (bool, bool) {
+        let mut wants = (false, false);
+        for sink in self.sinks().iter() {
+            // Grupo que desistiu (erro definitivo) fecha o canal.
+            if sink.video.upgrade().is_none_or(|tx| tx.is_closed()) {
+                continue;
+            }
+            match sink.orientation {
+                CanvasOrientation::Horizontal => wants.0 = true,
+                CanvasOrientation::Vertical => wants.1 = true,
+            }
+        }
+        wants
+    }
+
+    /// Enfileira um quadro BGRA cru do canvas `orientation` em todos os grupos dele. Nunca
+    /// bloqueia: com a fila cheia, descarta e conta.
+    pub fn push_frame(&self, orientation: CanvasOrientation, bgra: &Bytes) {
+        if bgra.is_empty() {
+            return;
+        }
+        for sink in self.sinks().iter() {
+            if sink.orientation != orientation {
+                continue;
+            }
+            let (w, h) = sink.canvas_size;
+            let expected = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+            if expected > 0 && bgra.len() != expected {
+                log::warn!(
+                    "[multistream] frame nativo BGRA ignorado ({orientation:?}): recebido {} bytes, esperado {expected} ({w}x{h})",
+                    bgra.len(),
+                );
+                continue;
+            }
+            let Some(tx) = sink.video.upgrade() else {
+                continue;
+            };
+            if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(bgra.clone()) {
+                if let Ok(mut rt) = sink.runtime.lock() {
+                    rt.dropped_input_chunks = rt.dropped_input_chunks.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    /// Enfileira PCM `f32le` 48 kHz estéreo (ver [`pcm_to_bytes`]) em todos os grupos nativos.
+    pub fn push_audio(&self, pcm: &Bytes) {
+        if pcm.is_empty() {
+            return;
+        }
+        for sink in self.sinks().iter() {
+            if let Some(tx) = sink.audio.as_ref().and_then(mpsc::WeakSender::upgrade) {
+                let _ = tx.try_send(pcm.clone());
+            }
+        }
+    }
 }
 
 /// Motor de Multistreaming + Dual Output (16:9 + 9:16) em Rust.
@@ -1621,6 +1736,7 @@ pub struct MultistreamEngine {
     vertical_size: (u32, u32),
     active: bool,
     groups: Vec<PipelineGroup>,
+    tap: StreamTap,
     targets: Vec<ResolvedTarget>,
     failed: HashMap<String, String>,
     init_segments: [Option<Vec<u8>>; 2],
@@ -1645,6 +1761,7 @@ impl MultistreamEngine {
             vertical_size: DEFAULT_CANVAS_V,
             active: false,
             groups: Vec::new(),
+            tap: StreamTap::default(),
             targets: Vec::new(),
             failed: HashMap::new(),
             init_segments: [None, None],
@@ -2040,9 +2157,13 @@ impl MultistreamEngine {
                     }),
             };
 
-            let (tx, rx) = mpsc::channel::<Vec<u8>>(CHUNK_QUEUE_CAP);
+            let queue_cap = match self.input_mode {
+                MultistreamInputMode::NativeRaw => RAW_FRAME_QUEUE_CAP,
+                MultistreamInputMode::WebmChunks => CHUNK_QUEUE_CAP,
+            };
+            let (tx, rx) = mpsc::channel::<Bytes>(queue_cap);
             let (audio_tx, audio_rx) = if self.input_mode == MultistreamInputMode::NativeRaw {
-                let (atx, arx) = mpsc::channel::<Vec<u8>>(AUDIO_QUEUE_CAP);
+                let (atx, arx) = mpsc::channel::<Bytes>(AUDIO_QUEUE_CAP);
                 (Some(atx), Some(arx))
             } else {
                 (None, None)
@@ -2068,7 +2189,7 @@ impl MultistreamEngine {
                 stop_rx,
             ));
 
-            self.groups.push(PipelineGroup {
+            let group = PipelineGroup {
                 orientation,
                 input_mode: self.input_mode,
                 canvas_size,
@@ -2078,7 +2199,9 @@ impl MultistreamEngine {
                 stop_tx,
                 task,
                 runtime,
-            });
+            };
+            self.tap.add(&group);
+            self.groups.push(group);
         }
 
         self.active = !self.groups.is_empty();
@@ -2100,14 +2223,14 @@ impl MultistreamEngine {
             self.init_segments[slot] = Some(chunk.to_vec());
         }
 
+        let payload = Bytes::copy_from_slice(chunk);
         for group in &self.groups {
             if group.orientation != orientation
                 || group.input_mode != MultistreamInputMode::WebmChunks
             {
                 continue;
             }
-            let payload = chunk.to_vec();
-            if let Err(err) = group.tx.try_send(payload) {
+            if let Err(err) = group.tx.try_send(payload.clone()) {
                 match err {
                     mpsc::error::TrySendError::Full(_) => {
                         if let Ok(mut rt) = group.runtime.lock() {
@@ -2125,64 +2248,23 @@ impl MultistreamEngine {
         }
     }
 
-    /// Enfileira um frame BGRA cru do compositor GPU/CPU Rust diretamente para os pipelines nativos.
+    /// Entrada de quadros e áudio que não depende do lock deste motor.
+    pub fn tap(&self) -> StreamTap {
+        self.tap.clone()
+    }
+
+    /// Enfileira um frame BGRA cru (o compositor usa [`StreamTap::push_frame`], sem cópia).
     pub fn push_native_frame(&mut self, orientation: CanvasOrientation, bgra: &[u8]) {
-        if !self.active || bgra.is_empty() {
-            return;
-        }
-        for group in &self.groups {
-            if group.orientation != orientation
-                || group.input_mode != MultistreamInputMode::NativeRaw
-            {
-                continue;
-            }
-            let expected = (group.canvas_size.0 as usize)
-                .saturating_mul(group.canvas_size.1 as usize)
-                .saturating_mul(4);
-            if expected > 0 && bgra.len() != expected {
-                log::warn!(
-                    "[multistream] frame nativo BGRA ignorado ({:?}): recebido {} bytes, esperado {} ({}x{})",
-                    orientation,
-                    bgra.len(),
-                    expected,
-                    group.canvas_size.0,
-                    group.canvas_size.1
-                );
-                continue;
-            }
-            if let Err(err) = group.tx.try_send(bgra.to_vec()) {
-                if matches!(err, mpsc::error::TrySendError::Full(_)) {
-                    if let Ok(mut rt) = group.runtime.lock() {
-                        rt.dropped_input_chunks = rt.dropped_input_chunks.saturating_add(1);
-                    }
-                }
-            }
+        if self.active {
+            self.tap
+                .push_frame(orientation, &Bytes::copy_from_slice(bgra));
         }
     }
 
-    /// Enfileira amostras PCM f32 (48 kHz estéreo intercalado) do AudioRuntime nativo para todos
-    /// os grupos ativos em modo nativo (Horizontal + Vertical sincronizados).
+    /// Enfileira PCM f32 (48 kHz estéreo intercalado) em todos os grupos nativos ativos.
     pub fn push_native_audio_pcm(&mut self, pcm_f32: &[f32]) {
-        if !self.active || pcm_f32.is_empty() {
-            return;
-        }
-        let mut bytes = Vec::with_capacity(pcm_f32.len() * 4);
-        for &sample in pcm_f32 {
-            let clamped = if sample.is_finite() {
-                sample.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            };
-            bytes.extend_from_slice(&clamped.to_le_bytes());
-        }
-
-        for group in &self.groups {
-            if group.input_mode != MultistreamInputMode::NativeRaw {
-                continue;
-            }
-            if let Some(ref audio_tx) = group.audio_tx {
-                let _ = audio_tx.try_send(bytes.clone());
-            }
+        if self.active {
+            self.tap.push_audio(&pcm_to_bytes(pcm_f32));
         }
     }
 
@@ -2196,6 +2278,7 @@ impl MultistreamEngine {
 
     /// Encerra todos os pipelines de forma assíncrona, aguardando fechamento gracioso antes de dar `kill`.
     pub async fn stop_async(&mut self) -> MultistreamStatus {
+        self.tap.clear();
         let groups = std::mem::take(&mut self.groups);
         for g in &groups {
             let _ = g.stop_tx.send(true);
@@ -2212,6 +2295,7 @@ impl MultistreamEngine {
 
     /// Versão síncrona de `stop` (para compatibilidade com callers síncronos).
     pub fn stop(&mut self) -> MultistreamStatus {
+        self.tap.clear();
         let groups = std::mem::take(&mut self.groups);
         for g in groups {
             let _ = g.stop_tx.send(true);
@@ -2408,10 +2492,67 @@ enum ClassicCycleOutcome {
     Fatal(String),
 }
 
-async fn recv_opt_audio(opt: &mut Option<mpsc::Receiver<Vec<u8>>>) -> Option<Vec<u8>> {
-    match opt {
-        Some(rx) => rx.recv().await,
-        None => std::future::pending().await,
+/// Descarta o que ficou na fila, mantendo os `keep` itens mais novos.
+fn drain_stale(rx: &mut mpsc::Receiver<Bytes>, keep: usize) {
+    while rx.len() > keep && rx.try_recv().is_ok() {}
+}
+
+/// Antes de abrir um encoder: em modo nativo, quadros e áudio guardados durante a espera (conexão,
+/// troca de encoder, nova tentativa) já passaram. Enviá-los em rajada atrasaria a transmissão.
+/// Pacotes WebM ficam: descartar um deles corrompe o fluxo.
+fn drop_stale_input(
+    mode: MultistreamInputMode,
+    rx: &mut mpsc::Receiver<Bytes>,
+    audio_rx: &mut Option<mpsc::Receiver<Bytes>>,
+) {
+    if mode == MultistreamInputMode::NativeRaw {
+        drain_stale(rx, 1);
+        if let Some(audio) = audio_rx {
+            drain_stale(audio, AUDIO_START_BACKLOG);
+        }
+    }
+}
+
+/// Encaminha o áudio do grupo para a bridge do encoder atual. Nunca termina: roda ao lado do laço
+/// principal, e uma escrita lenta na rede ou no encoder de vídeo não atrasa nem derruba o áudio.
+async fn forward_audio(
+    audio_rx: &mut Option<mpsc::Receiver<Bytes>>,
+    bridge: &Option<mpsc::Sender<Bytes>>,
+) {
+    if let Some(rx) = audio_rx {
+        while let Some(pcm) = rx.recv().await {
+            if let Some(tx) = bridge {
+                let _ = tx.try_send(pcm);
+            }
+        }
+    }
+    *audio_rx = None;
+    std::future::pending::<()>().await;
+}
+
+/// Ocupação (0 a 1) de um canal, pelo lado de quem envia.
+fn sender_occupancy<T>(tx: &mpsc::Sender<T>) -> f32 {
+    let max = tx.max_capacity().max(1);
+    (1.0 - tx.capacity() as f32 / max as f32).clamp(0.0, 1.0)
+}
+
+/// Número `f32` trocado entre futuros do mesmo grupo.
+#[derive(Default)]
+struct AtomicF32(AtomicU32);
+
+impl AtomicF32 {
+    fn set(&self, v: f32) {
+        self.0.store(v.to_bits(), Ordering::Relaxed);
+    }
+
+    fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+
+    fn raise_to(&self, v: f32) {
+        if v > self.get() {
+            self.set(v);
+        }
     }
 }
 
@@ -2421,7 +2562,7 @@ pub async fn start_native_audio_bridge(
     input_mode: MultistreamInputMode,
 ) -> (
     Option<String>,
-    Option<mpsc::Sender<Vec<u8>>>,
+    Option<mpsc::Sender<Bytes>>,
     Option<JoinHandle<()>>,
 ) {
     if input_mode != MultistreamInputMode::NativeRaw {
@@ -2440,7 +2581,7 @@ pub async fn start_native_audio_bridge(
         Err(_) => return (None, None, None),
     };
 
-    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(AUDIO_QUEUE_CAP);
+    let (tx, mut rx) = mpsc::channel::<Bytes>(AUDIO_QUEUE_CAP);
     let task = tokio::spawn(async move {
         let Ok(Ok((mut stream, _))) =
             tokio::time::timeout(Duration::from_secs(10), listener.accept()).await
@@ -2448,6 +2589,9 @@ pub async fn start_native_audio_bridge(
             return;
         };
         let _ = stream.set_nodelay(true);
+        // O FFmpeg abre o áudio depois do vídeo: o que esperou por ele sairia em rajada, com o
+        // carimbo de agora, e o som ficaria atrás da imagem.
+        drain_stale(&mut rx, AUDIO_START_BACKLOG);
         while let Some(pcm_bytes) = rx.recv().await {
             if stream.write_all(&pcm_bytes).await.is_err() {
                 break;
@@ -2601,9 +2745,9 @@ async fn run_persistent_rtmp_group(
     current_bitrate_kbps: &mut u32,
     abr: &mut DynamicBitrateController,
     runtime: &Arc<Mutex<GroupRuntimeState>>,
-    cached_init: &mut Option<Vec<u8>>,
-    rx: &mut mpsc::Receiver<Vec<u8>>,
-    audio_rx: &mut Option<mpsc::Receiver<Vec<u8>>>,
+    cached_init: &mut Option<Bytes>,
+    rx: &mut mpsc::Receiver<Bytes>,
+    audio_rx: &mut Option<mpsc::Receiver<Bytes>>,
     abr_rx: &mut watch::Receiver<DynamicBitrateSettings>,
     stop_rx: &mut watch::Receiver<bool>,
     had_ever_published: &mut bool,
@@ -2746,7 +2890,10 @@ async fn run_persistent_rtmp_group(
         });
 
         // Writer dedicado para stdin do FFmpeg local (desacoplado da rede RTMP para evitar deadlock).
-        let (enc_in_tx, mut enc_in_rx) = mpsc::channel::<Vec<u8>>(ENCODER_STDIN_QUEUE_CAP);
+        let (enc_in_tx, mut enc_in_rx) = mpsc::channel::<Bytes>(match cfg.input_mode {
+            MultistreamInputMode::NativeRaw => RAW_FRAME_STDIN_QUEUE_CAP,
+            MultistreamInputMode::WebmChunks => CHUNK_STDIN_QUEUE_CAP,
+        });
         let init_for_encoder =
             if cfg.input_mode == MultistreamInputMode::WebmChunks && rebaser.segment_count() > 0 {
                 cached_init.clone()
@@ -2802,7 +2949,7 @@ async fn run_persistent_rtmp_group(
         let mut awaiting_keyframe = rebaser.segment_count() > 0;
         let mut interval_write_lat_max_ms: f32 = 0.0;
         let mut interval_bytes_sent: u64 = 0;
-        let mut interval_local_drops: u64 = 0;
+        let interval_local_drops = AtomicU64::new(0);
         let mut last_overload_warn: Option<Instant> = None;
         let mut last_runtime_drops: u64 = runtime
             .lock()
@@ -2819,192 +2966,185 @@ async fn run_persistent_rtmp_group(
         // Consome o primeiro tick imediato do `tokio::time::interval`.
         abr_tick.tick().await;
 
-        let outcome = loop {
-            tokio::select! {
-                _ = stop_rx.changed() => {
-                    if *stop_rx.borrow() {
-                        break PersistentCycleOutcome::Stop;
-                    }
+        drop_stale_input(cfg.input_mode, rx, audio_rx);
+        // As entradas são encaminhadas ao lado do laço principal: enquanto ele espera uma escrita
+        // na rede, quadros e áudio continuam chegando ao encoder.
+        let forward_video = async {
+            while let Some(chunk) = rx.recv().await {
+                if cfg.input_mode == MultistreamInputMode::WebmChunks && cached_init.is_none() {
+                    *cached_init = Some(chunk.clone());
                 }
-                Ok(()) = abr_rx.changed() => {
-                    let next_settings = abr_rx.borrow().clone();
-                    abr.update_settings(next_settings);
-                    sync_abr_runtime(runtime, abr, &cfg.primary_dest_id, None);
+                if let Err(mpsc::error::TrySendError::Full(_)) = enc_in_tx.try_send(chunk) {
+                    interval_local_drops.fetch_add(1, Ordering::Relaxed);
                 }
-                maybe_chunk = rx.recv() => {
-                    match maybe_chunk {
-                        Some(chunk) => {
-                            if cfg.input_mode == MultistreamInputMode::WebmChunks && cached_init.is_none() {
-                                *cached_init = Some(chunk.clone());
-                            }
-                            if let Err(mpsc::error::TrySendError::Full(_)) = enc_in_tx.try_send(chunk) {
-                                interval_local_drops = interval_local_drops.saturating_add(1);
-                            }
-                        }
-                        None => break PersistentCycleOutcome::Stop,
-                    }
-                }
-                maybe_pcm = recv_opt_audio(audio_rx), if audio_rx.is_some() => {
-                    match maybe_pcm {
-                        Some(pcm) => {
-                            if let Some(ref atx) = audio_pipe_tx {
-                                let _ = atx.try_send(pcm);
-                            }
-                        }
-                        None => {
-                            *audio_rx = None;
+            }
+        };
+
+        let publish = async {
+            loop {
+                tokio::select! {
+                    _ = stop_rx.changed() => {
+                        if *stop_rx.borrow() {
+                            break PersistentCycleOutcome::Stop;
                         }
                     }
-                }
-                maybe_tag = flv_rx.recv() => {
-                    match maybe_tag {
-                        Some(mut tag) => {
-                            if awaiting_keyframe {
-                                if tag.is_sequence_header || tag.tag_type == FLV_TAG_SCRIPT_DATA {
-                                    // Headers de sequência e metadados sempre passam no hot-swap.
-                                } else if tag.tag_type == FLV_TAG_VIDEO && tag.is_video_keyframe {
-                                    awaiting_keyframe = false;
-                                } else {
-                                    continue;
+                    Ok(()) = abr_rx.changed() => {
+                        let next_settings = abr_rx.borrow().clone();
+                        abr.update_settings(next_settings);
+                        sync_abr_runtime(runtime, abr, &cfg.primary_dest_id, None);
+                    }
+                    maybe_tag = flv_rx.recv() => {
+                        match maybe_tag {
+                            Some(mut tag) => {
+                                if awaiting_keyframe {
+                                    if tag.is_sequence_header || tag.tag_type == FLV_TAG_SCRIPT_DATA {
+                                        // Headers de sequência e metadados sempre passam no hot-swap.
+                                    } else if tag.tag_type == FLV_TAG_VIDEO && tag.is_video_keyframe {
+                                        awaiting_keyframe = false;
+                                    } else {
+                                        continue;
+                                    }
                                 }
-                            }
 
-                            rebaser.rebase_tag(&mut tag);
+                                rebaser.rebase_tag(&mut tag);
 
-                            let outgoing: Vec<FlvTag> = if !delay_on
-                                || (!media_started
-                                    && (tag.is_sequence_header || tag.tag_type == FLV_TAG_SCRIPT_DATA))
-                            {
-                                vec![tag]
-                            } else {
-                                media_started = true;
-                                let size = tag.data.len();
-                                let mut due = delay_queue.push(Instant::now(), tag, size);
-                                while let Some(ready) = delay_queue.pop_ready(Instant::now()) {
-                                    due.push(ready);
-                                }
-                                due
-                            };
-
-                            let mut transport_err = None;
-                            for out_tag in &outgoing {
-                                if let Err(e) = fan_out_tag(
-                                    &mut sessions,
-                                    out_tag,
-                                    runtime,
-                                    &secret_refs,
-                                    &mut interval_write_lat_max_ms,
-                                    &mut interval_bytes_sent,
-                                )
-                                .await
+                                let outgoing: Vec<FlvTag> = if !delay_on
+                                    || (!media_started
+                                        && (tag.is_sequence_header || tag.tag_type == FLV_TAG_SCRIPT_DATA))
                                 {
-                                    transport_err = Some(e);
-                                    break;
+                                    vec![tag]
+                                } else {
+                                    media_started = true;
+                                    let size = tag.data.len();
+                                    let mut due = delay_queue.push(Instant::now(), tag, size);
+                                    while let Some(ready) = delay_queue.pop_ready(Instant::now()) {
+                                        due.push(ready);
+                                    }
+                                    due
+                                };
+
+                                let mut transport_err = None;
+                                for out_tag in &outgoing {
+                                    if let Err(e) = fan_out_tag(
+                                        &mut sessions,
+                                        out_tag,
+                                        runtime,
+                                        &secret_refs,
+                                        &mut interval_write_lat_max_ms,
+                                        &mut interval_bytes_sent,
+                                    )
+                                    .await
+                                    {
+                                        transport_err = Some(e);
+                                        break;
+                                    }
+                                }
+                                if let Some(e) = transport_err {
+                                    break PersistentCycleOutcome::TransportError(e);
                                 }
                             }
-                            if let Some(e) = transport_err {
-                                break PersistentCycleOutcome::TransportError(e);
+                            None => {
+                                let friendly = log_ring
+                                    .lock()
+                                    .map(|r| explain_ffmpeg_error(&r, &cfg.names, &cfg.endpoints))
+                                    .unwrap_or_else(|_| "Encoder local encerrou inesperadamente.".to_string());
+                                break PersistentCycleOutcome::EncoderFailed(friendly);
                             }
                         }
-                        None => {
-                            let friendly = log_ring
-                                .lock()
-                                .map(|r| explain_ffmpeg_error(&r, &cfg.names, &cfg.endpoints))
-                                .unwrap_or_else(|_| "Encoder local encerrou inesperadamente.".to_string());
-                            break PersistentCycleOutcome::EncoderFailed(friendly);
+                    }
+                    _ = sleep_until_opt(delay_queue.next_release()), if delay_on && !delay_queue.is_empty() => {
+                        let mut due = Vec::new();
+                        while let Some(ready) = delay_queue.pop_ready(Instant::now()) {
+                            due.push(ready);
                         }
-                    }
-                }
-                _ = sleep_until_opt(delay_queue.next_release()), if delay_on && !delay_queue.is_empty() => {
-                    let mut due = Vec::new();
-                    while let Some(ready) = delay_queue.pop_ready(Instant::now()) {
-                        due.push(ready);
-                    }
-                    let mut transport_err = None;
-                    for out_tag in &due {
-                        if let Err(e) = fan_out_tag(
-                            &mut sessions,
-                            out_tag,
-                            runtime,
-                            &secret_refs,
-                            &mut interval_write_lat_max_ms,
-                            &mut interval_bytes_sent,
-                        )
-                        .await
-                        {
-                            transport_err = Some(e);
-                            break;
-                        }
-                    }
-                    if let Some(e) = transport_err {
-                        break PersistentCycleOutcome::TransportError(e);
-                    }
-                }
-                _ = abr_tick.tick() => {
-                    let dt_secs = interval_started.elapsed().as_secs_f32().max(0.25);
-                    let target_count = sessions.len().max(1) as f64;
-                    let measured_kbps = ((interval_bytes_sent as f64 / target_count) * 8.0
-                        / 1000.0
-                        / dt_secs as f64)
-                        .round() as u32;
-
-                    let (ffmpeg_kbps, total_runtime_drops) = runtime
-                        .lock()
-                        .map(|rt| {
-                            (
-                                rt.progress.bitrate_kbps,
-                                rt.progress.dropped_frames.saturating_add(rt.dropped_input_chunks),
+                        let mut transport_err = None;
+                        for out_tag in &due {
+                            if let Err(e) = fan_out_tag(
+                                &mut sessions,
+                                out_tag,
+                                runtime,
+                                &secret_refs,
+                                &mut interval_write_lat_max_ms,
+                                &mut interval_bytes_sent,
                             )
-                        })
-                        .unwrap_or((0, last_runtime_drops));
-                    let observed_kbps = if measured_kbps > 0 { measured_kbps } else { ffmpeg_kbps };
-                    let runtime_drop_delta = total_runtime_drops.saturating_sub(last_runtime_drops);
-                    last_runtime_drops = total_runtime_drops;
-
-                    let in_occ = (rx.len() as f32 / CHUNK_QUEUE_CAP as f32).clamp(0.0, 1.0);
-                    let enc_occ = (ENCODER_STDIN_QUEUE_CAP.saturating_sub(enc_in_tx.capacity()) as f32
-                        / ENCODER_STDIN_QUEUE_CAP as f32)
-                        .clamp(0.0, 1.0);
-                    let flv_occ = (flv_rx.len() as f32 / FLV_TAG_QUEUE_CAP as f32).clamp(0.0, 1.0);
-
-                    let (sample, encoder_overloaded) = split_congestion(
-                        in_occ.max(enc_occ),
-                        flv_occ,
-                        interval_write_lat_max_ms,
-                        runtime_drop_delta.saturating_add(interval_local_drops),
-                        observed_kbps,
-                    );
-                    if encoder_overloaded
-                        && last_overload_warn.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(30))
-                    {
-                        last_overload_warn = Some(Instant::now());
-                        log::warn!(
-                            "[abr] encoder sobrecarregado ({}): fila do encoder cheia ou quadros descartados; \
-                             o bitrate não é reduzido (isso não alivia o encoder). Use um preset mais rápido, \
-                             menos fps ou outra resolução.",
-                            cfg.primary_dest_id
-                        );
+                            .await
+                            {
+                                transport_err = Some(e);
+                                break;
+                            }
+                        }
+                        if let Some(e) = transport_err {
+                            break PersistentCycleOutcome::TransportError(e);
+                        }
                     }
+                    _ = abr_tick.tick() => {
+                        let dt_secs = interval_started.elapsed().as_secs_f32().max(0.25);
+                        let target_count = sessions.len().max(1) as f64;
+                        let measured_kbps = ((interval_bytes_sent as f64 / target_count) * 8.0
+                            / 1000.0
+                            / dt_secs as f64)
+                            .round() as u32;
 
-                    let decision = abr.evaluate(sample, Instant::now());
-                    sync_abr_runtime(runtime, abr, &cfg.primary_dest_id, Some(observed_kbps));
+                        let (ffmpeg_kbps, total_runtime_drops) = runtime
+                            .lock()
+                            .map(|rt| {
+                                (
+                                    rt.progress.bitrate_kbps,
+                                    rt.progress.dropped_frames.saturating_add(rt.dropped_input_chunks),
+                                )
+                            })
+                            .unwrap_or((0, last_runtime_drops));
+                        let observed_kbps = if measured_kbps > 0 { measured_kbps } else { ffmpeg_kbps };
+                        let runtime_drop_delta = total_runtime_drops.saturating_sub(last_runtime_drops);
+                        last_runtime_drops = total_runtime_drops;
 
-                    interval_write_lat_max_ms = 0.0;
-                    interval_bytes_sent = 0;
-                    interval_local_drops = 0;
-                    interval_started = Instant::now();
+                        let enc_occ = sender_occupancy(&enc_in_tx);
+                        let flv_occ = (flv_rx.len() as f32 / FLV_TAG_QUEUE_CAP as f32).clamp(0.0, 1.0);
 
-                    if let Some(new_kbps) = decision {
-                        log::info!(
-                            "[abr] hot-swap zero-disconnect ({}): {} -> {} kbps",
-                            cfg.names,
-                            *current_bitrate_kbps,
-                            new_kbps
+                        let (sample, encoder_overloaded) = split_congestion(
+                            enc_occ,
+                            flv_occ,
+                            interval_write_lat_max_ms,
+                            runtime_drop_delta
+                                .saturating_add(interval_local_drops.swap(0, Ordering::Relaxed)),
+                            observed_kbps,
                         );
-                        break PersistentCycleOutcome::HotSwap(new_kbps);
+                        if encoder_overloaded
+                            && last_overload_warn.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(30))
+                        {
+                            last_overload_warn = Some(Instant::now());
+                            log::warn!(
+                                "[abr] encoder sobrecarregado ({}): fila do encoder cheia ou quadros descartados; \
+                                 o bitrate não é reduzido (isso não alivia o encoder). Use um preset mais rápido, \
+                                 menos fps ou outra resolução.",
+                                cfg.primary_dest_id
+                            );
+                        }
+
+                        let decision = abr.evaluate(sample, Instant::now());
+                        sync_abr_runtime(runtime, abr, &cfg.primary_dest_id, Some(observed_kbps));
+
+                        interval_write_lat_max_ms = 0.0;
+                        interval_bytes_sent = 0;
+                        interval_started = Instant::now();
+
+                        if let Some(new_kbps) = decision {
+                            log::info!(
+                                "[abr] hot-swap zero-disconnect ({}): {} -> {} kbps",
+                                cfg.names,
+                                *current_bitrate_kbps,
+                                new_kbps
+                            );
+                            break PersistentCycleOutcome::HotSwap(new_kbps);
+                        }
                     }
                 }
             }
+        };
+        let outcome = tokio::select! {
+            outcome = publish => outcome,
+            _ = forward_video => PersistentCycleOutcome::Stop,
+            _ = forward_audio(audio_rx, &audio_pipe_tx) => PersistentCycleOutcome::Stop,
         };
 
         // Encerra APENAS o encoder FFmpeg local mantendo `sessions` RTMP vivas!
@@ -3083,10 +3223,10 @@ async fn run_classic_ffmpeg_cycle(
     current_bitrate_kbps: u32,
     abr: &mut DynamicBitrateController,
     runtime: &Arc<Mutex<GroupRuntimeState>>,
-    cached_init: &mut Option<Vec<u8>>,
+    cached_init: &mut Option<Bytes>,
     replay_init: bool,
-    rx: &mut mpsc::Receiver<Vec<u8>>,
-    audio_rx: &mut Option<mpsc::Receiver<Vec<u8>>>,
+    rx: &mut mpsc::Receiver<Bytes>,
+    audio_rx: &mut Option<mpsc::Receiver<Bytes>>,
     abr_rx: &mut watch::Receiver<DynamicBitrateSettings>,
     stop_rx: &mut watch::Receiver<bool>,
     failures: &mut u32,
@@ -3144,6 +3284,7 @@ async fn run_classic_ffmpeg_cycle(
     };
 
     let mut stdin = pipes.stdin;
+    drop_stale_input(cfg.input_mode, rx, audio_rx);
     let stderr = pipes.stderr;
     let log_ring = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(
         STDERR_RING_CAP,
@@ -3171,7 +3312,8 @@ async fn run_classic_ffmpeg_cycle(
     abr_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     abr_tick.tick().await;
 
-    let mut interval_write_lat_max_ms: f32 = 0.0;
+    let write_lat_max_ms = AtomicF32::default();
+    let queue_occupancy = AtomicF32::default();
     let mut last_runtime_drops: u64 = runtime
         .lock()
         .map(|rt| {
@@ -3181,106 +3323,114 @@ async fn run_classic_ffmpeg_cycle(
         })
         .unwrap_or(0);
 
-    let outcome = loop {
-        tokio::select! {
-            _ = &mut live_timer, if !live_promoted => {
-                live_promoted = true;
-                *failures = 0;
-                if let Ok(mut rt) = runtime.lock() {
-                    rt.state = "live".to_string();
-                    rt.error = None;
-                    rt.reconnect_attempt = 0;
-                }
+    // Escrita no FFmpeg ao lado do laço principal: com o encoder atrasado, o áudio, o botão de
+    // parar e a medição de congestionamento continuam respondendo.
+    let forward_video = async {
+        while let Some(chunk) = rx.recv().await {
+            if cfg.input_mode == MultistreamInputMode::WebmChunks && cached_init.is_none() {
+                *cached_init = Some(chunk.clone());
             }
-            _ = stop_rx.changed() => {
-                if *stop_rx.borrow() {
-                    break ClassicCycleOutcome::Stop;
-                }
-            }
-            Ok(()) = abr_rx.changed() => {
-                abr.update_settings(abr_rx.borrow().clone());
-                sync_abr_runtime(runtime, abr, &cfg.primary_dest_id, None);
-            }
-            maybe_chunk = rx.recv() => {
-                match maybe_chunk {
-                    Some(chunk) => {
-                        if cfg.input_mode == MultistreamInputMode::WebmChunks && cached_init.is_none() {
-                            *cached_init = Some(chunk.clone());
-                        }
-                        if let Some(ref mut w) = stdin {
-                            let write_start = Instant::now();
-                            if let Err(e) = w.write_all(&chunk).await {
-                                break ClassicCycleOutcome::Reconnect(redact_secrets(
-                                    &e.to_string(),
-                                    &secret_refs,
-                                ));
-                            }
-                            let lat_ms = write_start.elapsed().as_secs_f32() * 1000.0;
-                            if lat_ms > interval_write_lat_max_ms {
-                                interval_write_lat_max_ms = lat_ms;
-                            }
-                            if let Ok(mut rt) = runtime.lock() {
-                                rt.bytes_sent = rt.bytes_sent.saturating_add(chunk.len() as u64);
-                            }
-                        }
-                    }
-                    None => break ClassicCycleOutcome::Stop,
-                }
-            }
-            maybe_pcm = recv_opt_audio(audio_rx), if audio_rx.is_some() => {
-                match maybe_pcm {
-                    Some(pcm) => {
-                        if let Some(ref atx) = audio_pipe_tx {
-                            let _ = atx.try_send(pcm);
-                        }
-                    }
-                    None => {
-                        *audio_rx = None;
+            let Some(w) = stdin.as_mut() else {
+                continue;
+            };
+            let started = Instant::now();
+            let mut poll = tokio::time::interval(Duration::from_millis(100));
+            let write = w.write_all(&chunk);
+            tokio::pin!(write);
+            let written = loop {
+                tokio::select! {
+                    biased;
+                    res = &mut write => break res,
+                    _ = poll.tick() => {
+                        queue_occupancy.raise_to(rx.len() as f32 / rx.max_capacity().max(1) as f32);
+                        write_lat_max_ms.raise_to(started.elapsed().as_secs_f32() * 1000.0);
                     }
                 }
+            };
+            if let Err(e) = written {
+                return ClassicCycleOutcome::Reconnect(redact_secrets(
+                    &e.to_string(),
+                    &secret_refs,
+                ));
             }
-            _ = abr_tick.tick() => {
-                let (observed_kbps, total_drops) = runtime
-                    .lock()
-                    .map(|rt| {
-                        (
-                            rt.progress.bitrate_kbps,
-                            rt.progress.dropped_frames.saturating_add(rt.dropped_input_chunks),
-                        )
-                    })
-                    .unwrap_or((0, last_runtime_drops));
-                let drop_delta = total_drops.saturating_sub(last_runtime_drops);
-                last_runtime_drops = total_drops;
-
-                let sample = CongestionSample {
-                    queue_occupancy: (rx.len() as f32 / CHUNK_QUEUE_CAP as f32).clamp(0.0, 1.0),
-                    write_latency_ms: interval_write_lat_max_ms,
-                    dropped_frames_delta: drop_delta,
-                    observed_bitrate_kbps: observed_kbps,
-                };
-                interval_write_lat_max_ms = 0.0;
-
-                let decision = abr.evaluate(sample, Instant::now());
-                sync_abr_runtime(runtime, abr, &cfg.primary_dest_id, None);
-                if let Some(new_kbps) = decision {
-                    log::info!(
-                        "[abr] ajuste de bitrate em modo FFmpeg clássico ({}): {} -> {} kbps",
-                        cfg.names,
-                        current_bitrate_kbps,
-                        new_kbps
-                    );
-                    break ClassicCycleOutcome::HotSwap(new_kbps);
-                }
-            }
-            status = child.wait() => {
-                let reason = match status {
-                    Ok(st) if st.success() => format!("A transmissão para {} encerrou.", cfg.names),
-                    Ok(st) => format!("FFmpeg encerrou (código {:?})", st.code()),
-                    Err(e) => e.to_string(),
-                };
-                break ClassicCycleOutcome::Reconnect(reason);
+            write_lat_max_ms.raise_to(started.elapsed().as_secs_f32() * 1000.0);
+            if let Ok(mut rt) = runtime.lock() {
+                rt.bytes_sent = rt.bytes_sent.saturating_add(chunk.len() as u64);
             }
         }
+        ClassicCycleOutcome::Stop
+    };
+
+    let supervise = async {
+        loop {
+            tokio::select! {
+                _ = &mut live_timer, if !live_promoted => {
+                    live_promoted = true;
+                    *failures = 0;
+                    if let Ok(mut rt) = runtime.lock() {
+                        rt.state = "live".to_string();
+                        rt.error = None;
+                        rt.reconnect_attempt = 0;
+                    }
+                }
+                _ = stop_rx.changed() => {
+                    if *stop_rx.borrow() {
+                        break ClassicCycleOutcome::Stop;
+                    }
+                }
+                Ok(()) = abr_rx.changed() => {
+                    abr.update_settings(abr_rx.borrow().clone());
+                    sync_abr_runtime(runtime, abr, &cfg.primary_dest_id, None);
+                }
+                _ = abr_tick.tick() => {
+                    let (observed_kbps, total_drops) = runtime
+                        .lock()
+                        .map(|rt| {
+                            (
+                                rt.progress.bitrate_kbps,
+                                rt.progress.dropped_frames.saturating_add(rt.dropped_input_chunks),
+                            )
+                        })
+                        .unwrap_or((0, last_runtime_drops));
+                    let drop_delta = total_drops.saturating_sub(last_runtime_drops);
+                    last_runtime_drops = total_drops;
+
+                    let sample = CongestionSample {
+                        queue_occupancy: queue_occupancy.get().clamp(0.0, 1.0),
+                        write_latency_ms: write_lat_max_ms.get(),
+                        dropped_frames_delta: drop_delta,
+                        observed_bitrate_kbps: observed_kbps,
+                    };
+                    queue_occupancy.set(0.0);
+                    write_lat_max_ms.set(0.0);
+
+                    let decision = abr.evaluate(sample, Instant::now());
+                    sync_abr_runtime(runtime, abr, &cfg.primary_dest_id, None);
+                    if let Some(new_kbps) = decision {
+                        log::info!(
+                            "[abr] ajuste de bitrate em modo FFmpeg clássico ({}): {} -> {} kbps",
+                            cfg.names,
+                            current_bitrate_kbps,
+                            new_kbps
+                        );
+                        break ClassicCycleOutcome::HotSwap(new_kbps);
+                    }
+                }
+                status = child.wait() => {
+                    let reason = match status {
+                        Ok(st) if st.success() => format!("A transmissão para {} encerrou.", cfg.names),
+                        Ok(st) => format!("FFmpeg encerrou (código {:?})", st.code()),
+                        Err(e) => e.to_string(),
+                    };
+                    break ClassicCycleOutcome::Reconnect(reason);
+                }
+            }
+        }
+    };
+    let outcome = tokio::select! {
+        outcome = supervise => outcome,
+        outcome = forward_video => outcome,
+        _ = forward_audio(audio_rx, &audio_pipe_tx) => ClassicCycleOutcome::Stop,
     };
 
     drop(stdin);
@@ -3318,8 +3468,8 @@ async fn run_pipeline_supervisor(
     targets: Vec<ResolvedTarget>,
     options: GroupOptions,
     runtime: Arc<Mutex<GroupRuntimeState>>,
-    mut rx: mpsc::Receiver<Vec<u8>>,
-    mut audio_rx: Option<mpsc::Receiver<Vec<u8>>>,
+    mut rx: mpsc::Receiver<Bytes>,
+    mut audio_rx: Option<mpsc::Receiver<Bytes>>,
     mut abr_rx: watch::Receiver<DynamicBitrateSettings>,
     mut stop_rx: watch::Receiver<bool>,
 ) {
@@ -3374,7 +3524,7 @@ async fn run_pipeline_supervisor(
     // Falhas seguidas desde a última vez em que o grupo esteve no ar.
     let mut failures: u32 = 0;
     let mut pending_delay: Option<Duration> = None;
-    let mut cached_init: Option<Vec<u8>> = None;
+    let mut cached_init: Option<Bytes> = None;
     let mut replay_init_next = false;
     let mut persistent_rtmp_disabled = false;
     let mut had_ever_published_persistent = false;
@@ -4976,5 +5126,125 @@ mod audio_output_stream_tests {
         settings.sample_rate = 44_100;
         engine.set_audio_output(settings);
         assert_eq!(engine.audio_output.sample_rate, 44_100);
+    }
+
+    fn raw_group(
+        cap: usize,
+    ) -> (
+        PipelineGroup,
+        mpsc::Receiver<Bytes>,
+        mpsc::Receiver<Bytes>,
+        Arc<Mutex<GroupRuntimeState>>,
+    ) {
+        let (tx, rx) = mpsc::channel(cap);
+        let (atx, arx) = mpsc::channel(cap);
+        let runtime = Arc::new(Mutex::new(GroupRuntimeState {
+            dest_ids: vec!["a".into()],
+            orientation: CanvasOrientation::Horizontal,
+            state: "live".to_string(),
+            started_at: None,
+            bytes_sent: 0,
+            dropped_input_chunks: 0,
+            progress: FfmpegProgress::default(),
+            abr: AbrDestinationTelemetry::default(),
+            error: None,
+            reconnect_attempt: 0,
+            reconnect_max: 0,
+        }));
+        let (abr_settings_tx, _) = watch::channel(DynamicBitrateSettings::default());
+        let (stop_tx, _) = watch::channel(false);
+        let group = PipelineGroup {
+            orientation: CanvasOrientation::Horizontal,
+            input_mode: MultistreamInputMode::NativeRaw,
+            canvas_size: (2, 2),
+            tx,
+            audio_tx: Some(atx),
+            abr_settings_tx,
+            stop_tx,
+            task: tokio::spawn(async {}),
+            runtime: runtime.clone(),
+        };
+        (group, rx, arx, runtime)
+    }
+
+    #[tokio::test]
+    async fn stream_tap_delivers_while_the_engine_is_locked() {
+        let mut engine = MultistreamEngine::new();
+        let (group, mut rx, mut arx, runtime) = raw_group(2);
+        engine.tap.add(&group);
+        engine.groups.push(group);
+        engine.active = true;
+        let tap = engine.tap();
+        let engine = AsyncMutex::new(engine);
+        let guard = engine.lock().await;
+
+        assert_eq!(tap.wants_frames(), (true, false));
+        let frame = Bytes::from(vec![1u8; 16]);
+        tap.push_frame(CanvasOrientation::Horizontal, &frame);
+        tap.push_audio(&Bytes::from_static(&[0; 8]));
+        assert_eq!(
+            rx.try_recv().unwrap().as_ptr(),
+            frame.as_ptr(),
+            "o quadro chega sem cópia"
+        );
+        assert_eq!(arx.try_recv().unwrap().len(), 8);
+
+        // Tamanho errado e canvas errado não entram; fila cheia conta como descarte.
+        tap.push_frame(CanvasOrientation::Horizontal, &Bytes::from_static(&[0; 4]));
+        tap.push_frame(CanvasOrientation::Vertical, &frame);
+        assert!(rx.try_recv().is_err());
+        for _ in 0..3 {
+            tap.push_frame(CanvasOrientation::Horizontal, &frame);
+        }
+        assert_eq!(runtime.lock().unwrap().dropped_input_chunks, 1);
+
+        drop(guard);
+        engine.lock().await.stop();
+        assert_eq!(tap.wants_frames(), (false, false));
+        while rx.try_recv().is_ok() {}
+        assert!(rx.is_closed() || rx.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn stale_native_input_is_dropped_but_webm_packets_are_kept() {
+        let fill = || {
+            let (tx, rx) = mpsc::channel(16);
+            for i in 0..10u8 {
+                tx.try_send(Bytes::from(vec![i])).unwrap();
+            }
+            (tx, rx)
+        };
+        let (_tx, mut rx) = fill();
+        let (_atx, arx) = fill();
+        let mut audio = Some(arx);
+        drop_stale_input(MultistreamInputMode::NativeRaw, &mut rx, &mut audio);
+        assert_eq!(rx.len(), 1);
+        assert_eq!(rx.recv().await.unwrap()[0], 9, "fica o quadro mais novo");
+        assert_eq!(audio.unwrap().len(), AUDIO_START_BACKLOG);
+
+        let (_tx, mut rx) = fill();
+        drop_stale_input(MultistreamInputMode::WebmChunks, &mut rx, &mut None);
+        assert_eq!(rx.len(), 10);
+    }
+
+    #[tokio::test]
+    async fn audio_bridge_starts_from_the_present() {
+        let (addr, tx, task) = start_native_audio_bridge(MultistreamInputMode::NativeRaw).await;
+        let tx = tx.unwrap();
+        for i in 0..100u8 {
+            tx.try_send(Bytes::from(vec![i; 4])).unwrap();
+        }
+        let addr = addr.unwrap();
+        let mut sock = tokio::net::TcpStream::connect(addr.trim_start_matches("tcp://"))
+            .await
+            .unwrap();
+        let mut first = [0u8; 4];
+        sock.read_exact(&mut first).await.unwrap();
+        assert_eq!(first[0], 98, "só os últimos blocos");
+        drop(tx);
+        let mut rest = Vec::new();
+        sock.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(rest, vec![99u8; 4]);
+        task.unwrap().await.unwrap();
     }
 }

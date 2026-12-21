@@ -21,6 +21,7 @@ use crate::audio_mixer::AudioMixerEngine;
 use crate::audio_runtime::AudioRuntime;
 use crate::capture::CaptureManager;
 use crate::protocol::NdiSettings;
+use bytes::Bytes;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
 use std::path::PathBuf;
@@ -297,7 +298,7 @@ enum OutMsg {
         height: u32,
         fps_n: i32,
         fps_d: i32,
-        bgra: Vec<u8>,
+        bgra: Bytes,
     },
     Audio {
         samples: usize,
@@ -423,7 +424,7 @@ impl NdiOutput {
     }
 
     /// Enfileira um quadro BGRA do canvas (não bloqueia o pump).
-    pub fn push_video(&self, width: u32, height: u32, fps: f64, bgra: Vec<u8>) {
+    pub fn push_video(&self, width: u32, height: u32, fps: f64, bgra: Bytes) {
         if width == 0 || height == 0 || bgra.len() < (width as usize) * (height as usize) * 4 {
             return;
         }
@@ -535,14 +536,14 @@ impl NdiOutputs {
     }
 
     /// Envia o quadro do programa (se a saída estiver ativa).
-    pub fn push_program(&self, width: u32, height: u32, fps: f64, bgra: Vec<u8>) {
+    pub fn push_program(&self, width: u32, height: u32, fps: f64, bgra: Bytes) {
         if let Some(out) = &self.program {
             out.push_video(width, height, fps, bgra);
         }
     }
 
     /// Envia o quadro da prévia do estúdio (se a saída estiver ativa).
-    pub fn push_preview(&self, width: u32, height: u32, fps: f64, bgra: Vec<u8>) {
+    pub fn push_preview(&self, width: u32, height: u32, fps: f64, bgra: Bytes) {
         if let Some(out) = &self.preview {
             out.push_video(width, height, fps, bgra);
         }

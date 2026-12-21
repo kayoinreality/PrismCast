@@ -305,75 +305,69 @@ fn paint_toolbar(ui: &mut Ui, p: &mut ProjectorState, scenes: &[(String, String)
         .anchor(Align2::RIGHT_TOP, Vec2::new(-12.0, 12.0))
         .order(egui::Order::Foreground)
         .show(&ctx, |ui| {
-            GlassPanel::new()
-                .padding(Margin::symmetric(8, 6))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if p.kind == ProjectorKind::Scene {
-                            let current = p
-                                .scene_id
-                                .as_deref()
-                                .and_then(|id| scenes.iter().find(|(sid, _)| sid == id))
-                                .map_or_else(
-                                    || tr("Escolha uma cena").to_string(),
-                                    |(_, n)| n.clone(),
-                                );
-                            theme::GlassCombo::from_id_salt(("projector_scene", p.id))
-                                .selected_text(truncate(&current, 24))
-                                .show_ui(ui, |ui| {
-                                    for (sid, name) in scenes {
-                                        let selected = p.scene_id.as_deref() == Some(sid.as_str());
-                                        if ui.selectable_label(selected, name.as_str()).clicked() {
-                                            p.scene_id = Some(sid.clone());
-                                        }
+            let margin = Margin::symmetric(8, 6);
+            theme::glass_frame_show(ui, theme::GlassKind::Modal, margin, |ui| {
+                ui.horizontal(|ui| {
+                    if p.kind == ProjectorKind::Scene {
+                        let current = p
+                            .scene_id
+                            .as_deref()
+                            .and_then(|id| scenes.iter().find(|(sid, _)| sid == id))
+                            .map_or_else(|| tr("Escolha uma cena").to_string(), |(_, n)| n.clone());
+                        theme::GlassCombo::from_id_salt(("projector_scene", p.id))
+                            .selected_text(truncate(&current, 24))
+                            .show_ui(ui, |ui| {
+                                for (sid, name) in scenes {
+                                    let selected = p.scene_id.as_deref() == Some(sid.as_str());
+                                    if ui.selectable_label(selected, name.as_str()).clicked() {
+                                        p.scene_id = Some(sid.clone());
                                     }
-                                });
-                        }
-                        let fs_label = if p.fullscreen {
-                            tr("Janela")
-                        } else {
-                            tr("Tela cheia")
-                        };
-                        if theme::button(
-                            ui,
-                            fs_label,
-                            BtnOpts::new(Btn::Secondary)
-                                .icon(Icon::Monitor)
-                                .small()
-                                .selected(p.fullscreen),
-                        )
-                        .clicked()
-                        {
-                            p.fullscreen = !p.fullscreen;
-                        }
-                        if theme::button(
-                            ui,
-                            tr("Sempre no topo"),
-                            BtnOpts::new(Btn::Secondary)
-                                .small()
-                                .selected(p.always_on_top),
-                        )
-                        .clicked()
-                        {
-                            p.always_on_top = !p.always_on_top;
-                        }
-                        if theme::button(
-                            ui,
-                            tr("Ocultar cursor"),
-                            BtnOpts::new(Btn::Secondary).small().selected(p.hide_cursor),
-                        )
-                        .clicked()
-                        {
-                            p.hide_cursor = !p.hide_cursor;
-                        }
-                        if theme::button(ui, tr("Fechar"), BtnOpts::new(Btn::Ghost).small())
-                            .clicked()
-                        {
-                            p.closed = true;
-                            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-                        }
-                    });
+                                }
+                            });
+                    }
+                    let fs_label = if p.fullscreen {
+                        tr("Janela")
+                    } else {
+                        tr("Tela cheia")
+                    };
+                    if theme::button(
+                        ui,
+                        fs_label,
+                        BtnOpts::new(Btn::Secondary)
+                            .icon(Icon::Monitor)
+                            .small()
+                            .selected(p.fullscreen),
+                    )
+                    .clicked()
+                    {
+                        p.fullscreen = !p.fullscreen;
+                    }
+                    if theme::button(
+                        ui,
+                        tr("Sempre no topo"),
+                        BtnOpts::new(Btn::Secondary)
+                            .small()
+                            .selected(p.always_on_top),
+                    )
+                    .clicked()
+                    {
+                        p.always_on_top = !p.always_on_top;
+                    }
+                    if theme::button(
+                        ui,
+                        tr("Ocultar cursor"),
+                        BtnOpts::new(Btn::Secondary).small().selected(p.hide_cursor),
+                    )
+                    .clicked()
+                    {
+                        p.hide_cursor = !p.hide_cursor;
+                    }
+                    if theme::button(ui, tr("Fechar"), BtnOpts::new(Btn::Ghost).small()).clicked() {
+                        p.closed = true;
+                        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                    }
                 });
+            });
         });
 }
 
@@ -802,16 +796,14 @@ fn show_stats_window(app: &mut PrismCastNativeApp, ctx: &egui::Context) {
     stats.set_folder(recording_folder(app));
     let sample = stats.sample();
     let mut open = app.stats_open;
-    egui::Window::new(tr("Estatísticas"))
+    egui::Window::new(theme::window_title(ctx, tr("Estatísticas")))
         .open(&mut open)
         .default_width(400.0)
+        .default_pos(theme::centered_pos(ctx, egui::vec2(400.0, 460.0)))
         .resizable(true)
         .collapsible(false)
-        .frame(theme::glass_modal_frame())
-        .show(ctx, |ui| {
-            theme::glass_window_bg(ui);
-            show_stats_body(app, ui, sample)
-        });
+        .frame(theme::glass_modal_frame(ctx))
+        .show(ctx, |ui| show_stats_body(app, ui, sample));
     app.stats_open = open;
     if open {
         // Métricas mudam sem evento: atualiza ao menos uma vez por segundo.

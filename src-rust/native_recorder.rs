@@ -20,9 +20,14 @@ use crate::encoder::{
     audio_output_args, audio_output_notes, av_encoder_args_video, fps_string, video_filter_chain,
     AudioCodec, AudioSink, AudioTarget,
 };
-use crate::multistream::{resolve_ffmpeg_bin, start_native_audio_bridge, MultistreamInputMode};
+use crate::media_feed::pcm_to_bytes;
+use crate::multistream::{
+    resolve_ffmpeg_bin, start_native_audio_bridge, MultistreamInputMode, AUDIO_INPUT_QUEUE,
+    VIDEO_INPUT_QUEUE,
+};
 use crate::protocol::{AudioOutputSettings, EncoderSettings, RecordingFormat, VideoSettings};
 use crate::recorder::recording_extension;
+use bytes::Bytes;
 use chrono::{DateTime, Local};
 use std::collections::{HashSet, VecDeque};
 use std::fmt::Write as _;
@@ -51,12 +56,20 @@ pub const DEFAULT_FILENAME_PATTERN: &str = "PrismCast_%Y-%m-%d_%H-%M-%S";
 const SEGMENT_DIGITS: usize = 3;
 /// Intervalo em que o monitor verifica o tamanho do arquivo atual.
 const SPLIT_CHECK_INTERVAL: Duration = Duration::from_millis(500);
-/// Reamostragem assíncrona: estica ou encurta o áudio para acompanhar o vídeo. Depois rebaseia
-/// o áudio para começar em zero: a entrada TCP ainda não tem dados quando o FFmpeg sonda as
+/// Reamostragem assíncrona: estica ou encurta o áudio para acompanhar o vídeo.
+///
+/// O carimbo das entradas é o relógio de parede de quando o FFmpeg leu o bloco, então ele treme
+/// alguns milissegundos a cada leitura. Com `async=1000` o filtro perseguia esse tremor e mudava
+/// a velocidade do som o tempo todo: um tom de 1 kHz oscilava ~9 Hz, audível em música e em notas
+/// longas. Agora ele só age quando o desvio passa de 50 ms e corrige no máximo 48 amostras por
+/// segundo (0,1%, inaudível); acima de 200 ms (falha real na entrada) realinha de uma vez.
+///
+/// Depois rebaseia o áudio para começar em zero: a entrada TCP ainda não tem dados quando o FFmpeg sonda as
 /// entradas, então o deslocamento de início não é aplicado e o áudio sairia com carimbos de
 /// relógio de parede (~10^13 em 1/48000). O MP4 descarta esses pacotes e o arquivo ficava
 /// praticamente sem som; o MKV tolerava.
-pub(crate) const AUDIO_RESAMPLE_FILTER: &str = "aresample=async=1000,asetpts=PTS-STARTPTS";
+pub(crate) const AUDIO_RESAMPLE_FILTER: &str =
+    "aresample=async=48:min_comp=0.05:min_hard_comp=0.2,asetpts=PTS-STARTPTS";
 const MP4_FRAGMENT_FLAGS: &str = "+frag_keyframe+empty_moov+default_base_moof";
 const NO_ACTIVE_SESSION: &str = "Nenhuma gravação ativa";
 
@@ -283,7 +296,7 @@ pub fn build_recorder_args(
         .map(|s| s.to_string())
         .collect();
 
-    if format != RecordingFormat::Webm && detected == "h264_vaapi" {
+    if format != RecordingFormat::Webm && crate::encoder::needs_vaapi_device(encoder, detected) {
         args.extend(
             ["-vaapi_device", "/dev/dri/renderD128"]
                 .iter()
@@ -295,7 +308,7 @@ pub fn build_recorder_args(
     args.extend(
         [
             "-thread_queue_size",
-            "64",
+            VIDEO_INPUT_QUEUE,
             "-use_wallclock_as_timestamps",
             "1",
             "-f",
@@ -322,7 +335,7 @@ pub fn build_recorder_args(
                 args.extend(
                     [
                         "-thread_queue_size",
-                        "64",
+                        AUDIO_INPUT_QUEUE,
                         "-use_wallclock_as_timestamps",
                         "1",
                         "-f",
@@ -481,9 +494,9 @@ fn file_len(path: &Path) -> u64 {
 
 /// Canais que alimentam o processo atual do FFmpeg. `None` quando pausado ou sem processo.
 struct Pipes {
-    frame_tx: mpsc::Sender<Vec<u8>>,
+    frame_tx: mpsc::Sender<Bytes>,
     /// Um canal por faixa gravada, na mesma ordem de [`Shared::tracks`]. `None` = sem bridge.
-    audio_txs: Vec<Option<mpsc::Sender<Vec<u8>>>>,
+    audio_txs: Vec<Option<mpsc::Sender<Bytes>>>,
 }
 
 /// Um processo do FFmpeg e as tarefas que alimentam seus pipes.
@@ -661,6 +674,81 @@ impl Shared {
     fn install(&self, pipes: Option<Pipes>) -> Option<Pipes> {
         std::mem::replace(&mut *locked(&self.pipes), pipes)
     }
+
+    fn frame_len(&self) -> usize {
+        (self.cfg.width as usize)
+            .saturating_mul(self.cfg.height as usize)
+            .saturating_mul(4)
+    }
+
+    fn track_slot(&self, track: u8) -> Option<usize> {
+        self.tracks.iter().position(|&t| t == track)
+    }
+
+    fn push_frame(&self, bgra: Bytes) {
+        let guard = locked(&self.pipes);
+        // Pausado ou entre processos: não é perda, só não há para onde enviar.
+        let Some(pipes) = guard.as_ref() else {
+            return;
+        };
+        if bgra.len() != self.frame_len() || pipes.frame_tx.try_send(bgra).is_err() {
+            self.dropped_frames.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn push_track_pcm(&self, track: u8, pcm: &Bytes) {
+        // Faixa que a gravação não usa: nada a enviar.
+        let (Some(slot), false) = (self.track_slot(track), pcm.is_empty()) else {
+            return;
+        };
+        let guard = locked(&self.pipes);
+        let Some(Some(tx)) = guard.as_ref().and_then(|p| p.audio_txs.get(slot)) else {
+            return;
+        };
+        if tx.try_send(pcm.clone()).is_err() {
+            self.dropped_audio.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Entrada de quadros e áudio da gravação ativa, para as threads de tempo real.
+///
+/// O gravador fica atrás de um mutex assíncrono, ocupado enquanto a gravação inicia, pausa ou é
+/// consultada pela interface. O compositor e o mixer usavam `try_lock` e perdiam o quadro ou os
+/// 10 ms de áudio quando ele estava ocupado. Por aqui a entrega só disputa um mutex segurado por
+/// alguns nanossegundos.
+#[derive(Clone, Default)]
+pub struct RecorderTap(Arc<Mutex<Option<Arc<Shared>>>>);
+
+impl RecorderTap {
+    fn current(&self) -> Option<Arc<Shared>> {
+        locked(&self.0).clone()
+    }
+
+    fn set(&self, shared: Option<Arc<Shared>>) {
+        *locked(&self.0) = shared;
+    }
+
+    /// Há gravação ativa recebendo quadros (falso em pausa: não vale copiar o quadro).
+    pub fn wants_frames(&self) -> bool {
+        self.current()
+            .is_some_and(|s| !s.paused.load(Ordering::Acquire))
+    }
+
+    /// Enfileira um quadro BGRA do tamanho do canvas. Nunca bloqueia: com a fila cheia, descarta
+    /// e conta.
+    pub fn push_frame(&self, bgra: Bytes) {
+        if let Some(shared) = self.current() {
+            shared.push_frame(bgra);
+        }
+    }
+
+    /// Enfileira PCM `f32le` 48 kHz estéreo de uma faixa (ver [`pcm_to_bytes`]).
+    pub fn push_track_pcm(&self, track: u8, pcm: &Bytes) {
+        if let Some(shared) = self.current() {
+            shared.push_track_pcm(track, pcm);
+        }
+    }
 }
 
 /// Inicia um processo do FFmpeg com nome único. Devolve o segmento, os canais e o caminho que
@@ -750,7 +838,7 @@ async fn spawn_segment(
         return Err("Falha ao abrir a entrada do FFmpeg".to_string());
     };
 
-    let (frame_tx, frame_rx) = mpsc::channel::<Vec<u8>>(VIDEO_QUEUE_CAP);
+    let (frame_tx, frame_rx) = mpsc::channel::<Bytes>(VIDEO_QUEUE_CAP);
     let tail = Arc::new(Mutex::new(VecDeque::new()));
     let segment = Segment {
         dir: cfg.output_dir.clone(),
@@ -829,11 +917,17 @@ fn spawn_monitor(shared: Arc<Shared>) -> JoinHandle<()> {
 #[derive(Default)]
 pub struct NativeRecorder {
     session: Option<RecordingSession>,
+    tap: RecorderTap,
 }
 
 impl NativeRecorder {
     pub fn new() -> Self {
-        Self { session: None }
+        Self::default()
+    }
+
+    /// Entrada de quadros e áudio que não depende do lock deste gravador.
+    pub fn tap(&self) -> RecorderTap {
+        self.tap.clone()
     }
 
     pub fn is_active(&self) -> bool {
@@ -895,6 +989,7 @@ impl NativeRecorder {
             chain.current = Some(segment);
         }
         let monitor = spawn_monitor(shared.clone());
+        self.tap.set(Some(shared.clone()));
         self.session = Some(RecordingSession {
             shared,
             monitor: Some(monitor),
@@ -922,14 +1017,14 @@ impl NativeRecorder {
     /// quando a fila está cheia ou o tamanho não bate com o canvas da gravação.
     pub fn push_frame(&self, bgra: &[u8]) {
         if let Some(session) = self.session.as_ref() {
-            session.push_frame(bgra);
+            session.shared.push_frame(Bytes::copy_from_slice(bgra));
         }
     }
 
     /// Enfileira PCM f32 intercalado 48 kHz estéreo.
     pub fn push_track_pcm(&self, track: u8, pcm_f32: &[f32]) {
         if let Some(session) = self.session.as_ref() {
-            session.push_track_pcm(track, pcm_f32);
+            session.shared.push_track_pcm(track, &pcm_to_bytes(pcm_f32));
         }
     }
 
@@ -943,6 +1038,7 @@ impl NativeRecorder {
     /// Retira a sessão ativa sem esperar o FFmpeg. Quem chama deve soltar o lock do motor
     /// antes de chamar [`RecordingSession::finish`], que pode levar até 15 s.
     pub fn take_session(&mut self) -> Option<RecordingSession> {
+        self.tap.set(None);
         self.session.take()
     }
 }
@@ -1009,47 +1105,6 @@ impl RecordingSession {
         Ok(())
     }
 
-    fn push_frame(&self, bgra: &[u8]) {
-        let guard = locked(&self.shared.pipes);
-        // Pausado ou entre processos: não é perda, só não há para onde enviar.
-        let Some(pipes) = guard.as_ref() else {
-            return;
-        };
-        let cfg = &self.shared.cfg;
-        let expected = (cfg.width as usize)
-            .saturating_mul(cfg.height as usize)
-            .saturating_mul(4);
-        if bgra.len() != expected || pipes.frame_tx.try_send(bgra.to_vec()).is_err() {
-            self.shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    fn push_track_pcm(&self, track: u8, pcm_f32: &[f32]) {
-        // Faixa que a gravação não usa: nada a enviar.
-        let Some(slot) = self.shared.tracks.iter().position(|&t| t == track) else {
-            return;
-        };
-        let guard = locked(&self.shared.pipes);
-        let (Some(pipes), false) = (guard.as_ref(), pcm_f32.is_empty()) else {
-            return;
-        };
-        let Some(Some(tx)) = pipes.audio_txs.get(slot) else {
-            return;
-        };
-        let mut bytes = Vec::with_capacity(pcm_f32.len() * 4);
-        for &sample in pcm_f32 {
-            let clamped = if sample.is_finite() {
-                sample.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            };
-            bytes.extend_from_slice(&clamped.to_le_bytes());
-        }
-        if tx.try_send(bytes).is_err() {
-            self.shared.dropped_audio.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
     /// Fecha as entradas, espera o último processo finalizar (até 15 s, depois mata o processo)
     /// e devolve os arquivos gravados em ordem, ou uma mensagem em português explicando a falha.
     pub async fn finish(mut self) -> Result<Vec<PathBuf>, String> {
@@ -1085,7 +1140,7 @@ impl RecordingSession {
     }
 }
 
-fn spawn_frame_writer(mut stdin: PipeWriter, mut rx: mpsc::Receiver<Vec<u8>>) -> JoinHandle<()> {
+fn spawn_frame_writer(mut stdin: PipeWriter, mut rx: mpsc::Receiver<Bytes>) -> JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(frame) = rx.recv().await {
             if stdin.write_all(&frame).await.is_err() {
@@ -1490,6 +1545,46 @@ mod tests {
             audio_tracks: 1,
             audio_output: AudioOutputSettings::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn tap_delivers_while_the_recorder_is_locked_and_stops_with_the_session() {
+        let shared = Arc::new(Shared::new(test_config(
+            std::env::temp_dir(),
+            RecordingFormat::Mkv,
+            64,
+            0,
+            0,
+        )));
+        let (frame_tx, mut frames) = mpsc::channel(1);
+        let (audio_tx, mut audio) = mpsc::channel(4);
+        shared.install(Some(Pipes {
+            frame_tx,
+            audio_txs: vec![Some(audio_tx)],
+        }));
+        let rec = NativeRecorder::new();
+        let tap = rec.tap();
+        assert!(!tap.wants_frames());
+        rec.tap.set(Some(shared.clone()));
+        let rec = AsyncMutex::new(rec);
+        let mut guard = rec.lock().await;
+
+        assert!(tap.wants_frames());
+        let frame = Bytes::from(vec![3u8; 64 * 64 * 4]);
+        tap.push_frame(frame.clone());
+        tap.push_frame(frame.clone());
+        tap.push_track_pcm(1, &Bytes::from_static(&[0; 8]));
+        tap.push_track_pcm(2, &Bytes::from_static(&[0; 8]));
+        assert_eq!(frames.try_recv().unwrap().as_ptr(), frame.as_ptr());
+        assert_eq!(shared.dropped_frames.load(Ordering::Relaxed), 1);
+        assert!(audio.try_recv().is_ok());
+        assert!(audio.try_recv().is_err(), "faixa 2 não é gravada");
+
+        shared.paused.store(true, Ordering::Release);
+        assert!(!tap.wants_frames(), "em pausa não vale copiar o quadro");
+        shared.paused.store(false, Ordering::Release);
+        guard.take_session();
+        assert!(!tap.wants_frames());
     }
 
     /// Alimenta a sessão por `duration` com um quadro e 30 ms de áudio a cada 30 ms.

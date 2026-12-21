@@ -10,10 +10,12 @@
 
 use crate::capture::{self, CaptureManager, CaptureStatus, FrameBuffer};
 use crate::compositor::{capture_key_for_item, CompositorBackend, SceneLibrary, SoftwareBackend};
+use crate::media_feed::FramePool;
 use crate::media_source::{MediaRuntime, MediaTarget};
 use crate::protocol::{CanvasOrientation, Scene, SourceKind, SourceType, StudioCompositorSettings};
 use crate::rpc::AppEngine;
 use crate::text_source::{TextRuntime, TextTarget};
+use bytes::Bytes;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -394,6 +396,7 @@ fn collect_active_scenes(engine: &AppEngine) -> (Vec<Scene>, f64, bool, bool) {
 }
 
 fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: Arc<AtomicBool>) {
+    crate::priority::raise_current_thread(crate::priority::ThreadRole::Video);
     let mut loaded_images: HashMap<String, u64> = HashMap::new();
     let mut media = MediaRuntime::new(crate::multistream::resolve_ffmpeg_bin(None));
     let mut text = TextRuntime::new();
@@ -402,9 +405,10 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
     let mut video_fx = crate::video_filters::FilterEngine::new();
     let mut ndi_sources = crate::ndi::NdiSourceManager::new();
     let mut scene_thumbs = SceneThumbRenderer::new();
+    let frame_pool = FramePool::new();
+    let mut pacer = FramePacer::new(Instant::now());
 
     while !stop.load(Ordering::Relaxed) {
-        let tick_start = Instant::now();
         let ts_ms = now_ms();
         let (scenes, fps, _dual, studio_mode) = collect_active_scenes(&engine);
         let frame_interval = Duration::from_secs_f64(1.0 / fps);
@@ -721,12 +725,10 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
 
         // 3. Executa o compositor Rust (`wgpu` GPU ou fallback software) e publica prévias
         frame_seq = frame_seq.saturating_add(1);
-        let mut vcam_frame: Option<(CanvasOrientation, u32, u32, Vec<u8>)> = None;
-        let mut stream_frame_h: Option<Vec<u8>> = None;
-        let mut stream_frame_v: Option<Vec<u8>> = None;
-        let mut record_frame: Option<Vec<u8>> = None;
-        let mut ndi_program: Option<(u32, u32, Vec<u8>)> = None;
-        let mut ndi_preview: Option<(u32, u32, Vec<u8>)> = None;
+        // Um quadro por canvas, dividido entre todas as saídas que o usam.
+        let mut program_out: Option<(u32, u32, Bytes)> = None;
+        let mut vertical_out: Option<(u32, u32, Bytes)> = None;
+        let mut preview_out: Option<(u32, u32, Bytes)> = None;
         let (ndi_prog_on, ndi_prev_on) = engine
             .ndi_outputs
             .try_lock()
@@ -741,21 +743,19 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
             }
         });
 
-        let stream_req = engine.multistream.try_lock().ok().and_then(|ms| {
-            let st = ms.status();
-            if st.active && ms.is_native_mode() {
-                Some((st.horizontalLive, st.verticalLive))
-            } else {
-                None
-            }
-        });
-
+        let (stream_h, stream_v) = engine.stream_tap.wants_frames();
         // Gravação nativa: só o programa horizontal é gravado.
-        let record_req = engine
-            .native_recorder
-            .try_lock()
-            .map(|r| r.is_active())
-            .unwrap_or(false);
+        let record_req = engine.recorder_tap.wants_frames();
+        let need_program = stream_h
+            || record_req
+            || ndi_prog_on
+            || vcam_req == Some(CanvasOrientation::Horizontal);
+        let need_vertical = stream_v || vcam_req == Some(CanvasOrientation::Vertical);
+        let need_preview = ndi_prev_on && studio_mode;
+        if !(need_program || need_vertical || need_preview) {
+            // Nenhuma saída ativa: os buffers de quadro voltam para o sistema.
+            frame_pool.trim();
+        }
 
         if let (Ok(cm), Ok(mut comp)) = (engine.capture.lock(), engine.compositor.lock()) {
             comp.tick(&cm, ts_ms, None);
@@ -788,40 +788,16 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
                 );
             }
 
-            if let Some(orient) = vcam_req {
-                let src = match orient {
-                    CanvasOrientation::Horizontal => &comp.program,
-                    CanvasOrientation::Vertical => &comp.vertical,
-                };
-                vcam_frame = Some((orient, src.width, src.height, src.bgra.clone()));
+            let share =
+                |fb: &capture::FrameBuffer| Some((fb.width, fb.height, frame_pool.copy(&fb.bgra)));
+            if need_program {
+                program_out = share(&comp.program);
             }
-
-            if let Some((need_h, need_v)) = stream_req {
-                if need_h {
-                    stream_frame_h = Some(comp.program.bgra.clone());
-                }
-                if need_v {
-                    stream_frame_v = Some(comp.vertical.bgra.clone());
-                }
+            if need_vertical {
+                vertical_out = share(&comp.vertical);
             }
-
-            if record_req {
-                record_frame = Some(comp.program.bgra.clone());
-            }
-
-            if ndi_prog_on {
-                ndi_program = Some((
-                    comp.program.width,
-                    comp.program.height,
-                    comp.program.bgra.clone(),
-                ));
-            }
-            if ndi_prev_on && studio_mode {
-                ndi_preview = Some((
-                    comp.preview.width,
-                    comp.preview.height,
-                    comp.preview.bgra.clone(),
-                ));
+            if need_preview {
+                preview_out = share(&comp.preview);
             }
         }
 
@@ -831,43 +807,75 @@ fn run_pump_loop(engine: Arc<AppEngine>, previews: Arc<NativePreviewHub>, stop: 
         run_scene_thumbs(&engine, &previews, &mut scene_thumbs, frame_seq);
 
         // 4. Alimenta Câmera Virtual e Multistream nativo sem segurar lock do compositor
-        if let Some((_orient, w, h, bgra)) = vcam_frame {
-            if let Ok(mut vc) = engine.virtual_cam.lock() {
-                let _ = vc.push_frame_bgra(w, h, &bgra);
+        // Gravação e transmissão primeiro: são as saídas em que um quadro atrasado aparece.
+        if let Some((_, _, bgra)) = &program_out {
+            if record_req {
+                engine.recorder_tap.push_frame(bgra.clone());
+            }
+            if stream_h {
+                engine
+                    .stream_tap
+                    .push_frame(CanvasOrientation::Horizontal, bgra);
             }
         }
-        if ndi_program.is_some() || ndi_preview.is_some() {
+        if let (true, Some((_, _, bgra))) = (stream_v, &vertical_out) {
+            engine
+                .stream_tap
+                .push_frame(CanvasOrientation::Vertical, bgra);
+        }
+        let vcam_out = match vcam_req {
+            Some(CanvasOrientation::Horizontal) => program_out.as_ref(),
+            Some(CanvasOrientation::Vertical) => vertical_out.as_ref(),
+            None => None,
+        };
+        if let Some((w, h, bgra)) = vcam_out {
+            if let Ok(mut vc) = engine.virtual_cam.lock() {
+                let _ = vc.push_frame_bgra(*w, *h, bgra);
+            }
+        }
+        if ndi_prog_on || preview_out.is_some() {
             if let Ok(o) = engine.ndi_outputs.try_lock() {
-                if let Some((w, h, bgra)) = ndi_program {
+                if let (true, Some((w, h, bgra))) = (ndi_prog_on, program_out) {
                     o.push_program(w, h, fps, bgra);
                 }
-                if let Some((w, h, bgra)) = ndi_preview {
+                if let Some((w, h, bgra)) = preview_out {
                     o.push_preview(w, h, fps, bgra);
                 }
             }
         }
-        if let Some(bgra) = record_frame {
-            if let Ok(nr) = engine.native_recorder.try_lock() {
-                nr.push_frame(&bgra);
-            }
-        }
-        if stream_frame_h.is_some() || stream_frame_v.is_some() {
-            if let Ok(mut ms) = engine.multistream.try_lock() {
-                if let Some(bgra) = stream_frame_h {
-                    ms.push_native_frame(CanvasOrientation::Horizontal, &bgra);
-                }
-                if let Some(bgra) = stream_frame_v {
-                    ms.push_native_frame(CanvasOrientation::Vertical, &bgra);
-                }
-            }
-        }
 
-        let spent = tick_start.elapsed();
-        if spent < frame_interval {
-            std::thread::sleep(frame_interval - spent);
+        if let Some(wait) = pacer.next_wait(Instant::now(), frame_interval) {
+            std::thread::sleep(wait);
         }
     }
     ndi_sources.stop_all();
+}
+
+/// Ritmo do laço de composição, por prazo absoluto.
+///
+/// Dormir `intervalo - tempo gasto` soma, a cada quadro, o quanto o sistema demora a acordar a
+/// thread: a 60 fps isso virava ~57 quadros por segundo e o FFmpeg repetia os que faltavam (engasgo
+/// visível em movimento). Com um prazo fixo por quadro, o atraso de um é descontado do próximo.
+struct FramePacer {
+    deadline: Instant,
+}
+
+impl FramePacer {
+    fn new(now: Instant) -> Self {
+        Self { deadline: now }
+    }
+
+    /// Quanto dormir até o próximo quadro (`None` = já está na hora).
+    fn next_wait(&mut self, now: Instant, interval: Duration) -> Option<Duration> {
+        self.deadline += interval;
+        // Mais de um quadro atrasado: recomeça daqui em vez de disparar quadros em rajada.
+        if now > self.deadline + interval {
+            self.deadline = now;
+        }
+        self.deadline
+            .checked_duration_since(now)
+            .filter(|d| !d.is_zero())
+    }
 }
 
 #[cfg(test)]
@@ -1097,5 +1105,30 @@ mod scene_thumb_tests {
             ticks
         );
         assert!(rendered_total > 0);
+    }
+
+    #[test]
+    fn pacer_discounts_late_wakeups_and_does_not_burst_after_a_stall() {
+        let interval = Duration::from_millis(16);
+        let start = Instant::now();
+        let mut pacer = FramePacer::new(start);
+        let mut now = start;
+        // Cada quadro gasta 5 ms e o sistema acorda a thread 1 ms atrasada.
+        for _ in 0..100 {
+            now += Duration::from_millis(5);
+            if let Some(wait) = pacer.next_wait(now, interval) {
+                now += wait + Duration::from_millis(1);
+            }
+        }
+        let drift = now - start;
+        assert!(
+            drift <= interval * 100 + Duration::from_millis(1),
+            "100 quadros levaram {drift:?}: o atraso acumulou"
+        );
+
+        // Travou 1 s: volta ao ritmo normal, sem disparar 60 quadros seguidos.
+        now += Duration::from_secs(1);
+        assert_eq!(pacer.next_wait(now, interval), None);
+        assert_eq!(pacer.next_wait(now, interval), Some(interval));
     }
 }

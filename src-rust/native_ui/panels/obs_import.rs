@@ -246,16 +246,15 @@ pub(crate) fn show_obs_import_window(app: &mut PrismCastNativeApp, ctx: &Context
     }
     let mut open = true;
     theme::glass_modal_scrim(ctx, "obs_import");
-    egui::Window::new(tr("Importar do OBS"))
+    egui::Window::new(theme::window_title(ctx, tr("Importar do OBS")))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
         .default_width(560.0)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .order(egui::Order::Foreground)
-        .frame(theme::glass_modal_frame())
+        .frame(theme::glass_modal_frame(ctx))
         .show(ctx, |ui| {
-            theme::glass_window_bg(ui);
             step_indicator(ui, app.obs_import.step);
             ui.add_space(10.0);
             if let Some(err) = app.obs_import.error.clone() {
@@ -285,44 +284,6 @@ pub(crate) fn show_obs_import_window(app: &mut PrismCastNativeApp, ctx: &Context
     if !open {
         app.obs_import_open = false;
     }
-}
-
-/// Cartão da tela de Ajustes que abre o assistente.
-pub(crate) fn show_obs_import_card(app: &mut PrismCastNativeApp, ui: &mut Ui) {
-    let prism = ui.ctx().prism_theme();
-    GlassCard::new()
-        .elevation(GlassElevation::Elevated)
-        .padding(Margin::same(16))
-        .fill_width(true)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                theme::icon(ui, Icon::Download, 16.0, prism.palette.accent);
-                ui.label(theme::text(
-                    ui,
-                    tr("Migrar do OBS"),
-                    15.5,
-                    FontWeight::Semibold,
-                    prism.palette.text_primary,
-                ));
-            });
-            ui.label(theme::text(
-                ui,
-                tr("Traga cenas, fontes, filtros, canais de áudio e o perfil de saída do OBS Studio em um passo. Nada muda até a confirmação final."),
-                12.0,
-                FontWeight::Regular,
-                prism.palette.text_secondary,
-            ));
-            ui.add_space(10.0);
-            if theme::button(
-                ui,
-                tr("Importar do OBS"),
-                BtnOpts::new(Btn::Secondary).icon(Icon::Download).height(34.0),
-            )
-            .clicked()
-            {
-                app.obs_import_open = true;
-            }
-        });
 }
 
 fn step_indicator(ui: &mut Ui, current: usize) {

@@ -15,10 +15,22 @@ pub const FRAME_BYTES: usize = CHANNELS * std::mem::size_of::<f32>(); // 8 bytes
 /// Número de faixas de áudio de saída (até 6, como no OBS).
 pub const AUDIO_TRACKS: usize = 6;
 const ALL_TRACKS_MASK: u8 = (1 << AUDIO_TRACKS) - 1;
-const RING_CAP_FRAMES: usize = SAMPLE_RATE_HZ * 2; // 2 s
+/// 500 ms: o dobro do máximo em espera. A outra metade guarda áudio já tocado, usado nas emendas.
+const RING_CAP_FRAMES: usize = MAX_RING_FRAMES * 2;
 const TARGET_RING_FRAMES: usize = (SAMPLE_RATE_HZ * 40) / 1000; // 40 ms
 const MAX_RING_FRAMES: usize = (SAMPLE_RATE_HZ * 250) / 1000; // 250 ms
 const MICRO_FADE_FRAMES: usize = (SAMPLE_RATE_HZ * 3) / 1000; // 144 frames = 3 ms
+const SPLICE_FRAMES: usize = (SAMPLE_RATE_HZ * 5) / 1000; // emenda de 5 ms
+/// Correção de deriva: o relógio da placa de som nunca bate com o do sistema, então a espera
+/// cresce ou encolhe aos poucos. A cada segundo, o menor nível visto decide se há emenda.
+const DRIFT_WINDOW_QUANTA: u32 = 100;
+const DRIFT_HIGH_FRAMES: usize = (SAMPLE_RATE_HZ * 60) / 1000;
+const DRIFT_HIGH_TARGET: usize = (SAMPLE_RATE_HZ * 30) / 1000;
+const DRIFT_LOW_FRAMES: usize = (SAMPLE_RATE_HZ * 5) / 1000;
+const DRIFT_LOW_REWIND: usize = (SAMPLE_RATE_HZ * 20) / 1000;
+/// Quanta processados em silêncio depois que a fonte para, para a cauda dos efeitos sair inteira.
+const FILTER_TAIL_QUANTA: usize = 10;
+const PLUGIN_TAIL_QUANTA: usize = 400; // 4 s de reverb/eco
 /// Atraso máximo de um canal: +20 000 ms (maior offset) mais 950 ms de compensação, que é o
 /// teto para offsets negativos (ver [`compensation_ms`]). Em 48 kHz estéreo f32 isso ocupa
 /// cerca de 8 MB por canal, e só é alocado para canais que realmente têm atraso.
@@ -154,6 +166,7 @@ impl Default for TruePeakDetector {
 
 /// Ring buffer de áudio f32 estéreo alinhado a frames (8 bytes = L+R).
 /// Nunca permite leitura/escrita parcial de frame (sem inversão L/R) nem wraparound silencioso.
+/// Todo corte (falta de dados, ressincronização, deriva) passa por fade ou emenda: sem estalo.
 pub struct StereoFrameRing {
     buf: Vec<f32>,
     cap_frames: usize,
@@ -164,6 +177,16 @@ pub struct StereoFrameRing {
     fade_in_remaining: usize,
     byte_tail: [u8; FRAME_BYTES],
     byte_tail_len: usize,
+    /// Frames já tocados que continuam íntegros logo antes de `read_frame`.
+    history_frames: usize,
+    /// Emenda em curso: posição antiga, tocada em fade-out sob a nova.
+    splice_frame: usize,
+    splice_remaining: usize,
+    /// Último frame entregue, de onde parte o fade-out quando os dados acabam.
+    last: (f32, f32),
+    window_quanta: u32,
+    window_min: usize,
+    window_pushed: usize,
 }
 
 impl StereoFrameRing {
@@ -179,6 +202,13 @@ impl StereoFrameRing {
             fade_in_remaining: 0,
             byte_tail: [0u8; FRAME_BYTES],
             byte_tail_len: 0,
+            history_frames: 0,
+            splice_frame: 0,
+            splice_remaining: 0,
+            last: (0.0, 0.0),
+            window_quanta: 0,
+            window_min: usize::MAX,
+            window_pushed: 0,
         }
     }
 
@@ -244,45 +274,134 @@ impl StereoFrameRing {
         self.buf[idx + 1] = r;
         self.write_frame = (self.write_frame + 1) % self.cap_frames;
         self.buffered_frames += 1;
+        self.window_pushed += 1;
+        self.history_frames = self
+            .history_frames
+            .min(self.cap_frames - self.buffered_frames);
 
         if self.buffered_frames > MAX_RING_FRAMES {
             // Ressincroniza para TARGET_RING_FRAMES sem descartar alinhamento de frame.
-            let drop_frames = self.buffered_frames - TARGET_RING_FRAMES;
-            self.read_frame = (self.read_frame + drop_frames) % self.cap_frames;
-            self.buffered_frames = TARGET_RING_FRAMES;
-            self.fade_in_remaining = MICRO_FADE_FRAMES;
+            self.skip_ahead(self.buffered_frames - TARGET_RING_FRAMES);
         }
     }
 
-    /// Lê um quantum completo (`out.len() / 2` frames) com micro-fade de 3ms após underrun/resync.
+    fn begin_splice(&mut self) {
+        // Antes de tocar não há o que emendar.
+        if self.primed {
+            self.splice_frame = self.read_frame;
+            self.splice_remaining = SPLICE_FRAMES;
+        }
+    }
+
+    /// Pula `frames` de áudio em espera (atrasado demais), emendando com o que tocaria agora.
+    fn skip_ahead(&mut self, frames: usize) {
+        self.begin_splice();
+        self.read_frame = (self.read_frame + frames) % self.cap_frames;
+        self.buffered_frames -= frames;
+        self.history_frames =
+            (self.history_frames + frames).min(self.cap_frames - self.buffered_frames);
+    }
+
+    /// Repete `frames` já tocados para recompor a espera, emendando com o que tocaria agora.
+    fn rewind(&mut self, frames: usize) {
+        self.begin_splice();
+        self.read_frame = (self.read_frame + self.cap_frames - frames) % self.cap_frames;
+        self.buffered_frames += frames;
+        self.history_frames -= frames;
+    }
+
+    /// Fim de janela: compensa a diferença entre o relógio da fonte e o do mixer.
+    fn correct_drift(&mut self) {
+        self.window_quanta += 1;
+        self.window_min = self.window_min.min(self.buffered_frames);
+        if self.window_quanta < DRIFT_WINDOW_QUANTA {
+            return;
+        }
+        let min = self.window_min;
+        // Fonte parando não é deriva: só repete áudio se ela entregou ~1 s neste 1 s.
+        let flowing = self.window_pushed * 10 >= DRIFT_WINDOW_QUANTA as usize * QUANTUM_FRAMES * 9;
+        self.window_quanta = 0;
+        self.window_min = usize::MAX;
+        self.window_pushed = 0;
+        if min > DRIFT_HIGH_FRAMES {
+            self.skip_ahead(min - DRIFT_HIGH_TARGET);
+        } else if min < DRIFT_LOW_FRAMES
+            && flowing
+            && self.history_frames >= DRIFT_LOW_REWIND + SPLICE_FRAMES
+        {
+            self.rewind(DRIFT_LOW_REWIND);
+        }
+    }
+
+    /// Próximo frame, já com fade-in e emenda aplicados.
+    #[inline]
+    fn next_frame(&mut self) -> (f32, f32) {
+        let idx = self.read_frame * CHANNELS;
+        let (mut l, mut r) = (self.buf[idx], self.buf[idx + 1]);
+        if self.splice_remaining > 0 {
+            let old = self.splice_frame * CHANNELS;
+            let g = self.splice_remaining as f32 / (SPLICE_FRAMES + 1) as f32;
+            l += (self.buf[old] - l) * g;
+            r += (self.buf[old + 1] - r) * g;
+            self.splice_frame = (self.splice_frame + 1) % self.cap_frames;
+            self.splice_remaining -= 1;
+        }
+        if self.fade_in_remaining > 0 {
+            let done = MICRO_FADE_FRAMES - self.fade_in_remaining + 1;
+            let g = (done as f32 / MICRO_FADE_FRAMES as f32).min(1.0);
+            l *= g;
+            r *= g;
+            self.fade_in_remaining -= 1;
+        }
+        self.read_frame = (self.read_frame + 1) % self.cap_frames;
+        self.buffered_frames -= 1;
+        self.history_frames += 1;
+        self.last = (l, r);
+        (l, r)
+    }
+
+    /// Lê um quantum completo (`out.len() / 2` frames). Devolve `false` quando não há áudio.
+    /// Se os dados acabam no meio, toca o que resta e desce até o silêncio em 3 ms.
     pub fn read_quantum(&mut self, out: &mut [f32]) -> bool {
         let frames = out.len() / CHANNELS;
         if !self.primed && self.buffered_frames >= TARGET_RING_FRAMES {
             self.primed = true;
             self.fade_in_remaining = MICRO_FADE_FRAMES;
+            self.window_quanta = 0;
+            self.window_min = usize::MAX;
+            self.window_pushed = 0;
         }
-        if !self.primed || self.buffered_frames < frames {
-            self.primed = false;
+        if !self.primed {
             out.fill(0.0);
             return false;
         }
 
-        for f in 0..frames {
-            let idx = self.read_frame * CHANNELS;
-            let mut l = self.buf[idx];
-            let mut r = self.buf[idx + 1];
-            if self.fade_in_remaining > 0 {
-                let done = MICRO_FADE_FRAMES - self.fade_in_remaining + 1;
-                let g = (done as f32 / MICRO_FADE_FRAMES as f32).min(1.0);
-                l *= g;
-                r *= g;
-                self.fade_in_remaining -= 1;
+        if self.buffered_frames < frames {
+            let have = self.buffered_frames;
+            let fade_from = have.saturating_sub(MICRO_FADE_FRAMES).min(frames);
+            for f in 0..frames {
+                let (l, r) = if self.buffered_frames > 0 {
+                    self.next_frame()
+                } else {
+                    self.last
+                };
+                let into = (f + 1).saturating_sub(fade_from);
+                let g = 1.0 - (into as f32 / MICRO_FADE_FRAMES as f32).min(1.0);
+                out[f * 2] = l * g;
+                out[f * 2 + 1] = r * g;
             }
+            self.primed = false;
+            self.splice_remaining = 0;
+            self.last = (0.0, 0.0);
+            return true;
+        }
+
+        for f in 0..frames {
+            let (l, r) = self.next_frame();
             out[f * 2] = l;
             out[f * 2 + 1] = r;
-            self.read_frame = (self.read_frame + 1) % self.cap_frames;
         }
-        self.buffered_frames -= frames;
+        self.correct_drift();
         true
     }
 }
@@ -646,11 +765,32 @@ impl Limiter {
             self.gain = target_gain;
         } else {
             self.gain += (1.0 - self.gain) * self.release_coeff;
+            if self.gain > 0.9999 {
+                self.gain = 1.0;
+            }
         }
         (
             (l * self.gain).clamp(-self.ceiling_lin, self.ceiling_lin),
             (r * self.gain).clamp(-self.ceiling_lin, self.ceiling_lin),
         )
+    }
+}
+
+/// Limitador de um barramento: transparente abaixo de 0 dBFS. Substitui o corte seco, que
+/// distorcia quando a soma dos canais passava do teto.
+struct BusLimiter(Limiter);
+
+impl BusLimiter {
+    fn new() -> Self {
+        let mut lim = Limiter::new();
+        lim.configure(true, 0.0);
+        Self(lim)
+    }
+
+    fn process(&mut self, block: &mut [f32]) {
+        for frame in block.as_chunks_mut::<CHANNELS>().0 {
+            (frame[0], frame[1]) = self.0.process_frame(frame[0], frame[1]);
+        }
     }
 }
 
@@ -686,6 +826,7 @@ pub fn mix_into_tracks(
 pub struct TrackBuffers {
     pub mask: u8,
     pub bufs: Vec<Vec<f32>>,
+    limiters: Vec<BusLimiter>,
 }
 
 impl TrackBuffers {
@@ -695,6 +836,7 @@ impl TrackBuffers {
             bufs: (0..AUDIO_TRACKS)
                 .map(|_| vec![0.0; QUANTUM_SAMPLES])
                 .collect(),
+            limiters: (0..AUDIO_TRACKS).map(|_| BusLimiter::new()).collect(),
         }
     }
 
@@ -712,11 +854,9 @@ impl TrackBuffers {
     }
 
     fn finish(&mut self) {
-        for (t, buf) in self.bufs.iter_mut().enumerate() {
+        for (t, (buf, lim)) in self.bufs.iter_mut().zip(&mut self.limiters).enumerate() {
             if self.mask & (1 << t) != 0 {
-                for s in buf.iter_mut() {
-                    *s = s.clamp(-1.0, 1.0);
-                }
+                lim.process(buf);
             }
         }
     }
@@ -737,6 +877,33 @@ pub fn compensation_ms(offsets: impl Iterator<Item = i32>) -> i32 {
 }
 
 // ------------------------------------------------------------------ Channel Strip & Mixer Engine
+
+/// Ganhos que mudam com um clique ou um arraste. São aplicados em rampa ao longo do quantum:
+/// trocar o valor de uma vez faz um degrau na onda, ouvido como estalo.
+#[derive(Clone, Copy, PartialEq)]
+struct StripGains {
+    pre: f32,
+    fader: f32,
+    program: f32,
+    monitor: f32,
+    left: f32,
+    right: f32,
+}
+
+impl StripGains {
+    #[inline]
+    fn lerp(self, to: Self, t: f32) -> Self {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        Self {
+            pre: mix(self.pre, to.pre),
+            fader: mix(self.fader, to.fader),
+            program: mix(self.program, to.program),
+            monitor: mix(self.monitor, to.monitor),
+            left: mix(self.left, to.left),
+            right: mix(self.right, to.right),
+        }
+    }
+}
 
 struct ChannelStrip {
     config: AudioChannel,
@@ -760,10 +927,14 @@ struct ChannelStrip {
     duck_attack_coeff: f32,
     duck_release_coeff: f32,
     in_scene: bool,
+    /// Ganhos do fim do quantum anterior (`None` até o primeiro).
+    gains: Option<StripGains>,
+    /// Quanta que ainda faltam processar depois do fim do áudio de entrada.
+    tail_quanta: usize,
     quantum_buf: Vec<f32>,
     left_buf: Vec<f32>,
     right_buf: Vec<f32>,
-    /// Bloco estéreo pós-fader deste canal, usado para as faixas (ver [`mix_into_tracks`]).
+    /// Bloco estéreo deste canal como ele entra no Program Bus, usado para as faixas (ver [`mix_into_tracks`]).
     post_buf: Vec<f32>,
     /// Mono antes do balanço (`AudioChannel::mono`).
     mono: bool,
@@ -807,6 +978,8 @@ impl ChannelStrip {
             duck_attack_coeff: 1.0 - (-1.0 / (0.015 * SAMPLE_RATE)).exp(),
             duck_release_coeff: 1.0 - (-1.0 / (0.35 * SAMPLE_RATE)).exp(),
             in_scene: true,
+            gains: None,
+            tail_quanta: 0,
             quantum_buf: vec![0.0; QUANTUM_SAMPLES],
             left_buf: vec![0.0; QUANTUM_FRAMES],
             right_buf: vec![0.0; QUANTUM_FRAMES],
@@ -876,7 +1049,16 @@ impl ChannelStrip {
         true_peak: bool,
     ) {
         let has_audio = self.ring.read_quantum(&mut self.quantum_buf);
-        if !has_audio {
+        if has_audio {
+            // Atraso, filtros e plugins ainda têm som para soltar depois que a fonte para.
+            let plugins = self.plugins.slot_count() > 0 || !self.plugin_fx.is_empty();
+            self.tail_quanta = self.delay.delay_frames.div_ceil(QUANTUM_FRAMES)
+                + FILTER_TAIL_QUANTA
+                + if plugins { PLUGIN_TAIL_QUANTA } else { 0 };
+        } else if self.tail_quanta > 0 {
+            self.tail_quanta -= 1;
+        } else {
+            self.gains = None;
             self.last_input_db = MIN_DB;
             self.last_peak_db = MIN_DB;
             self.meter_peak_db = MIN_DB;
@@ -910,6 +1092,25 @@ impl ChannelStrip {
             1.0
         };
 
+        let (left, right) = self.balance_gains;
+        let to = StripGains {
+            pre: self.pre_gain_lin,
+            fader: self.fader_lin,
+            program: to_program,
+            monitor: to_monitor,
+            left,
+            right,
+        };
+        let from = self.gains.replace(to).unwrap_or(to);
+        let ramping = from != to;
+        let gains_at = |f: usize| {
+            if ramping {
+                from.lerp(to, (f + 1) as f32 / QUANTUM_FRAMES as f32)
+            } else {
+                to
+            }
+        };
+
         let mut raw_peak = 0.0_f32;
         let mut out_peak = 0.0_f32;
         let mut tp_peak = 0.0_f32;
@@ -932,8 +1133,9 @@ impl ChannelStrip {
             let (gl, gr) = self.gate.process_frame(el3, er3);
             let (cl, cr) = self.compressor.process_frame(gl, gr);
 
-            self.left_buf[f] = cl * self.pre_gain_lin;
-            self.right_buf[f] = cr * self.pre_gain_lin;
+            let pre = gains_at(f).pre;
+            self.left_buf[f] = cl * pre;
+            self.right_buf[f] = cr * pre;
         }
 
         // Pass 2: Cadeia de plugins VST3 / CLAP (com proteção contra panic/NaN e wet/dry)
@@ -955,7 +1157,6 @@ impl ChannelStrip {
         }
 
         // Pass 3: Limiter -> Sidechain Ducking -> Fader -> Mono -> Balanço -> Barramentos
-        let (bal_l, bal_r) = self.balance_gains;
         for f in 0..QUANTUM_FRAMES {
             let (ll, lr) = self
                 .limiter
@@ -968,15 +1169,16 @@ impl ChannelStrip {
             };
             self.duck_gain += (target_duck - self.duck_gain) * coeff;
 
-            let mut post_l = ll * self.fader_lin * self.duck_gain;
-            let mut post_r = lr * self.fader_lin * self.duck_gain;
+            let g = gains_at(f);
+            let mut post_l = ll * g.fader * self.duck_gain;
+            let mut post_r = lr * g.fader * self.duck_gain;
             if self.mono {
                 let m = mono_downmix(post_l, post_r);
                 post_l = m;
                 post_r = m;
             }
-            post_l *= bal_l;
-            post_r *= bal_r;
+            post_l *= g.left;
+            post_r *= g.right;
 
             if !muted {
                 out_peak = out_peak.max(post_l.abs().max(post_r.abs()));
@@ -985,22 +1187,24 @@ impl ChannelStrip {
                 tp_peak = tp_peak.max(self.true_peak.push(post_l, post_r));
             }
 
-            program_out[f * 2] += post_l * to_program;
-            program_out[f * 2 + 1] += post_r * to_program;
-            monitor_out[f * 2] += post_l * to_monitor;
-            monitor_out[f * 2 + 1] += post_r * to_monitor;
+            let (prog_l, prog_r) = (post_l * g.program, post_r * g.program);
+            program_out[f * 2] += prog_l;
+            program_out[f * 2 + 1] += prog_r;
+            monitor_out[f * 2] += post_l * g.monitor;
+            monitor_out[f * 2 + 1] += post_r * g.monitor;
             if want_tracks {
-                self.post_buf[f * 2] = post_l;
-                self.post_buf[f * 2 + 1] = post_r;
+                self.post_buf[f * 2] = prog_l;
+                self.post_buf[f * 2 + 1] = prog_r;
             }
         }
 
-        // Faixas: mesmo ganho de gravação do Program Bus (`to_program`), só para as faixas assinadas.
+        // Faixas: o mesmo bloco que entrou no Program Bus, só para as faixas assinadas.
+        let audible = from.program != 0.0 || to.program != 0.0;
         mix_into_tracks(
             &mut tracks.bufs,
             tracks.mask,
             self.config.tracks,
-            to_program,
+            if audible { 1.0 } else { 0.0 },
             &self.post_buf,
         );
 
@@ -1177,6 +1381,8 @@ pub struct AudioMixerEngine {
     used_mics: Vec<String>,
     duck_triggers: HashMap<String, bool>,
     true_peak: bool,
+    program_limiter: BusLimiter,
+    monitor_limiter: BusLimiter,
 }
 
 /// Instâncias dos filtros de plugin de um canal, resolvidas fora do loop de tempo real.
@@ -1199,6 +1405,8 @@ impl AudioMixerEngine {
             used_mics: Vec::new(),
             duck_triggers: HashMap::new(),
             true_peak: false,
+            program_limiter: BusLimiter::new(),
+            monitor_limiter: BusLimiter::new(),
         };
         engine.apply_settings(initial);
         engine
@@ -1293,6 +1501,18 @@ impl AudioMixerEngine {
         monitor_out: &mut [f32],
         tracks: &mut TrackBuffers,
     ) {
+        self.process_quantum_with(program_out, monitor_out, tracks, |_, _, _| {});
+    }
+
+    /// Como [`Self::process_quantum_tracks`], chamando `extra` com a soma dos canais antes do
+    /// limitador e dos medidores (sons avulsos, como o de uma vinheta de transição).
+    pub fn process_quantum_with(
+        &mut self,
+        program_out: &mut [f32],
+        monitor_out: &mut [f32],
+        tracks: &mut TrackBuffers,
+        extra: impl FnOnce(&mut [f32], &mut [f32], &mut TrackBuffers),
+    ) {
         debug_assert!(program_out.len() >= QUANTUM_SAMPLES);
         debug_assert!(monitor_out.len() >= QUANTUM_SAMPLES);
         program_out[..QUANTUM_SAMPLES].fill(0.0);
@@ -1349,14 +1569,14 @@ impl AudioMixerEngine {
             }
         }
 
-        for s in &mut program_out[..QUANTUM_SAMPLES] {
-            *s = s.clamp(-1.0, 1.0);
-        }
+        extra(program_out, monitor_out, tracks);
+
+        self.program_limiter
+            .process(&mut program_out[..QUANTUM_SAMPLES]);
         self.program_meter
             .push_interleaved(&program_out[..QUANTUM_SAMPLES]);
-        for s in &mut monitor_out[..QUANTUM_SAMPLES] {
-            *s = s.clamp(-1.0, 1.0);
-        }
+        self.monitor_limiter
+            .process(&mut monitor_out[..QUANTUM_SAMPLES]);
         tracks.finish();
     }
 
@@ -1800,6 +2020,198 @@ mod tests {
         let f_after = MICRO_FADE_FRAMES + 10;
         assert!((out[f_after * 2] - 0.5).abs() < 1e-5);
         assert!((out[f_after * 2 + 1] + 0.5).abs() < 1e-5);
+    }
+
+    fn sine(from: usize, frames: usize, hz: f32) -> Vec<f32> {
+        (from..from + frames)
+            .flat_map(|i| {
+                let v = (2.0 * std::f64::consts::PI * f64::from(hz) * i as f64 / 48_000.0).sin();
+                [v as f32 * 0.5; 2]
+            })
+            .collect()
+    }
+
+    /// Maior salto entre amostras vizinhas do canal esquerdo: um corte seco aparece aqui.
+    fn max_step(out: &[f32]) -> f32 {
+        out.iter()
+            .step_by(2)
+            .zip(out.iter().skip(2).step_by(2))
+            .map(|(a, b)| (b - a).abs())
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn ring_underrun_fades_out_instead_of_cutting() {
+        // Sobra de meio quantum, de um pedaço menor que o fade e de nada.
+        for extra in [240, 60, 0] {
+            let mut ring = StereoFrameRing::new(RING_CAP_FRAMES);
+            ring.push_interleaved(&vec![0.5; (TARGET_RING_FRAMES + extra) * 2]);
+            let mut all = Vec::new();
+            let mut out = vec![0.0_f32; QUANTUM_SAMPLES];
+            for _ in 0..4 {
+                assert!(ring.read_quantum(&mut out));
+                all.extend_from_slice(&out);
+            }
+            assert!(ring.read_quantum(&mut out), "o fade ainda é áudio");
+            all.extend_from_slice(&out);
+            assert_eq!(out[QUANTUM_SAMPLES - 1], 0.0, "termina em silêncio");
+            assert!(
+                max_step(&all) < 0.01,
+                "sobra {extra}: degrau de {}",
+                max_step(&all)
+            );
+            assert!(!ring.read_quantum(&mut out));
+            assert!(out.iter().all(|&s| s == 0.0));
+        }
+    }
+
+    /// Fonte com relógio `ratio` vezes o do mixer, em blocos de 10 ms, por `secs` segundos.
+    fn run_drift(ratio: f64, secs: usize) -> (Vec<f32>, usize, usize) {
+        let mut ring = StereoFrameRing::new(RING_CAP_FRAMES);
+        let hz = 200.0;
+        let (mut sent, mut due) = (0usize, TARGET_RING_FRAMES as f64);
+        let mut all = Vec::new();
+        let (mut gaps, mut max_level) = (0, 0);
+        let mut out = vec![0.0_f32; QUANTUM_SAMPLES];
+        for _ in 0..secs * 100 {
+            due += QUANTUM_FRAMES as f64 * ratio;
+            let n = due as usize - sent;
+            ring.push_interleaved(&sine(sent, n, hz));
+            sent += n;
+            gaps += usize::from(!ring.read_quantum(&mut out));
+            max_level = max_level.max(ring.buffered_frames());
+            all.extend_from_slice(&out);
+        }
+        (all, gaps, max_level)
+    }
+
+    #[test]
+    fn ring_absorbs_clock_drift_without_gaps_or_clicks() {
+        // 200 Hz a 0,5 de amplitude: passo natural de 0,013; a emenda pode dobrar a inclinação.
+        for ratio in [1.002, 0.998, 1.0] {
+            let (all, gaps, max_level) = run_drift(ratio, 30);
+            assert_eq!(gaps, 0, "relógio {ratio}: houve silêncio");
+            assert!(max_step(&all) < 0.03, "relógio {ratio}: {}", max_step(&all));
+            assert!(
+                max_level <= DRIFT_HIGH_FRAMES + 2 * QUANTUM_FRAMES,
+                "relógio {ratio}: espera chegou a {max_level} quadros"
+            );
+        }
+        let (all, _, _) = run_drift(1.0, 3);
+        let expected = sine(0, all.len() / 2, 200.0);
+        let after_fade = MICRO_FADE_FRAMES * 2;
+        assert!(
+            all[after_fade..] == expected[after_fade..],
+            "sem deriva o áudio passa intacto"
+        );
+    }
+
+    #[test]
+    fn ring_overflow_resync_is_spliced() {
+        let mut ring = StereoFrameRing::new(RING_CAP_FRAMES);
+        let mut out = vec![0.0_f32; QUANTUM_SAMPLES];
+        ring.push_interleaved(&sine(0, TARGET_RING_FRAMES, 200.0));
+        assert!(ring.read_quantum(&mut out));
+        let mut all = out.clone();
+        // Rajada de 300 ms: passa do limite e volta para perto de 40 ms.
+        ring.push_interleaved(&sine(TARGET_RING_FRAMES, 14_400, 200.0));
+        assert!(ring.buffered_frames() < MAX_RING_FRAMES);
+        for _ in 0..3 {
+            assert!(ring.read_quantum(&mut out));
+            all.extend_from_slice(&out);
+        }
+        assert!(max_step(&all) < 0.03, "{}", max_step(&all));
+    }
+
+    #[test]
+    fn bus_limiter_is_transparent_below_full_scale_and_does_not_clip_above() {
+        let mut lim = BusLimiter::new();
+        let quiet = sine(0, 4_800, 440.0);
+        let mut block = quiet.clone();
+        lim.process(&mut block);
+        assert_eq!(block, quiet);
+
+        // Senoide 6 dB acima do teto: o corte seco deixa o topo achatado; o limitador, não.
+        let mut loud: Vec<f32> = sine(0, 48_000, 440.0).iter().map(|s| s * 4.0).collect();
+        lim.process(&mut loud);
+        assert!(loud.iter().all(|s| s.abs() <= 1.0));
+        let tail = &loud[48_000..];
+        let flat = tail.iter().filter(|s| s.abs() > 0.999).count() as f32 / tail.len() as f32;
+        assert!(
+            flat < 0.08,
+            "topo achatado em {:.0}% das amostras",
+            flat * 100.0
+        );
+
+        // Volta a ser transparente depois do pico.
+        lim.process(&mut vec![0.0; 96_000]);
+        let mut again = quiet.clone();
+        lim.process(&mut again);
+        assert_eq!(again, quiet);
+    }
+
+    #[test]
+    fn mute_and_fader_changes_are_ramped() {
+        let mut ch = make_channel("desktop", AudioChannelKind::Desktop);
+        ch.filters = crate::protocol::AudioFilters::default_for(AudioChannelKind::Desktop);
+        ch.filters.highpass_hz = 0.0;
+        ch.filters.gate.enabled = false;
+        ch.filters.compressor.enabled = false;
+        ch.filters.limiter.enabled = false;
+        ch.filters.ducking_enabled = false;
+        let settings = |ch: &AudioChannel| AudioMixerSettings {
+            channels: vec![ch.clone()],
+            party_voice_enabled: true,
+            monitor_device_id: None,
+        };
+        let mut engine = AudioMixerEngine::new(settings(&ch));
+        engine.push_external_pcm("desktop", &vec![0.5; 9_600 * 2]);
+        let mut prog = vec![0.0_f32; QUANTUM_SAMPLES];
+        let mut mon = vec![0.0_f32; QUANTUM_SAMPLES];
+        let mut all = Vec::new();
+        for step in 0..12 {
+            match step {
+                3 => ch.volume_db = -12.0,
+                6 => ch.muted = true,
+                9 => ch.muted = false,
+                _ => {}
+            }
+            if step % 3 == 0 {
+                engine.apply_settings(settings(&ch));
+            }
+            engine.process_quantum(&mut prog, &mut mon);
+            all.extend_from_slice(&prog);
+        }
+        assert!(max_step(&all) < 0.01, "degrau de {}", max_step(&all));
+        let at = |q: usize| all[q * QUANTUM_SAMPLES - 1];
+        assert!((at(3) - 0.5).abs() < 1e-4);
+        assert!((at(6) - 0.5 * db_to_linear(-12.0)).abs() < 1e-4);
+        assert_eq!(at(9), 0.0, "mudo é silêncio total");
+        assert!((at(12) - 0.5 * db_to_linear(-12.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn delayed_audio_plays_to_the_end_after_the_source_stops() {
+        let mut ch = make_channel("desktop", AudioChannelKind::Desktop);
+        ch.sync_offset_ms = 500;
+        let mut engine = AudioMixerEngine::new(AudioMixerSettings {
+            channels: vec![ch],
+            party_voice_enabled: true,
+            monitor_device_id: None,
+        });
+        // 100 ms de som e a fonte para: os 500 ms de atraso ainda precisam sair.
+        engine.push_external_pcm("desktop", &vec![0.4; 4_800 * 2]);
+        let mut prog = vec![0.0_f32; QUANTUM_SAMPLES];
+        let mut mon = vec![0.0_f32; QUANTUM_SAMPLES];
+        let mut loud = 0;
+        for _ in 0..80 {
+            engine.process_quantum(&mut prog, &mut mon);
+            loud += usize::from(prog.iter().any(|s| s.abs() > 0.05));
+        }
+        assert!(
+            (9..=12).contains(&loud),
+            "{loud} blocos com som, esperado ~10"
+        );
     }
 
     #[test]

@@ -159,31 +159,19 @@ pub(crate) fn show_plugins_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
 
     // Consentimento: lista exatamente o que o plugin pede antes de liberar a ativação.
     if let Some((id, perms)) = state.consent.clone() {
-        let mut open = true;
-        let mut decided: Option<bool> = None;
-        theme::glass_modal_scrim(ui.ctx(), "plugin_consent");
-        egui::Window::new(format!("{} {id}", tr("Permissões de")))
-            .collapsible(false)
-            .resizable(false)
-            .frame(theme::glass_modal_frame())
-            .open(&mut open)
-            .show(ui.ctx(), |ui| {
-                theme::glass_window_bg(ui);
-                ui.label(tr("Este plugin pede as permissões abaixo:"));
-                ui.add_space(6.0);
-                for p in &perms {
-                    ui.label(format!("• {}", permission_label(p)));
-                }
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.button(tr("Conceder e ativar")).clicked() {
-                        decided = Some(true);
-                    }
-                    if ui.button(tr("Cancelar")).clicked() {
-                        decided = Some(false);
-                    }
-                });
-            });
+        let mut body = tr("Este plugin pede as permissões abaixo:").to_string();
+        for p in &perms {
+            body.push_str(&format!("\n• {}", permission_label(p)));
+        }
+        let decided = theme::confirm_dialog(
+            ui.ctx(),
+            "plugin_consent",
+            &format!("{} {id}", tr("Permissões de")),
+            &body,
+            tr("Cancelar"),
+            tr("Conceder e ativar"),
+            Btn::Accent,
+        );
         if decided == Some(true) {
             state.consent = None;
             state.error = None;
@@ -192,7 +180,7 @@ pub(crate) fn show_plugins_settings(app: &mut PrismCastNativeApp, ui: &mut Ui) {
                 json!({ "id": id, "granted": perms }),
                 tr("Plugin ativado."),
             ));
-        } else if decided == Some(false) || !open {
+        } else if decided == Some(false) {
             state.consent = None;
         }
     }

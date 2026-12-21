@@ -21,6 +21,7 @@ use crate::audio_mixer::{
     db_to_linear, AudioDeviceInfo, AudioMixerEngine, TrackBuffers, AUDIO_TRACKS, FRAME_BYTES,
     QUANTUM_FRAMES, QUANTUM_SAMPLES,
 };
+use crate::priority::{raise_current_thread, ThreadRole};
 use crate::protocol::{
     AudioApp, AudioChannelKind, AudioChannelStatus, AudioMixerSettings, AudioMonitorMode,
 };
@@ -30,12 +31,11 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
-use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
 #[cfg(windows)]
@@ -564,6 +564,44 @@ struct MonitorWorkerEntry {
     device_id: Option<String>,
     cancel: CancellationToken,
     handle: JoinHandle<()>,
+}
+
+/// Quanta de 10 ms vencidos, contados pelo relógio do sistema.
+///
+/// O laço antigo pulava os ticks perdidos: cada atraso do agendador sumia com 10 ms de áudio, um
+/// estalo na gravação e um desvio que o FFmpeg tinha de esticar. Aqui os atrasados são processados
+/// em seguida (os canais têm 40 ms de reserva), então a quantidade de áudio bate com o relógio.
+struct QuantumClock {
+    next: Instant,
+}
+
+const QUANTUM: Duration = Duration::from_millis(10);
+/// Atraso acima disso (computador suspenso) não é recuperado.
+const MAX_CATCH_UP: u32 = 50;
+
+impl QuantumClock {
+    fn new(now: Instant) -> Self {
+        Self { next: now }
+    }
+
+    /// Quantos quanta venceram até `now`.
+    fn due(&mut self, now: Instant) -> u32 {
+        let Some(late) = now.checked_duration_since(self.next) else {
+            return 0;
+        };
+        let due = (late.as_nanos() / QUANTUM.as_nanos()) as u64 + 1;
+        if due > u64::from(MAX_CATCH_UP) {
+            log::warn!("[audio] mixer parado por {late:?}: retomando do instante atual");
+            self.next = now + QUANTUM;
+            return 1;
+        }
+        self.next += QUANTUM * due as u32;
+        due as u32
+    }
+
+    fn until_next(&self, now: Instant) -> Duration {
+        self.next.saturating_duration_since(now)
+    }
 }
 
 struct OneshotAudio {
@@ -1364,7 +1402,7 @@ pub struct AudioRuntime {
     oneshots: Arc<Mutex<Vec<OneshotAudio>>>,
     running: Arc<AtomicBool>,
     master_cancel: Arc<Mutex<Option<CancellationToken>>>,
-    dsp_task: Arc<Mutex<Option<JoinHandle<()>>>>,
+    dsp_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     workers: Arc<Mutex<HashMap<String, CaptureWorkerEntry>>>,
     monitor_worker: Arc<Mutex<Option<MonitorWorkerEntry>>>,
     status_cb: Arc<Mutex<Option<StatusCallback>>>,
@@ -1384,7 +1422,7 @@ impl AudioRuntime {
             oneshots: Arc::new(Mutex::new(Vec::new())),
             running: Arc::new(AtomicBool::new(false)),
             master_cancel: Arc::new(Mutex::new(None)),
-            dsp_task: Arc::new(Mutex::new(None)),
+            dsp_thread: Mutex::new(None),
             workers: Arc::new(Mutex::new(HashMap::new())),
             monitor_worker: Arc::new(Mutex::new(None)),
             status_cb: Arc::new(Mutex::new(None)),
@@ -1476,11 +1514,18 @@ impl AudioRuntime {
         monitor_out: &mut [f32],
         tracks: &mut TrackBuffers,
     ) {
-        {
-            let mut g = mixer.lock().unwrap_or_else(|e| e.into_inner());
-            g.process_quantum_tracks(program_out, monitor_out, tracks);
-        }
+        let mut g = mixer.lock().unwrap_or_else(|e| e.into_inner());
+        g.process_quantum_with(program_out, monitor_out, tracks, |prog, mon, tracks| {
+            Self::mix_oneshots(oneshots, prog, mon, tracks);
+        });
+    }
 
+    fn mix_oneshots(
+        oneshots: &Mutex<Vec<OneshotAudio>>,
+        program_out: &mut [f32],
+        monitor_out: &mut [f32],
+        tracks: &mut TrackBuffers,
+    ) {
         let mut shots = oneshots.lock().unwrap_or_else(|e| e.into_inner());
         if shots.is_empty() {
             return;
@@ -1492,11 +1537,11 @@ impl AudioRuntime {
                 let raw = shot.samples[shot.cursor + i];
                 if raw.is_finite() {
                     let s = raw * shot.gain_lin;
-                    program_out[i] = (program_out[i] + s).clamp(-1.0, 1.0);
-                    monitor_out[i] = (monitor_out[i] + s).clamp(-1.0, 1.0);
+                    program_out[i] += s;
+                    monitor_out[i] += s;
                     // Stingers vão para a faixa 1, para que ela continue igual ao Program Bus.
                     if tracks.mask & 1 != 0 {
-                        tracks.bufs[0][i] = (tracks.bufs[0][i] + s).clamp(-1.0, 1.0);
+                        tracks.bufs[0][i] += s;
                     }
                 }
             }
@@ -1513,11 +1558,11 @@ impl AudioRuntime {
             return;
         }
 
-        let Ok(rt_handle) = tokio::runtime::Handle::try_current() else {
+        if tokio::runtime::Handle::try_current().is_err() {
             self.running.store(false, Ordering::SeqCst);
             log::warn!("audio_runtime: start() chamado fora de um runtime Tokio ativo.");
             return;
-        };
+        }
 
         let cancel = CancellationToken::new();
         *self.master_cancel.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
@@ -1529,40 +1574,54 @@ impl AudioRuntime {
         let mon_tx_ref = self.monitor_tx.clone();
         let cancel_dsp = cancel.clone();
 
-        let dsp_handle = rt_handle.spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_millis(10));
-            tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let spawned = std::thread::Builder::new()
+            .name("prismcast-audio-dsp".to_string())
+            .spawn(move || {
+                raise_current_thread(ThreadRole::Audio);
+                let mut prog = vec![0.0_f32; QUANTUM_SAMPLES];
+                let mut mon = vec![0.0_f32; QUANTUM_SAMPLES];
+                let mut tracks = TrackBuffers::new();
+                let mut clock = QuantumClock::new(Instant::now());
 
-            let mut prog = vec![0.0_f32; QUANTUM_SAMPLES];
-            let mut mon = vec![0.0_f32; QUANTUM_SAMPLES];
-            let mut tracks = TrackBuffers::new();
+                while !cancel_dsp.is_cancelled() {
+                    for _ in 0..clock.due(Instant::now()) {
+                        if cancel_dsp.is_cancelled() {
+                            return;
+                        }
+                        tracks.mask = Self::active_track_mask(&track_txs);
+                        Self::step_quantum(
+                            &mixer_ref,
+                            &oneshots_ref,
+                            &mut prog,
+                            &mut mon,
+                            &mut tracks,
+                        );
 
-            loop {
-                tokio::select! {
-                    _ = cancel_dsp.cancelled() => break,
-                    _ = tick.tick() => {}
-                }
-
-                tracks.mask = Self::active_track_mask(&track_txs);
-                Self::step_quantum(&mixer_ref, &oneshots_ref, &mut prog, &mut mon, &mut tracks);
-
-                if prog_tx.receiver_count() > 0 {
-                    let _ = prog_tx.send(Arc::new(prog.clone()));
-                }
-                for (t, tx) in track_txs.iter().enumerate() {
-                    if tracks.mask & (1 << t) != 0 {
-                        let _ = tx.send(Arc::new(tracks.bufs[t].clone()));
+                        if prog_tx.receiver_count() > 0 {
+                            let _ = prog_tx.send(Arc::new(prog.clone()));
+                        }
+                        for (t, tx) in track_txs.iter().enumerate() {
+                            if tracks.mask & (1 << t) != 0 {
+                                let _ = tx.send(Arc::new(tracks.bufs[t].clone()));
+                            }
+                        }
+                        let mon_sender =
+                            mon_tx_ref.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        if let Some(tx) = mon_sender {
+                            let _ = tx.try_send(Arc::new(mon.clone()));
+                        }
                     }
+                    // `sleep` usa o temporizador de alta resolução no Windows; esperas com aviso
+                    // (park, condvar) lá só acordam a cada ~15 ms.
+                    std::thread::sleep(clock.until_next(Instant::now()));
                 }
-
-                let mon_sender = mon_tx_ref.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                if let Some(tx) = mon_sender {
-                    let _ = tx.try_send(Arc::new(mon.clone()));
-                }
+            });
+        match spawned {
+            Ok(handle) => {
+                *self.dsp_thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
             }
-        });
-
-        *self.dsp_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(dsp_handle);
+            Err(e) => log::error!("audio_runtime: thread de áudio não iniciou: {e}"),
+        }
         self.sync_channels(settings);
     }
 
@@ -1767,13 +1826,15 @@ impl AudioRuntime {
             mon.handle.abort();
         }
 
-        if let Some(dsp) = self
-            .dsp_task
+        // A thread confere o cancelamento a cada 10 ms: esperar por ela garante que nenhum bloco
+        // sai depois de `stop()`.
+        let dsp = self
+            .dsp_thread
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            dsp.abort();
+            .take();
+        if let Some(handle) = dsp {
+            let _ = handle.join();
         }
 
         self.oneshots
@@ -1840,11 +1901,12 @@ mod tests {
             };
             assert_eq!(a.len(), QUANTUM_SAMPLES);
             assert_eq!(b.len(), QUANTUM_SAMPLES);
+            // O mixer roda em thread própria: pode sair um bloco mudo antes de o som chegar.
             if a.iter().any(|&s| s.abs() > 0.1) {
                 loud_track2 += 1;
-            }
-            if b.iter().all(|&s| s == 0.0) {
-                silent_track1 += 1;
+                if b.iter().all(|&s| s == 0.0) {
+                    silent_track1 += 1;
+                }
             }
         }
         runtime.stop();
@@ -1983,5 +2045,53 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn quantum_clock_recovers_late_ticks_and_gives_up_after_a_suspend() {
+        let start = Instant::now();
+        let mut clock = QuantumClock::new(start);
+        let ms = Duration::from_millis;
+        assert_eq!(clock.due(start), 1);
+        assert_eq!(clock.due(start + ms(5)), 0);
+        assert_eq!(clock.until_next(start + ms(5)), ms(5));
+        assert_eq!(clock.due(start + ms(10)), 1);
+        // Atrasou 45 ms: os quatro blocos vencidos saem juntos.
+        assert_eq!(clock.due(start + ms(55)), 4);
+        assert_eq!(clock.until_next(start + ms(55)), ms(5));
+        assert_eq!(clock.due(start + Duration::from_secs(3600)), 1);
+        assert_eq!(clock.until_next(start + Duration::from_secs(3600)), ms(10));
+    }
+
+    /// A quantidade de áudio que sai bate com o relógio mesmo com o mixer travado por instantes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dsp_thread_delivers_every_quantum_despite_stalls() {
+        let settings = party_only_settings();
+        let mixer = Arc::new(Mutex::new(AudioMixerEngine::new(settings.clone())));
+        let runtime = AudioRuntime::new(mixer.clone());
+        let mut rx = runtime.subscribe_program_pcm();
+        let start = Instant::now();
+        runtime.start(&settings);
+        let stall = mixer.clone();
+        let staller = std::thread::spawn(move || {
+            for _ in 0..5 {
+                std::thread::sleep(Duration::from_millis(60));
+                let _held = stall.lock().unwrap();
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        });
+        staller.join().unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        runtime.stop();
+        let expected = start.elapsed().as_millis() as i64 / 10;
+        let mut got = 0i64;
+        while let Ok(q) = rx.try_recv() {
+            assert_eq!(q.len(), QUANTUM_SAMPLES);
+            got += 1;
+        }
+        assert!(
+            (got - expected).abs() <= 3,
+            "{got} blocos em {expected} intervalos de 10 ms"
+        );
     }
 }

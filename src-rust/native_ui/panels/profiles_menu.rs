@@ -180,49 +180,35 @@ fn show_name_dialog(app: &mut PrismCastNativeApp, ctx: &Context) {
         NameMode::Rename => tr("Novo nome do item ativo."),
     };
 
-    let mut open = true;
     let mut submit = false;
     let mut cancel = false;
-    theme::glass_modal_scrim(ctx, "profile_name");
-    egui::Window::new(title)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .frame(theme::glass_modal_frame())
-        .open(&mut open)
-        .show(ctx, |ui| {
-            theme::glass_window_bg(ui);
-            ui.label(hint);
-            ui.add_space(6.0);
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut dialog.text)
-                    .hint_text(tr("Nome"))
-                    .desired_width(280.0),
-            );
-            if !edit.has_focus() && !edit.lost_focus() {
-                edit.request_focus();
-            }
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let label = if dialog.mode == NameMode::Rename {
-                    tr("Salvar")
-                } else {
-                    tr("Criar")
-                };
-                let can_submit = !dialog.text.trim().is_empty();
-                if ui
-                    .add_enabled(can_submit, egui::Button::new(label))
-                    .clicked()
-                    || (enter && can_submit)
-                {
-                    submit = true;
-                }
-                if ui.button(tr("Cancelar")).clicked() {
-                    cancel = true;
-                }
-            });
+    let dismissed = theme::dialog(ctx, "profile_name", 420.0, |ui| {
+        theme::dialog_title(ui, &title, Some(hint));
+        ui.add_space(12.0);
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut dialog.text)
+                .hint_text(tr("Nome"))
+                .margin(egui::Margin::symmetric(10, 7))
+                .desired_width(f32::INFINITY),
+        );
+        if !edit.has_focus() && !edit.lost_focus() {
+            edit.request_focus();
+        }
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let can_submit = !dialog.text.trim().is_empty();
+        let label = if dialog.mode == NameMode::Rename {
+            tr("Salvar")
+        } else {
+            tr("Criar")
+        };
+        theme::dialog_actions(ui, |ui| {
+            let opts = BtnOpts::new(Btn::Accent).small().enabled(can_submit);
+            let clicked = theme::button(ui, label, opts).clicked();
+            submit = can_submit && (clicked || enter);
+            cancel =
+                theme::button(ui, tr("Cancelar"), BtnOpts::new(Btn::Secondary).small()).clicked();
         });
+    });
 
     if submit {
         let name = dialog.text.trim().to_string();
@@ -250,7 +236,7 @@ fn show_name_dialog(app: &mut PrismCastNativeApp, ctx: &Context) {
         }
         return;
     }
-    if open && !cancel {
+    if !dismissed && !cancel {
         app.profiles_ui.name_dialog = Some(dialog);
     }
 }
@@ -263,39 +249,24 @@ fn show_delete_dialog(app: &mut PrismCastNativeApp, ctx: &Context) {
         LibraryTarget::Profile => tr("Remover perfil?"),
         LibraryTarget::Collection => tr("Remover coleção de cenas?"),
     };
-    let mut open = true;
-    let mut confirm = false;
-    let mut cancel = false;
-    theme::glass_modal_scrim(ctx, "profile_delete");
-    egui::Window::new(kind)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .frame(theme::glass_modal_frame())
-        .open(&mut open)
-        .show(ctx, |ui| {
-            theme::glass_window_bg(ui);
-            ui.label(format!(
-                "{} \u{201c}{}\u{201d} {}",
-                tr("Remover"),
-                pending.name,
-                tr("não pode ser desfeito.")
-            ));
-            ui.label(tr(
-                "As chaves de transmissão guardadas nele também serão apagadas.",
-            ));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button(tr("Remover")).clicked() {
-                    confirm = true;
-                }
-                if ui.button(tr("Cancelar")).clicked() {
-                    cancel = true;
-                }
-            });
-        });
+    let body = format!(
+        "{} \u{201c}{}\u{201d} {} {}",
+        tr("Remover"),
+        pending.name,
+        tr("não pode ser desfeito."),
+        tr("As chaves de transmissão guardadas nele também serão apagadas."),
+    );
+    let decision = theme::confirm_dialog(
+        ctx,
+        "profile_delete",
+        kind,
+        &body,
+        tr("Cancelar"),
+        tr("Remover"),
+        Btn::Danger,
+    );
 
-    if confirm {
+    if decision == Some(true) {
         let method = match pending.target {
             LibraryTarget::Profile => "profiles_delete",
             LibraryTarget::Collection => "collections_delete",
@@ -308,7 +279,7 @@ fn show_delete_dialog(app: &mut PrismCastNativeApp, ctx: &Context) {
         );
         return;
     }
-    if open && !cancel {
+    if decision.is_none() {
         app.profiles_ui.pending_delete = Some(pending);
     }
 }
@@ -327,33 +298,28 @@ fn show_switcher_window(app: &mut PrismCastNativeApp, ctx: &Context) {
         LibraryTarget::Profile => tr("Trocar perfil"),
         LibraryTarget::Collection => tr("Trocar coleção de cenas"),
     };
-    let mut open = true;
     let mut chosen: Option<(String, String)> = None;
-    theme::glass_modal_scrim(ctx, "profile_switch");
-    egui::Window::new(title)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .frame(theme::glass_modal_frame())
-        .open(&mut open)
-        .show(ctx, |ui| {
-            theme::glass_window_bg(ui);
-            ui.set_min_width(260.0);
-            for entry in &entries {
-                if ui
-                    .radio(entry.id == active_id, entry.name.as_str())
-                    .clicked()
-                {
-                    chosen = Some((entry.id.clone(), entry.name.clone()));
+    let dismissed = theme::dialog(ctx, "profile_switch", 380.0, |ui| {
+        theme::dialog_title(ui, title, None);
+        ui.add_space(10.0);
+        egui::ScrollArea::vertical()
+            .max_height(theme::dialog_body_max_height(ui.ctx()))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for entry in &entries {
+                    let item = theme::MenuItem::new(&entry.name).check(entry.id == active_id);
+                    if theme::menu_item(ui, item).clicked() {
+                        chosen = Some((entry.id.clone(), entry.name.clone()));
+                    }
                 }
-            }
-        });
+            });
+    });
     if let Some((id, name)) = chosen {
         app.profiles_ui.switcher = None;
         if id != active_id {
             switch_library(app, target, &id, &name);
         }
-    } else if !open {
+    } else if dismissed {
         app.profiles_ui.switcher = None;
     }
 }
