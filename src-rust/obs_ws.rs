@@ -548,7 +548,7 @@ pub struct ObsReplayBufferStatus {
 }
 
 /// Real-time events broadcast over obs-websocket v5 opcode `5` (`Event`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ObsEvent {
     CurrentProgramSceneChanged {
         scene_name: String,

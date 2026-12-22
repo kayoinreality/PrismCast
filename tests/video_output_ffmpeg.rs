@@ -69,6 +69,7 @@ fn record(video: &VideoSettings, encoder: &EncoderSettings, detected: &str, out:
         out,
         0,
         &AudioOutputSettings::default(),
+        false,
     );
     let mut child = Command::new("ffmpeg")
         .args(&args)
@@ -361,6 +362,7 @@ fn advanced_hardware_options_are_known_to_ffmpeg() {
                         &out,
                         0,
                         &AudioOutputSettings::default(),
+                        false,
                     );
                     assert!(args.contains(&name), "{name}: {args:?}");
                     let mut child = Command::new("ffmpeg")

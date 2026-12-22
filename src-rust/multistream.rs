@@ -47,6 +47,10 @@ const STDERR_RING_CAP: usize = 60;
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Prazo do probe de encoders: inicializar o driver da GPU na primeira vez é lento.
 pub(crate) const HW_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+/// Tempo de vídeo saindo sem falhas para a contagem de reconexões recomeçar.
+const STABLE_AFTER: Duration = Duration::from_secs(5);
+/// Prazo para o encoder entregar o primeiro quadro.
+const FIRST_VIDEO_TIMEOUT: Duration = Duration::from_secs(20);
 const STOP_GRACE: Duration = Duration::from_millis(1500);
 /// Teto de memória do atraso da transmissão. Acima disso as tags mais antigas saem antes do tempo.
 const STREAM_DELAY_CAP_BYTES: usize = 1024 * 1024 * 1024;
@@ -559,6 +563,53 @@ pub(crate) async fn run_ffmpeg_probe(
             let _ = child.kill().await;
             let _ = child.wait().await;
             Ok(false)
+        }
+    }
+}
+
+/// Resultado de um teste rápido do FFmpeg.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FfmpegCheck {
+    Ok,
+    /// Terminou com erro: linhas relevantes do stderr.
+    Failed(String),
+    TimedOut,
+}
+
+/// Como [`run_ffmpeg_probe`], mas guarda o motivo da falha.
+pub(crate) async fn run_ffmpeg_check(bin: &str, args: &[String], timeout: Duration) -> FfmpegCheck {
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .kill_on_drop(true);
+    configure_no_window(&mut cmd);
+    let only_err = crate::child_pipes::Pipes {
+        stderr: true,
+        ..Default::default()
+    };
+    let run = async {
+        let (mut child, pipes) = crate::child_pipes::spawn(&mut cmd, only_err).await?;
+        let mut stderr = Vec::new();
+        if let Some(mut pipe) = pipes.stderr {
+            // Fim do pipe pode chegar como erro no Windows; o que já foi lido basta.
+            let _ = pipe.read_to_end(&mut stderr).await;
+        }
+        Ok::<_, std::io::Error>((child.wait().await?, stderr))
+    };
+    match tokio::time::timeout(timeout, run).await {
+        Err(_) => FfmpegCheck::TimedOut,
+        Ok(Err(e)) => FfmpegCheck::Failed(e.to_string()),
+        Ok(Ok((status, _))) if status.success() => FfmpegCheck::Ok,
+        Ok(Ok((_, stderr))) => {
+            let text = String::from_utf8_lossy(&stderr);
+            let lines: Vec<&str> = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .take(3)
+                .collect();
+            FfmpegCheck::Failed(lines.join(" | "))
         }
     }
 }
@@ -1320,7 +1371,10 @@ pub fn parse_progress_line(line: &str, prog: &mut FfmpegProgress) -> bool {
     let v = val.trim();
 
     match k {
-        "frame" | "stream_0_0_q" | "out_time_us" | "out_time_ms" | "out_time" | "speed" => true,
+        "frame" | "dup_frames" | "out_time_us" | "out_time_ms" | "out_time" | "speed"
+        | "elapsed" => true,
+        // `stream_0_0_q=28.0`: qualidade por fluxo.
+        _ if k.starts_with("stream_") && k.ends_with("_q") => true,
         "fps" => {
             if let Ok(parsed) = v.parse::<f32>() {
                 prog.fps = parsed.max(0.0);
@@ -1355,6 +1409,24 @@ pub fn parse_progress_line(line: &str, prog: &mut FfmpegProgress) -> bool {
 fn explain_ffmpeg_error(log: &VecDeque<String>, names: &str, rtmp_urls: &[String]) -> String {
     let text: String = log.iter().cloned().collect::<Vec<_>>().join("\n");
     let lower = text.to_ascii_lowercase();
+    // Antes dos erros de rede: um encoder que não abre também gera "broken pipe" na sequência.
+    if lower.contains("error while opening encoder")
+        || lower.contains("could not open encoder")
+        || lower.contains("unknown encoder")
+        || lower.contains("no capable devices found")
+        || lower.contains("openencodesessionex failed")
+    {
+        let cause = log
+            .iter()
+            .map(|l| l.trim())
+            .find(|l| !l.is_empty())
+            // Tira o prefixo `[h264_nvenc @ 0x55…]`.
+            .and_then(|l| l.rsplit("] ").next())
+            .unwrap_or_default();
+        return format!(
+            "O encoder de vídeo não abriu. Em Saída, escolha o encoder Automático. Detalhe: {cause}"
+        );
+    }
     if lower.contains("input/output error")
         || lower.contains("connection reset")
         || lower.contains("broken pipe")
@@ -1575,6 +1647,16 @@ struct GroupRuntimeState {
     reconnect_attempt: u32,
     /// Máximo de tentativas configurado (0 = sem limite).
     reconnect_max: u32,
+    /// Destinos fora do ar enquanto o resto do grupo transmite.
+    down: HashMap<String, DownDestination>,
+}
+
+/// Destino que caiu (ou não conectou) enquanto outros do mesmo grupo seguem no ar.
+#[derive(Debug, Clone)]
+struct DownDestination {
+    error: String,
+    /// Tentativa de volta em curso (0 = desistiu).
+    attempt: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -1740,6 +1822,8 @@ pub struct MultistreamEngine {
     targets: Vec<ResolvedTarget>,
     failed: HashMap<String, String>,
     init_segments: [Option<Vec<u8>>; 2],
+    /// Aviso do último início, quando o encoder pedido não abriu e outro foi usado.
+    encoder_notice: Option<String>,
     /// Rede (reconexão e atraso). Valem a partir da próxima transmissão iniciada.
     network: NetworkSettings,
 }
@@ -1765,8 +1849,14 @@ impl MultistreamEngine {
             targets: Vec::new(),
             failed: HashMap::new(),
             init_segments: [None, None],
+            encoder_notice: None,
             network: NetworkSettings::default(),
         }
+    }
+
+    /// Retira o aviso de troca de encoder do último início.
+    pub fn take_encoder_notice(&mut self) -> Option<String> {
+        self.encoder_notice.take()
     }
 
     pub fn detected_encoder(&self) -> &str {
@@ -2069,6 +2159,7 @@ impl MultistreamEngine {
             }
         }
 
+        self.encoder_notice = None;
         self.failed = pre_failed;
         self.targets = resolved.clone();
         self.init_segments = [None, None];
@@ -2143,6 +2234,7 @@ impl MultistreamEngine {
                 error: None,
                 reconnect_attempt: 0,
                 reconnect_max: reconnect.max_retries,
+                down: HashMap::new(),
             }));
             let options = GroupOptions {
                 reconnect,
@@ -2168,15 +2260,37 @@ impl MultistreamEngine {
             } else {
                 (None, None)
             };
+            let group_video = video_for_orientation(&video, orientation, canvas_size);
+            let choice = if self.input_mode == MultistreamInputMode::NativeRaw {
+                let choice = crate::encoder::choose_working_encoder(
+                    &bin,
+                    &encoder_settings,
+                    &encoder,
+                    canvas_size,
+                    &group_video,
+                    bitrate_kbps,
+                )
+                .await;
+                if choice.notice.is_some() {
+                    self.encoder_notice = choice.notice.clone();
+                }
+                choice
+            } else {
+                crate::encoder::EncoderChoice {
+                    settings: encoder_settings.clone(),
+                    detected: encoder.clone(),
+                    notice: None,
+                }
+            };
             let (abr_settings_tx, abr_settings_rx) = watch::channel(self.dynamic_bitrate.clone());
             let (stop_tx, stop_rx) = watch::channel(false);
 
             let task = tokio::spawn(run_pipeline_supervisor(
                 bin.clone(),
-                encoder.clone(),
-                encoder_settings.clone(),
+                choice.detected,
+                choice.settings,
                 audio_output.clone(),
-                video_for_orientation(&video, orientation, canvas_size),
+                group_video,
                 bitrate_kbps,
                 canvas_size,
                 self.input_mode,
@@ -2205,6 +2319,12 @@ impl MultistreamEngine {
         }
 
         self.active = !self.groups.is_empty();
+        if !self.active {
+            // Sem nenhum destino utilizável não há transmissão: diz o motivo em vez de "ao vivo".
+            let mut reasons: Vec<&str> = self.failed.values().map(String::as_str).collect();
+            reasons.sort_unstable();
+            return Err(reasons.join(" "));
+        }
         Ok(self.engine_status())
     }
 
@@ -2330,19 +2450,25 @@ impl MultistreamEngine {
                     0
                 };
                 for id in &rt.dest_ids {
-                    by_dest.insert(
-                        id.clone(),
-                        DestinationStatus {
-                            id: id.clone(),
-                            state: rt.state.clone(),
-                            uptime_sec: uptime,
-                            bytes_sent: rt.bytes_sent,
-                            bitrate_kbps: rt.progress.bitrate_kbps,
-                            error: rt.error.clone(),
-                            reconnect_attempt: rt.reconnect_attempt,
-                            reconnect_max_retries: rt.reconnect_max,
-                        },
-                    );
+                    let mut status = DestinationStatus {
+                        id: id.clone(),
+                        state: rt.state.clone(),
+                        uptime_sec: uptime,
+                        bytes_sent: rt.bytes_sent,
+                        bitrate_kbps: rt.progress.bitrate_kbps,
+                        error: rt.error.clone(),
+                        reconnect_attempt: rt.reconnect_attempt,
+                        reconnect_max_retries: rt.reconnect_max,
+                    };
+                    if let (true, Some(down)) = (rt.state == "live", rt.down.get(id)) {
+                        let retrying = down.attempt > 0;
+                        status.state = if retrying { "reconnecting" } else { "error" }.to_string();
+                        status.uptime_sec = 0;
+                        status.bitrate_kbps = 0;
+                        status.error = Some(down.error.clone());
+                        status.reconnect_attempt = down.attempt;
+                    }
+                    by_dest.insert(id.clone(), status);
                 }
             }
         }
@@ -2470,6 +2596,7 @@ struct SupervisorConfig {
     primary_dest_id: String,
     protocol_output: Option<ProtocolOutput>,
     stream_delay: Duration,
+    reconnect: ReconnectPolicy,
 }
 
 enum PersistentCycleOutcome {
@@ -2651,49 +2778,234 @@ fn sync_abr_runtime(
     }
 }
 
-/// Envia uma tag a todas as sessões RTMP vivas. Sessões que falham são fechadas e removidas.
-/// Devolve `Err` com o último erro quando não sobra nenhuma sessão.
-async fn fan_out_tag(
-    sessions: &mut Vec<(String, PersistentRtmpSession)>,
-    tag: &FlvTag,
-    runtime: &Arc<Mutex<GroupRuntimeState>>,
-    secret_refs: &[&str],
-    write_lat_max_ms: &mut f32,
-    bytes_sent: &mut u64,
-) -> Result<(), String> {
-    let mut dead_indices = Vec::new();
-    let mut last_send_err = String::new();
-    for (idx, (_, session)) in sessions.iter_mut().enumerate() {
-        let bytes_before = session.bytes_sent();
-        match session.send_flv_tag(tag).await {
-            Ok(write_dur) => {
-                let lat_ms = write_dur.as_secs_f32() * 1000.0;
-                if lat_ms > *write_lat_max_ms {
-                    *write_lat_max_ms = lat_ms;
-                }
-                let delta = session.bytes_sent().saturating_sub(bytes_before);
-                *bytes_sent = bytes_sent.saturating_add(delta);
-                if let Ok(mut rt) = runtime.lock() {
-                    rt.bytes_sent = rt.bytes_sent.saturating_add(delta);
-                }
-            }
-            Err(err) => {
-                last_send_err = redact_secrets(&err, secret_refs);
-                dead_indices.push(idx);
-            }
+/// Termina quando a transmissão deve parar.
+async fn wait_for_stop(stop_rx: &mut watch::Receiver<bool>) {
+    // Se o motor sumiu, ninguém mais pode pedir para parar: encerra.
+    let _ = stop_rx.wait_for(|stop| *stop).await;
+}
+
+/// Uma conexão RTMP no ar.
+struct LiveSession {
+    /// Posição em `SupervisorConfig::targets`.
+    target: usize,
+    rtmp: PersistentRtmpSession,
+    /// Entrou com a transmissão em andamento: espera o próximo quadro-chave.
+    awaiting_keyframe: bool,
+}
+
+/// Metadados e cabeçalhos de sequência já enviados: quem (re)conecta no meio da live precisa
+/// deles antes do primeiro quadro.
+#[derive(Default)]
+struct HeaderCache {
+    metadata: Option<FlvTag>,
+    video: Option<FlvTag>,
+    audio: Option<FlvTag>,
+}
+
+impl HeaderCache {
+    fn remember(&mut self, tag: &FlvTag) {
+        let slot = match tag.tag_type {
+            FLV_TAG_SCRIPT_DATA => &mut self.metadata,
+            FLV_TAG_VIDEO if tag.is_sequence_header => &mut self.video,
+            _ if tag.is_sequence_header => &mut self.audio,
+            _ => return,
+        };
+        *slot = Some(tag.clone());
+    }
+
+    fn tags(&self) -> impl Iterator<Item = &FlvTag> {
+        [&self.metadata, &self.video, &self.audio]
+            .into_iter()
+            .flatten()
+    }
+}
+
+/// Destinos de um grupo RTMP persistente: os que estão no ar e os que estão voltando.
+struct SessionPool<'a> {
+    cfg: &'a SupervisorConfig,
+    live: Vec<LiveSession>,
+    /// Reconexões em andamento, fora do caminho dos destinos saudáveis.
+    joining: tokio::task::JoinSet<(usize, Result<PersistentRtmpSession, String>)>,
+    attempts: Vec<u32>,
+    headers: HeaderCache,
+    /// Instante da última tag enviada; com atraso ligado, fica atrás do que sai do encoder.
+    last_sent_ms: u32,
+    runtime: &'a Arc<Mutex<GroupRuntimeState>>,
+}
+
+impl<'a> SessionPool<'a> {
+    fn new(cfg: &'a SupervisorConfig, runtime: &'a Arc<Mutex<GroupRuntimeState>>) -> Self {
+        if let Ok(mut rt) = runtime.lock() {
+            rt.down.clear();
+        }
+        Self {
+            cfg,
+            live: Vec::new(),
+            joining: tokio::task::JoinSet::new(),
+            attempts: vec![0; cfg.targets.len()],
+            headers: HeaderCache::default(),
+            last_sent_ms: 0,
+            runtime,
         }
     }
 
-    for idx in dead_indices.into_iter().rev() {
-        let (dead_id, mut dead_session) = sessions.remove(idx);
-        log::warn!("[rtmp_publisher] sessão persistente encerrada ({dead_id}): {last_send_err}");
-        dead_session.close().await;
+    fn redact(&self, text: &str) -> String {
+        let refs: Vec<&str> = self.cfg.secrets.iter().map(String::as_str).collect();
+        redact_secrets(text, &refs)
     }
 
-    if sessions.is_empty() {
-        Err(last_send_err)
-    } else {
+    fn spawn_connect(&mut self, target: usize, delay: Duration) {
+        let endpoint = self.cfg.targets[target].endpoint.clone();
+        self.joining.spawn(async move {
+            tokio::time::sleep(delay).await;
+            (target, PersistentRtmpSession::connect(&endpoint).await)
+        });
+    }
+
+    /// Conecta a todos os destinos ao mesmo tempo. Devolve o último erro se nenhum conectou.
+    async fn connect_all(&mut self) -> Result<(), String> {
+        for target in 0..self.cfg.targets.len() {
+            self.spawn_connect(target, Duration::ZERO);
+        }
+        let mut failed = Vec::new();
+        while let Some(joined) = self.joining.join_next().await {
+            match joined {
+                Ok((target, Ok(rtmp))) => self.live.push(LiveSession {
+                    target,
+                    rtmp,
+                    awaiting_keyframe: false,
+                }),
+                Ok((target, Err(err))) => failed.push((target, self.redact(&err))),
+                Err(e) => log::warn!("[rtmp_publisher] conexão interrompida: {e}"),
+            }
+        }
+        if self.live.is_empty() {
+            return Err(failed
+                .pop()
+                .map(|(_, err)| err)
+                .unwrap_or_else(|| "Nenhum destino conectou.".to_string()));
+        }
+        for (target, err) in failed {
+            self.schedule_retry(target, err);
+        }
         Ok(())
+    }
+
+    /// Um destino saiu do ar e os outros seguem: agenda a volta dele, na mesma política do grupo.
+    fn schedule_retry(&mut self, target: usize, error: String) {
+        let dest = &self.cfg.targets[target];
+        let (id, name) = (dest.id.clone(), dest.name.clone());
+        log::warn!("[rtmp_publisher] {name} fora do ar: {error}");
+        self.attempts[target] = self.attempts[target].saturating_add(1);
+        let attempt = match reconnect_decision(&self.cfg.reconnect, self.attempts[target]) {
+            ReconnectDecision::Retry { attempt, delay } => {
+                self.spawn_connect(target, delay);
+                attempt
+            }
+            ReconnectDecision::GiveUp { .. } => 0,
+        };
+        if let Ok(mut rt) = self.runtime.lock() {
+            rt.down.insert(id, DownDestination { error, attempt });
+        }
+    }
+
+    /// Recebe o resultado de uma reconexão e põe o destino de volta no ar.
+    async fn finish_join(
+        &mut self,
+        joined: Result<(usize, Result<PersistentRtmpSession, String>), tokio::task::JoinError>,
+    ) {
+        let (target, result) = match joined {
+            Ok(done) => done,
+            Err(_) => return,
+        };
+        let mut rtmp = match result {
+            Ok(rtmp) => rtmp,
+            Err(err) => {
+                let err = self.redact(&err);
+                return self.schedule_retry(target, err);
+            }
+        };
+        let headers: Vec<FlvTag> = self.headers.tags().cloned().collect();
+        for mut tag in headers {
+            tag.timestamp_ms = self.last_sent_ms;
+            if let Err(err) = rtmp.send_flv_tag(&tag).await {
+                let err = self.redact(&err);
+                return self.schedule_retry(target, err);
+            }
+        }
+        log::info!(
+            "[rtmp_publisher] {} voltou ao ar",
+            self.cfg.targets[target].name
+        );
+        self.live.push(LiveSession {
+            target,
+            rtmp,
+            awaiting_keyframe: true,
+        });
+        if let Ok(mut rt) = self.runtime.lock() {
+            rt.down.remove(&self.cfg.targets[target].id);
+        }
+    }
+
+    /// Envia uma tag a todos os destinos no ar. Quem falha sai e entra na fila de reconexão.
+    /// Devolve `Err` com o último erro quando não sobra nenhum.
+    async fn send(
+        &mut self,
+        tag: &FlvTag,
+        write_lat_max_ms: &mut f32,
+        bytes_sent: &mut u64,
+    ) -> Result<(), String> {
+        self.headers.remember(tag);
+        self.last_sent_ms = tag.timestamp_ms;
+        let header = tag.is_sequence_header || tag.tag_type == FLV_TAG_SCRIPT_DATA;
+        let mut dead = Vec::new();
+        for (idx, session) in self.live.iter_mut().enumerate() {
+            if session.awaiting_keyframe && !header {
+                if tag.tag_type != FLV_TAG_VIDEO || !tag.is_video_keyframe {
+                    continue;
+                }
+                session.awaiting_keyframe = false;
+            }
+            let before = session.rtmp.bytes_sent();
+            match session.rtmp.send_flv_tag(tag).await {
+                Ok(write_dur) => {
+                    *write_lat_max_ms = write_lat_max_ms.max(write_dur.as_secs_f32() * 1000.0);
+                    let delta = session.rtmp.bytes_sent().saturating_sub(before);
+                    *bytes_sent = bytes_sent.saturating_add(delta);
+                    if let Ok(mut rt) = self.runtime.lock() {
+                        rt.bytes_sent = rt.bytes_sent.saturating_add(delta);
+                    }
+                }
+                Err(err) => dead.push((idx, err)),
+            }
+        }
+
+        let mut last_err = None;
+        for (idx, err) in dead.into_iter().rev() {
+            let mut session = self.live.remove(idx);
+            let err = self.redact(&err);
+            session.rtmp.close().await;
+            if self.live.is_empty() {
+                last_err = Some(err);
+            } else {
+                self.schedule_retry(session.target, err);
+            }
+        }
+        match last_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    async fn close(&mut self) {
+        self.joining.abort_all();
+        for session in &mut self.live {
+            session.rtmp.close().await;
+        }
+        self.live.clear();
+        if let Ok(mut rt) = self.runtime.lock() {
+            rt.down.clear();
+        }
     }
 }
 
@@ -2753,63 +3065,31 @@ async fn run_persistent_rtmp_group(
     had_ever_published: &mut bool,
     failures: &mut u32,
 ) -> PersistentGroupOutcome {
-    let secret_refs: Vec<&str> = cfg.secrets.iter().map(String::as_str).collect();
-    let mut sessions: Vec<(String, PersistentRtmpSession)> = Vec::new();
-    let mut last_connect_err = String::new();
-
-    for target in &cfg.targets {
-        if *stop_rx.borrow() {
-            for (_, mut s) in sessions {
-                s.close().await;
-            }
+    let mut sessions = SessionPool::new(cfg, runtime);
+    let connected = tokio::select! {
+        res = sessions.connect_all() => res,
+        _ = wait_for_stop(stop_rx) => {
+            sessions.close().await;
             return PersistentGroupOutcome::Stopped;
         }
-
-        let connect_fut = PersistentRtmpSession::connect(&target.endpoint);
-        tokio::pin!(connect_fut);
-
-        let connected = tokio::select! {
-            res = &mut connect_fut => res,
-            _ = stop_rx.changed() => {
-                if *stop_rx.borrow() {
-                    for (_, mut s) in sessions {
-                        s.close().await;
-                    }
-                    return PersistentGroupOutcome::Stopped;
-                }
-                connect_fut.await
-            }
-        };
-
-        match connected {
-            Ok(session) => sessions.push((target.id.clone(), session)),
-            Err(err) => {
-                let safe = redact_secrets(&err, &secret_refs);
-                log::warn!(
-                    "[rtmp_publisher] falha ao conectar sessão persistente em {}: {safe}",
-                    target.name
-                );
-                last_connect_err = safe;
-            }
-        }
-    }
-
-    if sessions.is_empty() {
+    };
+    if let Err(err) = connected {
+        log::warn!(
+            "[rtmp_publisher] nenhum destino de {} conectou: {err}",
+            cfg.names
+        );
         return if !*had_ever_published {
-            PersistentGroupOutcome::FallbackClassic(last_connect_err)
+            PersistentGroupOutcome::FallbackClassic(err)
         } else {
-            PersistentGroupOutcome::Reconnect(last_connect_err)
+            PersistentGroupOutcome::Reconnect(err)
         };
     }
 
     *had_ever_published = true;
-    // Conectou de novo: a sequência de tentativas recomeça do zero.
-    *failures = 0;
-    if let Ok(mut rt) = runtime.lock() {
-        rt.state = "live".to_string();
-        rt.error = None;
-        rt.reconnect_attempt = 0;
-    }
+    // O grupo só fica "ao vivo", e a contagem de falhas só recomeça, quando a mídia sai: conectar
+    // ao servidor não quer dizer que o encoder abriu.
+    let mut on_air = false;
+    let mut on_air_since: Option<Instant> = None;
     sync_abr_runtime(runtime, abr, &cfg.primary_dest_id, None);
 
     let mut rebaser = TimestampRebaser::new();
@@ -2823,9 +3103,7 @@ async fn run_persistent_rtmp_group(
 
     loop {
         if *stop_rx.borrow() {
-            for (_, mut s) in sessions {
-                s.close().await;
-            }
+            sessions.close().await;
             return PersistentGroupOutcome::Stopped;
         }
 
@@ -2866,9 +3144,7 @@ async fn run_persistent_rtmp_group(
         let (mut child, pipes) = match crate::child_pipes::spawn(&mut cmd, all_pipes).await {
             Ok(c) => c,
             Err(e) => {
-                for (_, mut s) in sessions {
-                    s.close().await;
-                }
+                sessions.close().await;
                 return PersistentGroupOutcome::Reconnect(format!("Falha ao abrir FFmpeg: {e}"));
             }
         };
@@ -2966,6 +3242,10 @@ async fn run_persistent_rtmp_group(
         // Consome o primeiro tick imediato do `tokio::time::interval`.
         abr_tick.tick().await;
 
+        let mut cycle_has_video = false;
+        let first_video_deadline = tokio::time::sleep(FIRST_VIDEO_TIMEOUT);
+        tokio::pin!(first_video_deadline);
+
         drop_stale_input(cfg.input_mode, rx, audio_rx);
         // As entradas são encaminhadas ao lado do laço principal: enquanto ele espera uma escrita
         // na rede, quadros e áudio continuam chegando ao encoder.
@@ -3007,6 +3287,8 @@ async fn run_persistent_rtmp_group(
                                 }
 
                                 rebaser.rebase_tag(&mut tag);
+                                let is_picture =
+                                    tag.tag_type == FLV_TAG_VIDEO && !tag.is_sequence_header;
 
                                 let outgoing: Vec<FlvTag> = if !delay_on
                                     || (!media_started
@@ -3025,14 +3307,7 @@ async fn run_persistent_rtmp_group(
 
                                 let mut transport_err = None;
                                 for out_tag in &outgoing {
-                                    if let Err(e) = fan_out_tag(
-                                        &mut sessions,
-                                        out_tag,
-                                        runtime,
-                                        &secret_refs,
-                                        &mut interval_write_lat_max_ms,
-                                        &mut interval_bytes_sent,
-                                    )
+                                    if let Err(e) = sessions.send(out_tag, &mut interval_write_lat_max_ms, &mut interval_bytes_sent)
                                     .await
                                     {
                                         transport_err = Some(e);
@@ -3042,13 +3317,27 @@ async fn run_persistent_rtmp_group(
                                 if let Some(e) = transport_err {
                                     break PersistentCycleOutcome::TransportError(e);
                                 }
+                                if is_picture {
+                                    cycle_has_video = true;
+                                    if !on_air {
+                                        on_air = true;
+                                        on_air_since = Some(Instant::now());
+                                        if let Ok(mut rt) = runtime.lock() {
+                                            rt.state = "live".to_string();
+                                            rt.error = None;
+                                            rt.reconnect_attempt = 0;
+                                        }
+                                    }
+                                    if on_air_since.is_some_and(|t| t.elapsed() >= STABLE_AFTER) {
+                                        on_air_since = None;
+                                        *failures = 0;
+                                        local_encoder_failures = 0;
+                                    }
+                                }
                             }
                             None => {
-                                let friendly = log_ring
-                                    .lock()
-                                    .map(|r| explain_ffmpeg_error(&r, &cfg.names, &cfg.endpoints))
-                                    .unwrap_or_else(|_| "Encoder local encerrou inesperadamente.".to_string());
-                                break PersistentCycleOutcome::EncoderFailed(friendly);
+                                // O motivo sai depois, com o stderr lido até o fim.
+                                break PersistentCycleOutcome::EncoderFailed(String::new());
                             }
                         }
                     }
@@ -3059,14 +3348,7 @@ async fn run_persistent_rtmp_group(
                         }
                         let mut transport_err = None;
                         for out_tag in &due {
-                            if let Err(e) = fan_out_tag(
-                                &mut sessions,
-                                out_tag,
-                                runtime,
-                                &secret_refs,
-                                &mut interval_write_lat_max_ms,
-                                &mut interval_bytes_sent,
-                            )
+                            if let Err(e) = sessions.send(out_tag, &mut interval_write_lat_max_ms, &mut interval_bytes_sent)
                             .await
                             {
                                 transport_err = Some(e);
@@ -3077,9 +3359,19 @@ async fn run_persistent_rtmp_group(
                             break PersistentCycleOutcome::TransportError(e);
                         }
                     }
+                    Some(joined) = sessions.joining.join_next(), if !sessions.joining.is_empty() => {
+                        sessions.finish_join(joined).await;
+                    }
+                    _ = &mut first_video_deadline,
+                        if !cycle_has_video && cfg.input_mode == MultistreamInputMode::NativeRaw => {
+                        break PersistentCycleOutcome::EncoderFailed(
+                            "O encoder abriu, mas não produziu vídeo. Em Saída, escolha outro encoder."
+                                .to_string(),
+                        );
+                    }
                     _ = abr_tick.tick() => {
                         let dt_secs = interval_started.elapsed().as_secs_f32().max(0.25);
-                        let target_count = sessions.len().max(1) as f64;
+                        let target_count = sessions.live.len().max(1) as f64;
                         let measured_kbps = ((interval_bytes_sent as f64 / target_count) * 8.0
                             / 1000.0
                             / dt_secs as f64)
@@ -3167,16 +3459,14 @@ async fn run_persistent_rtmp_group(
             PersistentCycleOutcome::HotSwap(_) | PersistentCycleOutcome::EncoderFailed(_)
         ) {
             for pending_tag in delay_queue.drain_all() {
-                if fan_out_tag(
-                    &mut sessions,
-                    &pending_tag,
-                    runtime,
-                    &secret_refs,
-                    &mut interval_write_lat_max_ms,
-                    &mut interval_bytes_sent,
-                )
-                .await
-                .is_err()
+                if sessions
+                    .send(
+                        &pending_tag,
+                        &mut interval_write_lat_max_ms,
+                        &mut interval_bytes_sent,
+                    )
+                    .await
+                    .is_err()
                 {
                     break;
                 }
@@ -3185,9 +3475,7 @@ async fn run_persistent_rtmp_group(
 
         match outcome {
             PersistentCycleOutcome::Stop => {
-                for (_, mut s) in sessions {
-                    s.close().await;
-                }
+                sessions.close().await;
                 return PersistentGroupOutcome::Stopped;
             }
             PersistentCycleOutcome::HotSwap(new_kbps) => {
@@ -3197,20 +3485,33 @@ async fn run_persistent_rtmp_group(
                 continue;
             }
             PersistentCycleOutcome::TransportError(err) => {
-                for (_, mut s) in sessions {
-                    s.close().await;
-                }
+                sessions.close().await;
+                // Aceitar a conexão e fechá-la em segundos é como as plataformas recusam a chave.
+                let err = if on_air && on_air_since.is_none() {
+                    err
+                } else {
+                    format!(
+                        "{} fechou a conexão logo no início. Quase sempre é chave errada ou expirada: cole a chave de novo. ({err})",
+                        cfg.names
+                    )
+                };
                 return PersistentGroupOutcome::Reconnect(err);
             }
-            PersistentCycleOutcome::EncoderFailed(err) => {
+            PersistentCycleOutcome::EncoderFailed(mut err) => {
+                if err.is_empty() {
+                    err = log_ring
+                        .lock()
+                        .map(|r| explain_ffmpeg_error(&r, &cfg.names, &cfg.endpoints))
+                        .unwrap_or_else(|_| "O encoder local parou.".to_string());
+                }
                 local_encoder_failures += 1;
-                if local_encoder_failures <= 3 && !sessions.is_empty() {
+                on_air_since = on_air.then(Instant::now);
+                log::warn!("[multistream] encoder de {} parou: {err}", cfg.names);
+                if local_encoder_failures <= 3 && !sessions.live.is_empty() {
                     rebaser.begin_new_segment();
                     continue;
                 }
-                for (_, mut s) in sessions {
-                    s.close().await;
-                }
+                sessions.close().await;
                 return PersistentGroupOutcome::Reconnect(err);
             }
         }
@@ -3312,6 +3613,15 @@ async fn run_classic_ffmpeg_cycle(
     abr_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     abr_tick.tick().await;
 
+    // Enviado pelos processos anteriores deste grupo; o FFmpeg conta do zero a cada início.
+    let sent_before = runtime
+        .lock()
+        .map(|mut rt| {
+            rt.progress.total_size_bytes = 0;
+            rt.progress.fps = 0.0;
+            rt.bytes_sent
+        })
+        .unwrap_or(0);
     let write_lat_max_ms = AtomicF32::default();
     let queue_occupancy = AtomicF32::default();
     let mut last_runtime_drops: u64 = runtime
@@ -3354,8 +3664,10 @@ async fn run_classic_ffmpeg_cycle(
                 ));
             }
             write_lat_max_ms.raise_to(started.elapsed().as_secs_f32() * 1000.0);
-            if let Ok(mut rt) = runtime.lock() {
-                rt.bytes_sent = rt.bytes_sent.saturating_add(chunk.len() as u64);
+            if cfg.input_mode == MultistreamInputMode::WebmChunks {
+                if let Ok(mut rt) = runtime.lock() {
+                    rt.bytes_sent = rt.bytes_sent.saturating_add(chunk.len() as u64);
+                }
             }
         }
         ClassicCycleOutcome::Stop
@@ -3365,6 +3677,13 @@ async fn run_classic_ffmpeg_cycle(
         loop {
             tokio::select! {
                 _ = &mut live_timer, if !live_promoted => {
+                    // Sem nenhum quadro codificado, o FFmpeg ainda está conectando: não é "ao vivo".
+                    let flowing = cfg.input_mode == MultistreamInputMode::WebmChunks
+                        || runtime.lock().is_ok_and(|rt| rt.progress.fps > 0.0);
+                    if !flowing {
+                        live_timer.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(1));
+                        continue;
+                    }
                     live_promoted = true;
                     *failures = 0;
                     if let Ok(mut rt) = runtime.lock() {
@@ -3383,6 +3702,16 @@ async fn run_classic_ffmpeg_cycle(
                     sync_abr_runtime(runtime, abr, &cfg.primary_dest_id, None);
                 }
                 _ = abr_tick.tick() => {
+                    if cfg.input_mode == MultistreamInputMode::NativeRaw {
+                        // Quadros crus: o que sai para a rede é o que o FFmpeg conta, não a
+                        // entrada. E a fila deles cheia é encoder lento, que baixar o bitrate não
+                        // resolve; aqui cada troca de bitrate derruba e refaz a conexão, então a
+                        // live caía a cada poucos segundos. Sem ajuste dinâmico neste caminho.
+                        if let Ok(mut rt) = runtime.lock() {
+                            rt.bytes_sent = sent_before.saturating_add(rt.progress.total_size_bytes);
+                        }
+                        continue;
+                    }
                     let (observed_kbps, total_drops) = runtime
                         .lock()
                         .map(|rt| {
@@ -3514,6 +3843,7 @@ async fn run_pipeline_supervisor(
         primary_dest_id,
         protocol_output: options.protocol_output.clone(),
         stream_delay: options.stream_delay,
+        reconnect: options.reconnect,
     };
     let policy = options.reconnect;
 
@@ -3642,6 +3972,9 @@ async fn run_pipeline_supervisor(
                 ) {
                     break;
                 }
+                // Um servidor fora do ar no início não condena a live inteira ao modo direto (sem
+                // bitrate dinâmico nem atraso): a próxima tentativa começa pela conexão persistente.
+                persistent_rtmp_disabled = false;
             }
         }
     }
@@ -3659,6 +3992,24 @@ pub type SharedMultistreamEngine = Arc<AsyncMutex<MultistreamEngine>>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encoder_failure_is_not_blamed_on_the_stream_key() {
+        let log: VecDeque<String> = [
+            "[h264_nvenc @ 0x55aa] Temporal AQ not supported",
+            "[vost#0:0/h264_nvenc @ 0x55bb] Error while opening encoder",
+            "av_interleaved_write_frame(): Broken pipe",
+        ]
+        .map(String::from)
+        .into();
+        let text = explain_ffmpeg_error(&log, "Twitch", &[]);
+        assert!(text.contains("encoder de vídeo não abriu"), "{text}");
+        assert!(
+            text.ends_with("Detalhe: Temporal AQ not supported"),
+            "{text}"
+        );
+        assert!(!text.contains("chave"), "{text}");
+    }
 
     #[test]
     fn new_engine_has_no_encoder_until_probe() {
@@ -3958,6 +4309,7 @@ mod tests {
             error: None,
             reconnect_attempt: 0,
             reconnect_max: 0,
+            down: HashMap::new(),
         }));
         let rt_v = Arc::new(Mutex::new(GroupRuntimeState {
             dest_ids: vec!["tiktok".to_string()],
@@ -3980,6 +4332,7 @@ mod tests {
             error: None,
             reconnect_attempt: 0,
             reconnect_max: 0,
+            down: HashMap::new(),
         }));
 
         let (tx1, _rx1) = mpsc::channel(4);
@@ -5150,6 +5503,7 @@ mod audio_output_stream_tests {
             error: None,
             reconnect_attempt: 0,
             reconnect_max: 0,
+            down: HashMap::new(),
         }));
         let (abr_settings_tx, _) = watch::channel(DynamicBitrateSettings::default());
         let (stop_tx, _) = watch::channel(false);

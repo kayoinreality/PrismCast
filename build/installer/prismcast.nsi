@@ -2,7 +2,7 @@
 !include "MUI2.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "5.2.0"
+  !define APP_VERSION "5.2.1"
 !endif
 
 Name "PrismCast Studio ${APP_VERSION}"

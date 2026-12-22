@@ -263,7 +263,13 @@ fn show_center_group(
         let lw = BAR_LIVE_PILL_W - 40.0;
         let pad = ((ui.available_width() - lw) * 0.5).max(0.0);
         ui.add_space(pad);
-        theme::live_pill(ui, live_uptime(app), None, reduce);
+        theme::live_pill(
+            ui,
+            live_label(&app.multistream.destinations),
+            live_uptime(app),
+            None,
+            reduce,
+        );
         return;
     }
     let hint = tr("Paleta de comandos: cenas, fontes, abas e ações ao vivo");
@@ -862,12 +868,25 @@ pub(crate) fn show_confirm_quit_modal(app: &mut PrismCastNativeApp, ctx: &Contex
     }
 }
 
+/// Texto da pílula: "AO VIVO" só com algum destino recebendo vídeo. Conectando ou reconectando,
+/// diz isso, para ninguém achar que está no ar.
+fn live_label(destinations: &[crate::protocol::DestinationStatus]) -> &'static str {
+    let any = |state: &str| destinations.iter().any(|d| d.state == state);
+    if any("live") || destinations.is_empty() {
+        tr("AO VIVO")
+    } else if any("reconnecting") {
+        tr("RECONECTANDO")
+    } else {
+        tr("CONECTANDO")
+    }
+}
+
 /// Largura de um toast (SPEC §3.6).
 const TOAST_W: f32 = 380.0;
 
 /// Pilha de toasts no canto inferior direito, acima da barra de status, com 12 px entre eles.
 /// Cada um: 380 px, raio 14, ícone em quadrado 30 px `ink_3` (verde sucesso, vermelho erro),
-/// título 600 13 e detalhe `fg_3` 12, e no máximo uma ação à direita. Devolve o índice e a ação do
+/// título 600 13 e detalhe `fg_3` 12, e no máximo uma ação embaixo do texto. Devolve o índice e a ação do
 /// botão clicado, se houver.
 pub(crate) fn show_toast_overlay(
     ctx: &Context,
@@ -942,11 +961,11 @@ fn toast_card(
                     if let Some(detail) = toast.detail.as_deref().filter(|d| !d.is_empty()) {
                         ui.label(theme::text(ui, detail, 12.0, FontWeight::Regular, p.fg_3));
                     }
-                });
-                if let (Some(label), Some(action)) =
-                    (toast.action_label.as_deref(), toast.action.as_ref())
-                {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Embaixo do texto: ao lado, um aviso longo ficava por baixo do botão.
+                    if let (Some(label), Some(action)) =
+                        (toast.action_label.as_deref(), toast.action.as_ref())
+                    {
+                        ui.add_space(6.0);
                         if theme::button(
                             ui,
                             label,
@@ -956,8 +975,8 @@ fn toast_card(
                         {
                             clicked = Some(action.clone());
                         }
-                    });
-                }
+                    }
+                });
             });
         })
         .response;

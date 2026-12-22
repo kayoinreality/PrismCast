@@ -86,6 +86,7 @@ fn record(format: RecordingFormat, audio: &AudioOutputSettings, out: &Path) -> b
         out,
         0,
         audio,
+        false,
     );
     let mut child = Command::new("ffmpeg")
         .args(&args)

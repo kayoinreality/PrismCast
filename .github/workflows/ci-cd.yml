@@ -57,6 +57,18 @@ jobs:
           cargo +1.100.1 clippy --all-targets -- -D warnings
           cargo +1.100.1 clippy --all-targets --no-default-features -- -D warnings
 
+      # Os testes de ponta a ponta (transmissão e gravação) usam o mesmo FFmpeg do instalador.
+      - name: Baixar o FFmpeg dos testes
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            bash scripts/fetch-ffmpeg.sh windows x64 target/ffmpeg-test
+            echo "PRISMCAST_TEST_FFMPEG=$(cygpath -m "$PWD")/target/ffmpeg-test/ffmpeg.exe" >> "$GITHUB_ENV"
+          else
+            bash scripts/fetch-ffmpeg.sh linux x64 target/ffmpeg-test
+            echo "PRISMCAST_TEST_FFMPEG=$PWD/target/ffmpeg-test/ffmpeg" >> "$GITHUB_ENV"
+          fi
+
       - name: Rodar testes unitários em Rust (headless)
         run: cargo test --no-default-features --verbose
 
