@@ -61,6 +61,7 @@ use futures_util::{SinkExt, StreamExt};
 use rand::{Rng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// Ponte do import `call` dos plugins WASM para `handle_command` (sempre em thread de bloqueio
@@ -410,6 +411,8 @@ pub struct AppEngine {
     pub(crate) repaint_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     evt_tx: broadcast::Sender<RpcEvent>,
     obs_event_tx: broadcast::Sender<ObsEvent>,
+    /// Último estado de cada saída enviado aos clientes OBS (ver [`Self::emit`]).
+    last_obs_states: Mutex<HashMap<std::mem::Discriminant<ObsEvent>, ObsEvent>>,
     bg_cancel: CancellationToken,
     gpu_pipeline_inited: AtomicBool,
     /// Thread de scripts Rhai (iniciada em `start_scripts`).
@@ -556,6 +559,7 @@ impl AppEngine {
             repaint_hook: Mutex::new(None),
             evt_tx,
             obs_event_tx,
+            last_obs_states: Mutex::new(HashMap::new()),
             bg_cancel,
             gpu_pipeline_inited: AtomicBool::new(init_gpu_eagerly),
             scripts: std::sync::OnceLock::new(),
@@ -706,6 +710,7 @@ impl AppEngine {
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(40));
             let mut counter = 0u32;
+            let mut was_live = false;
             loop {
                 tokio::select! {
                     _ = cancel_bg.cancelled() => break,
@@ -730,7 +735,11 @@ impl AppEngine {
                     let (abr, live_status) = {
                         let ms = eng.multistream.lock().await;
                         let st = ms.engine_status();
-                        (ms.abr_telemetry(), st.active.then_some(st))
+                        // Mais uma vez ao cair: quando as tentativas acabam ninguém pede para parar,
+                        // e a interface ficava em "ao vivo" sem transmissão.
+                        let changed = std::mem::replace(&mut was_live, st.active) != st.active;
+                        let send = st.active || changed;
+                        (ms.abr_telemetry(), send.then_some(st))
                     };
                     if !abr.is_empty() {
                         eng.emit_serializable("abr:telemetry", &abr);
@@ -739,6 +748,12 @@ impl AppEngine {
                     // mais consultar o motor a cada 2 s para cronômetros e bitrate.
                     if let Some(st) = live_status {
                         eng.emit_serializable("multistream:status", &st);
+                    }
+                    // Gravação cujo FFmpeg morreu: encerra e mostra o motivo agora, em vez de
+                    // seguir contando o tempo até a pessoa parar.
+                    let died = eng.native_recorder.try_lock().is_ok_and(|r| r.has_died());
+                    if died {
+                        eng.stop_recording().await;
                     }
                     let rec = eng.recorder_status_snapshot().await;
                     if rec.recording || rec.replayBufferActive {
@@ -981,7 +996,16 @@ impl AppEngine {
         // Plugins WASM com permissão `events` (não bloqueante; sem plugins, custo zero).
         crate::plugins::forward_event(event, &payload);
         for obs_ev in translate_rpc_event(event, &payload) {
-            let _ = self.obs_event_tx.send(obs_ev);
+            // O status sai a cada segundo; o cliente OBS só quer saber quando algo muda.
+            let kind = std::mem::discriminant(&obs_ev);
+            let previous = self
+                .last_obs_states
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(kind, obs_ev.clone());
+            if previous.as_ref() != Some(&obs_ev) {
+                let _ = self.obs_event_tx.send(obs_ev);
+            }
         }
     }
 
@@ -1067,6 +1091,18 @@ impl AppEngine {
         st
     }
 
+    /// Avisa que o encoder pedido não abriu e outro está em uso.
+    fn encoder_notice(&self, message: &str) {
+        self.emit_serializable(
+            "recorder:notice",
+            &RecorderNotice {
+                message: message.to_string(),
+                is_error: true,
+                path: String::new(),
+            },
+        );
+    }
+
     fn recorder_error(&self, message: &str, path: String) {
         self.emit_serializable(
             "recorder:notice",
@@ -1100,6 +1136,9 @@ impl AppEngine {
             .await;
         match res {
             Ok(status) => {
+                if let Some(notice) = self.multistream.lock().await.take_encoder_notice() {
+                    self.encoder_notice(&notice);
+                }
                 self.reconcile_audio_feeds().await;
                 self.emit_serializable("multistream:status", &status);
                 if settings.recording.auto_record_on_stream
@@ -1164,6 +1203,8 @@ impl AppEngine {
             Ok(files) => files,
             Err(message) => {
                 self.recorder_error(&message, path.to_string_lossy().into_owned());
+                let status = self.recorder_status_snapshot().await;
+                self.emit_serializable("recorder:status", &status);
                 return Some(Err(message));
             }
         };
@@ -1278,6 +1319,25 @@ impl AppEngine {
             snap.stream_encoder.clone()
         } else {
             snap.recording.encoder.clone()
+        };
+        // Confere o encoder antes: uma opção recusada pela placa só aparecia ao parar a gravação.
+        let (encoder, detected) = if snap.recording.format == crate::protocol::RecordingFormat::Webm
+        {
+            (encoder, detected)
+        } else {
+            let choice = crate::encoder::choose_working_encoder(
+                &crate::multistream::resolve_ffmpeg_bin(snap.ffmpeg_path.as_deref()),
+                &encoder,
+                &detected,
+                (width, height),
+                &snap.video,
+                encoder.bitrate_kbps.max(500),
+            )
+            .await;
+            if let Some(notice) = &choice.notice {
+                self.encoder_notice(notice);
+            }
+            (choice.settings, choice.detected)
         };
         let output_dir = self
             .recorder

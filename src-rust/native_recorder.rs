@@ -1,8 +1,8 @@
 //! Gravador nativo: envia os frames BGRA do compositor e o PCM mixado diretamente ao FFmpeg,
-//! que grava o arquivo final no contêiner escolhido. Não há WebM intermediário nem remux.
+//! que grava o arquivo final no contêiner escolhido. Não há WebM intermediário.
 //!
-//! - MP4/MOV: fragmentado (`frag_keyframe+empty_moov+default_base_moof`), então uma queda do
-//!   processo ainda deixa um arquivo reproduzível.
+//! - MP4/MOV: fragmentado enquanto grava, então uma queda do processo ainda deixa um arquivo
+//!   reproduzível; ao fechar vira um MP4 comum, com duração e índice (ver [`MP4_HYBRID_FLAGS`]).
 //! - MKV: Matroska direto.
 //! - WebM: VP9 + Opus forçados (WebM não aceita H.264/AAC).
 //!
@@ -37,7 +37,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
@@ -71,6 +71,110 @@ const SPLIT_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 pub(crate) const AUDIO_RESAMPLE_FILTER: &str =
     "aresample=async=48:min_comp=0.05:min_hard_comp=0.2,asetpts=PTS-STARTPTS";
 const MP4_FRAGMENT_FLAGS: &str = "+frag_keyframe+empty_moov+default_base_moof";
+/// Grava em fragmentos e, ao fechar, vira um MP4 comum, com a duração e o índice no cabeçalho.
+/// Só fragmentado, o cabeçalho dizia duração 0 e o player não mostrava o tempo nem avançava.
+const MP4_HYBRID_FLAGS: &str = "+hybrid_fragmented+frag_keyframe+empty_moov+default_base_moof";
+
+/// Flags do muxer MP4/MOV. O modo híbrido existe do FFmpeg 7.1 em diante; nos mais antigos o
+/// arquivo é convertido ao fechar (ver [`finalize_mp4`]).
+fn mp4_flags(hybrid: bool) -> &'static str {
+    if hybrid {
+        MP4_HYBRID_FLAGS
+    } else {
+        MP4_FRAGMENT_FLAGS
+    }
+}
+
+/// O FFmpeg em `bin` grava MP4 híbrido? Perguntado uma vez por binário.
+async fn supports_hybrid_mp4(bin: &str) -> bool {
+    static KNOWN: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+    if let Some((_, yes)) = locked(&KNOWN).iter().find(|(b, _)| b == bin) {
+        return *yes;
+    }
+    let mut cmd = Command::new(bin);
+    cmd.args(["-hide_banner", "-h", "muxer=mp4"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let only_out = crate::child_pipes::Pipes {
+        stdout: true,
+        ..Default::default()
+    };
+    let ask = async {
+        let (mut child, pipes) = crate::child_pipes::spawn(&mut cmd, only_out).await.ok()?;
+        let mut help = Vec::new();
+        let _ = pipes.stdout?.read_to_end(&mut help).await;
+        let _ = child.wait().await;
+        Some(String::from_utf8_lossy(&help).contains("hybrid_fragmented"))
+    };
+    match tokio::time::timeout(Duration::from_secs(5), ask).await {
+        Ok(Some(yes)) => {
+            locked(&KNOWN).push((bin.to_string(), yes));
+            yes
+        }
+        // Sem resposta, não guarda: o arquivo é convertido ao fechar.
+        _ => false,
+    }
+}
+
+/// O MP4/MOV ainda está em fragmentos (sem duração no cabeçalho)? Lê só os cabeçalhos das caixas.
+fn is_fragmented_mp4(path: &Path) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut pos = 0u64;
+    while pos + 8 <= len {
+        file.seek(SeekFrom::Start(pos))?;
+        let mut head = [0u8; 8];
+        file.read_exact(&mut head)?;
+        if &head[4..8] == b"moof" {
+            return Ok(true);
+        }
+        let size = match u32::from_be_bytes([head[0], head[1], head[2], head[3]]) {
+            0 => break,
+            1 => {
+                let mut large = [0u8; 8];
+                file.read_exact(&mut large)?;
+                u64::from_be_bytes(large)
+            }
+            n => u64::from(n),
+        };
+        pos = pos.saturating_add(size.max(8));
+    }
+    Ok(false)
+}
+
+/// Converte um MP4/MOV que ficou em fragmentos (FFmpeg antigo, ou encerrado à força) num arquivo
+/// comum, sem recodificar. O original só é trocado depois que a cópia termina bem.
+async fn finalize_mp4(bin: &str, path: &Path) {
+    if !matches!(is_fragmented_mp4(path), Ok(true)) {
+        return;
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+    let temp = path.with_extension(format!("finalizando.{ext}"));
+    let mut cmd = Command::new(bin);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(path)
+        .args(["-map", "0", "-c", "copy", "-movflags", "+faststart"])
+        .arg(&temp)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let copied = matches!(cmd.status().await, Ok(st) if st.success()) && file_len(&temp) > 0;
+    let replaced = copied && fs::rename(&temp, path).is_ok();
+    if !replaced {
+        log::warn!(
+            "[native_recorder] {} ficou em fragmentos: pode aparecer sem duração em alguns players",
+            path.display()
+        );
+        let _ = fs::remove_file(&temp);
+    }
+}
 const NO_ACTIVE_SESSION: &str = "Nenhuma gravação ativa";
 
 #[cfg(windows)]
@@ -284,6 +388,7 @@ pub fn build_recorder_args(
     output: &Path,
     segment_secs: u64,
     audio_output: &AudioOutputSettings,
+    hybrid_mp4: bool,
 ) -> Vec<String> {
     let fps = fps_string(video.fps_num, video.fps_den);
     let detected = if detected_encoder == NO_ENCODER {
@@ -431,7 +536,7 @@ pub fn build_recorder_args(
             // Com segmentos, o movflags vai para `-segment_format_options` (abaixo).
             if segment_secs == 0 {
                 args.extend(
-                    ["-movflags", MP4_FRAGMENT_FLAGS]
+                    ["-movflags", mp4_flags(hybrid_mp4)]
                         .iter()
                         .map(|s| s.to_string()),
                 );
@@ -473,7 +578,7 @@ pub fn build_recorder_args(
             args.extend(
                 [
                     "-segment_format_options",
-                    &format!("movflags={MP4_FRAGMENT_FLAGS}"),
+                    &format!("movflags={}", mp4_flags(hybrid_mp4)),
                 ]
                 .iter()
                 .map(|s| s.to_string()),
@@ -501,6 +606,7 @@ struct Pipes {
 
 /// Um processo do FFmpeg e as tarefas que alimentam seus pipes.
 struct Segment {
+    bin: String,
     dir: PathBuf,
     stem: String,
     ext: &'static str,
@@ -582,7 +688,12 @@ impl Segment {
                 Ok(m) if m.len() == 0 => {
                     let _ = fs::remove_file(&path);
                 }
-                Ok(_) => files.push(path),
+                Ok(_) => {
+                    if matches!(self.ext, "mp4" | "mov") {
+                        finalize_mp4(&self.bin, &path).await;
+                    }
+                    files.push(path);
+                }
                 Err(_) => {}
             }
         }
@@ -639,6 +750,8 @@ struct Shared {
     paused: AtomicBool,
     /// Ligado quando uma divisão por tamanho falha; evita tentar de novo a cada intervalo.
     split_failed: AtomicBool,
+    /// O FFmpeg encerrou sozinho no meio da gravação.
+    died: AtomicBool,
     dropped_frames: AtomicU64,
     dropped_audio: AtomicU64,
     pipes: Mutex<Option<Pipes>>,
@@ -656,6 +769,7 @@ impl Shared {
             tracks,
             paused: AtomicBool::new(false),
             split_failed: AtomicBool::new(false),
+            died: AtomicBool::new(false),
             dropped_frames: AtomicU64::new(0),
             dropped_audio: AtomicU64::new(0),
             pipes: Mutex::new(None),
@@ -769,6 +883,8 @@ async fn spawn_segment(
     };
 
     let bin = resolve_ffmpeg_bin(cfg.ffmpeg_path.as_deref());
+    let is_mp4 = matches!(cfg.format, RecordingFormat::Mp4 | RecordingFormat::Mov);
+    let hybrid_mp4 = is_mp4 && supports_hybrid_mp4(&bin).await;
     let tracks = recorded_audio_tracks(cfg.format, cfg.audio_tracks);
     let mut bridges = Vec::with_capacity(tracks.len());
     for _ in &tracks {
@@ -794,6 +910,7 @@ async fn spawn_segment(
             &output,
             cfg.split_secs,
             &cfg.audio_output,
+            hybrid_mp4,
         )
     };
     let codec = if cfg.format == RecordingFormat::Webm {
@@ -841,6 +958,7 @@ async fn spawn_segment(
     let (frame_tx, frame_rx) = mpsc::channel::<Bytes>(VIDEO_QUEUE_CAP);
     let tail = Arc::new(Mutex::new(VecDeque::new()));
     let segment = Segment {
+        bin,
         dir: cfg.output_dir.clone(),
         stem,
         ext,
@@ -886,13 +1004,24 @@ async fn rotate_for_size(shared: &Shared) {
     }
 }
 
-/// Verifica o tamanho do arquivo atual a cada intervalo e divide quando passa do limite.
+/// Verifica a cada intervalo se o FFmpeg continua vivo e se o arquivo passou do limite de tamanho.
 fn spawn_monitor(shared: Arc<Shared>) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             tokio::select! {
                 _ = shared.cancel.cancelled() => break,
                 _ = tokio::time::sleep(SPLIT_CHECK_INTERVAL) => {}
+            }
+            let exited = {
+                let mut chain = shared.chain.lock().await;
+                chain
+                    .current
+                    .as_mut()
+                    .is_some_and(|seg| matches!(seg.child.try_wait(), Ok(Some(_))))
+            };
+            if exited {
+                shared.died.store(true, Ordering::Release);
+                break;
             }
             let split_on =
                 shared.cfg.split_bytes > 0 && !shared.split_failed.load(Ordering::Relaxed);
@@ -932,6 +1061,13 @@ impl NativeRecorder {
 
     pub fn is_active(&self) -> bool {
         self.session.is_some()
+    }
+
+    /// O FFmpeg encerrou sozinho (disco cheio, encoder que falhou…): a gravação precisa ser parada.
+    pub fn has_died(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.shared.died.load(Ordering::Acquire))
     }
 
     /// Dimensões do canvas da sessão ativa (`None` quando parado).
@@ -1189,6 +1325,7 @@ mod tests {
             Path::new("/tmp/out.bin"),
             0,
             &AudioOutputSettings::default(),
+            true,
         )
     }
 
@@ -1207,6 +1344,7 @@ mod tests {
             Path::new("/tmp/out_%03d.bin"),
             secs,
             &AudioOutputSettings::default(),
+            true,
         )
     }
 
@@ -1217,11 +1355,7 @@ mod tests {
     #[test]
     fn mp4_is_fragmented_h264_aac() {
         let args = args_for(RecordingFormat::Mp4, Some("tcp://127.0.0.1:9"));
-        assert!(has_pair(
-            &args,
-            "-movflags",
-            "+frag_keyframe+empty_moov+default_base_moof"
-        ));
+        assert!(has_pair(&args, "-movflags", MP4_HYBRID_FLAGS));
         assert!(has_pair(&args, "-c:v", "libx264"));
         assert!(args.contains(&"aac".to_string()));
         assert!(args.contains(&"pipe:0".to_string()));
@@ -1232,7 +1366,7 @@ mod tests {
     #[test]
     fn mov_is_fragmented_too() {
         let args = args_for(RecordingFormat::Mov, Some("tcp://127.0.0.1:9"));
-        assert!(args.contains(&"+frag_keyframe+empty_moov+default_base_moof".to_string()));
+        assert!(args.contains(&MP4_HYBRID_FLAGS.to_string()));
     }
 
     #[test]
@@ -1300,6 +1434,7 @@ mod tests {
             Path::new("/tmp/x.mp4"),
             0,
             &AudioOutputSettings::default(),
+            true,
         );
         assert!(has_pair(&args, "-c:v", "libx264"));
     }
@@ -1319,7 +1454,7 @@ mod tests {
         assert!(has_pair(
             &args,
             "-segment_format_options",
-            "movflags=+frag_keyframe+empty_moov+default_base_moof"
+            &format!("movflags={MP4_HYBRID_FLAGS}")
         ));
         // O movflags global não pode aparecer junto do muxer segment.
         assert!(!args.iter().any(|a| a == "-movflags"));
@@ -1924,6 +2059,7 @@ mod tests {
             Path::new("/tmp/multi.mkv"),
             0,
             &AudioOutputSettings::default(),
+            true,
         );
         assert!(has_pair(&args, "-map", "0:v:0"));
         assert!(has_pair(&args, "-map", "1:a:0"));
@@ -1959,6 +2095,7 @@ mod tests {
             Path::new("/tmp/one.mp4"),
             0,
             &AudioOutputSettings::default(),
+            true,
         );
         assert!(!args.iter().any(|a| a.starts_with("-metadata:s:a")));
         assert!(has_pair(&args, "-af", AUDIO_RESAMPLE_FILTER));
@@ -2088,6 +2225,7 @@ mod audio_output_recorder_tests {
             Path::new("/tmp/out.bin"),
             0,
             audio,
+            true,
         )
     }
 

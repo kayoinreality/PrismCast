@@ -1,30 +1,21 @@
-# PrismCast Studio v5.2.0 — Áudio, eficiência e opções avançadas (Windows & Linux)
+# PrismCast Studio v5.2.1 — Correção da transmissão e das gravações (Windows & Linux)
 
-### Áudio
-- **Corrigido**: o ajuste de sincronia fazia o tom oscilar na gravação e na transmissão. Agora o tom fica estável.
-- **Corrigido**: quando o PC engasgava, trechos de 10 ms de áudio se perdiam. O mixer agora tem uma thread própria e recupera o atraso.
-- Diferenças de relógio entre microfone e placa de som são corrigidas aos poucos, sem estalos nem atraso acumulado.
-- Limitador na mixagem principal, no monitor e em cada faixa: somar vários canais não estoura mais.
-- Mudar volume ou balanço e silenciar um canal não causa mais cliques.
+### Transmissão
+- **Corrigido**: quando a placa recusava o encoder ou uma opção avançada, o app mostrava "ao vivo" sem enviar nada e reconectava para sempre. Agora o encoder é testado com os seus ajustes antes de entrar no ar. Se ele falha, o app usa outro que funciona e avisa.
+- **Corrigido**: no modo FFmpeg direto, a conexão caía e voltava a cada poucos segundos (defeito da v5.2.0). Nesse modo, usado também em SRT, WHIP, RIST e HLS, o bitrate fica fixo.
+- **Corrigido**: em HEVC e AV1, o vídeo parava de sair depois de um ajuste automático de bitrate.
+- "Ao vivo" só aparece quando o vídeo está saindo. Se um destino cai, o motivo aparece na tela.
+- Com vários destinos, o que cai volta sozinho, sem interromper os outros.
+- Sem nenhum destino com chave, o app explica o que falta em vez de dizer que está ao vivo.
+- Quando as tentativas de reconexão acabam, a interface sai do "ao vivo".
 
-### Eficiência e memória
-- Transmissão, gravação, NDI e câmera virtual usam o mesmo quadro na memória, em vez de uma cópia para cada saída.
-- As filas de vídeo ficaram bem menores: antes podiam guardar centenas de MB em 1080p quando o encoder atrasava.
-- Iniciar ou parar uma saída não derruba mais quadros e áudio das outras.
-- A janela se redesenha menos quando está minimizada ou fora do Estúdio.
+### Gravação
+- **Corrigido**: MP4 e MOV saíam sem a duração, e o player não mostrava o tempo nem deixava avançar. Vale também para gravações divididas. Se o app fechar no meio, o arquivo ainda abre.
+- Se o FFmpeg parar no meio da gravação, o app avisa na hora, e não só ao clicar em parar.
 
-### Opções avançadas (Saída e gravação › Avançado)
-- Novas: ajuste (tune), tamanho do buffer, análise antecipada (look-ahead), ajuste psicovisual, passagens por quadro (NVENC) e opções personalizadas do encoder. Só aparecem as que o seu encoder aceita.
-- **Gravar ao transmitir**, com a opção de continuar gravando depois de encerrar a live. Vale também pelos atalhos e pelo Stream Deck.
-- Prioridade do processo no Windows, em Ajustes › Geral.
-- **Corrigido**: qualidade fixa (CQP) em AV1 na NVIDIA e na AMD gerava arquivos enormes. No Linux, o AV1 por VA-API ignorava o valor.
-- **Corrigido**: no Linux, escolher VA-API à mão podia impedir a gravação.
-
-### Interface
-- **Sem transparências**: encerrar a live, fechar o app, filtros, propriedades avançadas de áudio, estatísticas, logs, relatório de falha, assistente e importação do OBS têm fundo sólido.
-- Ajustes de Saída e gravação, NDI e Geral, e os filtros de áudio, reorganizados em linhas, com valores que podem ser arrastados ou digitados.
-- As janelas abrem centralizadas, e o nome do canal aparece inteiro nas propriedades avançadas de áudio.
+### Stream Deck
+- Os avisos de transmissão e gravação são enviados só quando algo muda, e não a cada segundo.
 
 ### Observações
+- Gravações feitas em versões anteriores continuam sem a duração. Para corrigir uma delas sem perder qualidade: `ffmpeg -i antigo.mp4 -c copy corrigido.mp4`.
 - O Replay Buffer ainda não grava na interface nativa.
-- Com o processador muito carregado, pausar a gravação ainda pode capturar cerca de 1 segundo da pausa.

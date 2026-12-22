@@ -291,6 +291,12 @@ fn classify_flv_tag(tag_type: u8, data: &[u8]) -> (bool, bool) {
             if data.is_empty() {
                 return (false, false);
             }
+            // Enhanced RTMP (HEVC e AV1): bit 7 ligado, tipo do quadro em 3 bits e, no lugar do codec,
+            // o tipo do pacote (0 = Sequence Header). Lido como FLV antigo, nenhum quadro era
+            // quadro-chave, e o vídeo ficava retido para sempre depois de trocar o encoder.
+            if data[0] & 0x80 != 0 {
+                return ((data[0] >> 4) & 0x07 == 1, data[0] & 0x0F == 0);
+            }
             let frame_type = (data[0] >> 4) & 0x0F;
             let codec_id = data[0] & 0x0F;
             let is_keyframe = frame_type == 1;
@@ -1051,6 +1057,23 @@ mod tests {
 
         assert!(parse_rtmp_url("https://example.com/app/key").is_err());
         assert!(parse_rtmp_url("rtmp://example.com/onlyapp").is_err());
+    }
+
+    #[test]
+    fn enhanced_flv_keyframes_are_recognized() {
+        // 0x90 | tipo do pacote: 0 = cabeçalho, 1 = quadro com atraso de composição, 3 = sem.
+        assert_eq!(
+            classify_flv_tag(FLV_TAG_VIDEO, b"\x90hvc1\x01"),
+            (true, true)
+        );
+        assert_eq!(
+            classify_flv_tag(FLV_TAG_VIDEO, b"\x91hvc1\0\0\0"),
+            (true, false)
+        );
+        assert_eq!(
+            classify_flv_tag(FLV_TAG_VIDEO, b"\xa3hvc1\0\0\0"),
+            (false, false)
+        );
     }
 
     #[tokio::test]

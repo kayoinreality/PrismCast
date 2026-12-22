@@ -1049,6 +1049,181 @@ pub fn av_encoder_args_video(
     )
 }
 
+/// Ajustes de encoder que abriram de verdade neste PC (ver [`choose_working_encoder`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EncoderChoice {
+    pub settings: EncoderSettings,
+    /// Encoder H.264 base, como o devolvido pelo probe.
+    pub detected: String,
+    /// Aviso para o usuário quando os ajustes pedidos não abriram e outros foram usados.
+    pub notice: Option<String>,
+}
+
+/// Combinações a tentar, da mais fiel ao pedido à mais segura: os ajustes do usuário; sem as
+/// opções avançadas; sem B-frames; H.264 automático; H.264 por software.
+fn encoder_attempts(settings: &EncoderSettings, detected: &str) -> Vec<(EncoderSettings, String)> {
+    let plain = EncoderSettings {
+        tune: EncoderTune::Auto,
+        buffer_kbps: 0,
+        lookahead: false,
+        adaptive_quantization: false,
+        multipass: Multipass::Off,
+        custom_options: String::new(),
+        ..settings.clone()
+    };
+    let no_bframes = EncoderSettings {
+        bframes: 0,
+        profile: EncoderProfile::High,
+        ..plain.clone()
+    };
+    let auto = EncoderSettings {
+        kind: EncoderKind::Auto,
+        codec: EncoderCodec::H264,
+        ..no_bframes.clone()
+    };
+    let mut attempts = vec![
+        (settings.clone(), detected.to_string()),
+        (plain, detected.to_string()),
+        (no_bframes, detected.to_string()),
+        (auto.clone(), detected.to_string()),
+    ];
+    for software in crate::multistream::SOFTWARE_H264_FALLBACKS {
+        attempts.push((auto.clone(), (*software).to_string()));
+    }
+    attempts.dedup();
+    attempts
+}
+
+/// Teste de abertura: 3 quadros com os mesmos argumentos e o mesmo tamanho da saída real.
+fn encoder_test_args(
+    settings: &EncoderSettings,
+    detected: &str,
+    canvas: (u32, u32),
+    video: &VideoSettings,
+    bitrate_kbps: u32,
+) -> Vec<String> {
+    let s = |v: &str| v.to_string();
+    let mut args = vec![s("-hide_banner"), s("-loglevel"), s("error")];
+    if needs_vaapi_device(settings, detected) {
+        args.extend([s("-vaapi_device"), s("/dev/dri/renderD128")]);
+    }
+    args.extend([
+        s("-f"),
+        s("lavfi"),
+        s("-i"),
+        format!(
+            "color=c=black:s={}x{}:r={},format=bgra",
+            canvas.0,
+            canvas.1,
+            fps_string(video.fps_num, video.fps_den)
+        ),
+        s("-f"),
+        s("lavfi"),
+        s("-i"),
+        s("anullsrc=channel_layout=stereo:sample_rate=48000"),
+        s("-map"),
+        s("0:v:0"),
+        s("-map"),
+        s("1:a:0"),
+    ]);
+    let output = AudioOutputSettings::default();
+    let audio = AudioTarget {
+        output: &output,
+        codec: AudioCodec::Aac,
+        sink: AudioSink::Stream,
+        prefilter: None,
+    };
+    args.extend(av_encoder_args_video(
+        settings,
+        detected,
+        video,
+        bitrate_kbps,
+        audio,
+    ));
+    args.extend([
+        s("-frames:v"),
+        s("3"),
+        s("-shortest"),
+        s("-f"),
+        s("null"),
+        s("-"),
+    ]);
+    args
+}
+
+/// Combinações que já abriram neste PC, para o próximo início não repetir o teste.
+static VERIFIED_ENCODERS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Confere se o encoder abre com os ajustes do usuário antes de transmitir ou gravar.
+///
+/// O probe só testa cada encoder com opções básicas. Um encoder que a placa não tem, ou uma opção
+/// que ela recusa (AQ temporal, B-frames em HEVC, multipass…), fazia o FFmpeg morrer ao abrir: a
+/// transmissão ficava "ao vivo" sem enviar nada e a gravação só falhava ao parar. Aqui isso é
+/// descoberto antes, e a primeira combinação que funciona é usada, com um aviso.
+pub async fn choose_working_encoder(
+    ffmpeg_bin: &str,
+    settings: &EncoderSettings,
+    detected: &str,
+    canvas: (u32, u32),
+    video: &VideoSettings,
+    bitrate_kbps: u32,
+) -> EncoderChoice {
+    use crate::multistream::{run_ffmpeg_check, FfmpegCheck, HW_PROBE_TIMEOUT};
+    let wanted = ffmpeg_encoder_name(settings, detected);
+    let mut first_error: Option<String> = None;
+    for (attempt, base) in encoder_attempts(settings, detected) {
+        let args = encoder_test_args(&attempt, &base, canvas, video, bitrate_kbps);
+        let key = format!("{ffmpeg_bin}\u{0}{}", args.join("\u{0}"));
+        let verified = |list: &Vec<String>| list.contains(&key);
+        let known = verified(&VERIFIED_ENCODERS.lock().unwrap_or_else(|e| e.into_inner()));
+        let opened = known
+            || match run_ffmpeg_check(ffmpeg_bin, &args, HW_PROBE_TIMEOUT).await {
+                FfmpegCheck::Ok => {
+                    let mut list = VERIFIED_ENCODERS.lock().unwrap_or_else(|e| e.into_inner());
+                    if list.len() >= 32 {
+                        list.remove(0);
+                    }
+                    list.push(key);
+                    true
+                }
+                // Driver lento não é recusa: segue com o que o usuário pediu.
+                FfmpegCheck::TimedOut => true,
+                FfmpegCheck::Failed(reason) => {
+                    log::warn!(
+                        "[encoder] {} não abriu com estes ajustes: {reason}",
+                        ffmpeg_encoder_name(&attempt, &base)
+                    );
+                    first_error.get_or_insert(reason);
+                    false
+                }
+            };
+        if !opened {
+            continue;
+        }
+        let used = ffmpeg_encoder_name(&attempt, &base);
+        let notice = first_error.as_ref().map(|_| {
+            if used == wanted {
+                format!(
+                    "O encoder {used} recusou parte das opções de Saída. Usando ajustes compatíveis."
+                )
+            } else {
+                format!("O encoder {wanted} não funciona neste PC. Usando {used}.")
+            }
+        });
+        return EncoderChoice {
+            settings: attempt,
+            detected: base,
+            notice,
+        };
+    }
+    // Nada abriu: segue com o pedido original, e o erro do FFmpeg aparece para o usuário.
+    EncoderChoice {
+        settings: settings.clone(),
+        detected: detected.to_string(),
+        notice: None,
+    }
+}
+
 /// Testa cada encoder de [`ENCODER_CANDIDATES`] codificando 1 frame preto. Retorna os que funcionam,
 /// na ordem da lista. Se o binário não existir, retorna vazio.
 pub async fn probe_available_encoders(ffmpeg_bin: &str) -> Vec<String> {
@@ -1123,6 +1298,32 @@ mod tests {
             rate_control: rc,
             preset,
             ..EncoderSettings::default()
+        }
+    }
+
+    #[test]
+    fn fallbacks_go_from_the_request_to_plain_software() {
+        let asked = EncoderSettings {
+            kind: EncoderKind::Nvenc,
+            codec: EncoderCodec::Hevc,
+            lookahead: true,
+            custom_options: "temporal-aq=1".to_string(),
+            ..EncoderSettings::default()
+        };
+        let attempts = encoder_attempts(&asked, "h264_nvenc");
+        assert_eq!(
+            attempts[0].0, asked,
+            "primeiro, exatamente o que foi pedido"
+        );
+        let names: Vec<String> = attempts
+            .iter()
+            .map(|(s, d)| ffmpeg_encoder_name(s, d))
+            .collect();
+        assert_eq!(names[..3], ["hevc_nvenc", "hevc_nvenc", "hevc_nvenc"]);
+        assert_eq!(names[3..], ["h264_nvenc", "libx264", "libopenh264"]);
+        for (settings, _) in &attempts[1..] {
+            assert!(!settings.lookahead && settings.custom_options.is_empty());
+            assert_eq!(settings.bitrate_kbps, asked.bitrate_kbps);
         }
     }
 

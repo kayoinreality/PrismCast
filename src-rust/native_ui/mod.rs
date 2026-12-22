@@ -499,6 +499,43 @@ impl PrismCastNativeApp {
         }
     }
 
+    /// Guarda o status da transmissão e avisa, com o motivo, quando um destino sai do ar.
+    fn set_multistream_status(&mut self, next: MultistreamEngineStatus) {
+        let failing: Vec<(String, String)> = next
+            .destinations
+            .iter()
+            .filter_map(|d| {
+                let error = d.error.as_ref()?;
+                let before = self.multistream.destinations.iter().find(|b| b.id == d.id);
+                // Uma vez por queda, e de novo quando as tentativas acabam.
+                let known = before.is_some_and(|b| {
+                    b.error.is_some() && (b.state == "error") == (d.state == "error")
+                });
+                (!known).then(|| (d.id.clone(), error.clone()))
+            })
+            .collect();
+        self.multistream = next;
+        for (id, detail) in failing {
+            let name = self
+                .settings
+                .destinations
+                .iter()
+                .find(|d| d.id == id)
+                .map(|d| d.name.clone())
+                .unwrap_or(id);
+            let action = if detail.contains("encoder") {
+                errors::FriendlyAction::OpenSettings
+            } else {
+                errors::FriendlyAction::OpenDestinations
+            };
+            self.notify_friendly(errors::FriendlyError {
+                title: format!("{name}: {}", tr("fora do ar")),
+                detail,
+                action: Some(action),
+            });
+        }
+    }
+
     /// Mostra um erro traduzido, com detalhe e ação quando houver.
     pub fn notify_friendly(&mut self, err: errors::FriendlyError) {
         let has_action = err.action.is_some();
@@ -2490,7 +2527,7 @@ impl PrismCastNativeApp {
                 }
                 "multistream:status" => {
                     if let Ok(st) = serde_json::from_value::<MultistreamEngineStatus>(ev.payload) {
-                        self.multistream = st;
+                        self.set_multistream_status(st);
                     }
                 }
                 "virtual-cam:status" => {
@@ -2535,9 +2572,16 @@ impl PrismCastNativeApp {
                         .filter(|p| !path.is_empty() && !p.as_os_str().is_empty())
                         .map(|p| p.to_string_lossy().into_owned());
                     if is_error {
+                        // "o que houve: motivo técnico" vira título e detalhe.
+                        let (title, detail) = message.split_once(": ").unwrap_or((&message, ""));
+                        let mut chars = title.chars();
+                        let title = chars
+                            .next()
+                            .map(|c| c.to_uppercase().chain(chars).collect())
+                            .unwrap_or_default();
                         self.notify_friendly(errors::FriendlyError {
-                            title: message,
-                            detail: String::new(),
+                            title,
+                            detail: detail.to_string(),
                             action: folder.map(errors::FriendlyAction::OpenFolder),
                         });
                     } else {
@@ -2565,7 +2609,7 @@ impl PrismCastNativeApp {
                 BgUiMsg::SettingsRefreshed(s) => {
                     self.settings = s;
                 }
-                BgUiMsg::MultistreamStatus(st) => self.multistream = st,
+                BgUiMsg::MultistreamStatus(st) => self.set_multistream_status(st),
                 BgUiMsg::RecorderStatus(st) => self.recorder = st,
                 BgUiMsg::VirtualCamStatus(st) => self.virtual_cam = st,
                 BgUiMsg::ExternalControlStatus(st) => self.external_ctrl = st,

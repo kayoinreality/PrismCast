@@ -2911,15 +2911,19 @@ pub fn record_button(ui: &mut Ui, label: &str, recording: bool, height: f32) -> 
     resp
 }
 
-/// Pílula ao vivo (SPEC §3.1): ponto vermelho pulsando, "AO VIVO", cronômetro mono e, se houver,
+/// Pílula ao vivo (SPEC §3.1): ponto vermelho pulsando, estado ("AO VIVO"), cronômetro mono e, se houver,
 /// a contagem de espectadores. Sem anel animado quando `reduce_motion`.
-pub fn live_pill(ui: &mut Ui, elapsed_sec: Option<u64>, viewers: Option<u32>, reduce_motion: bool) {
+pub fn live_pill(
+    ui: &mut Ui,
+    label: &str,
+    elapsed_sec: Option<u64>,
+    viewers: Option<u32>,
+    reduce_motion: bool,
+) {
     let p = palette(ui.ctx());
-    let lg = ui.painter().layout_no_wrap(
-        tr("AO VIVO").to_owned(),
-        font(ui, 11.0, FontWeight::Semibold),
-        p.fg,
-    );
+    let lg =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), font(ui, 11.0, FontWeight::Semibold), p.fg);
     let tg = elapsed_sec.map(|s| {
         ui.painter().layout_no_wrap(
             format_hms(s),
